@@ -1,0 +1,62 @@
+/*
+ * capk runtime: a tiny pure-C layer over NativeActivity.
+ *
+ * No android_native_app_glue, no threads: everything runs on the activity's
+ * main thread, driven by its ALooper. The app provides three functions:
+ *
+ *   void app_init(capk_app *a);                       once, at onCreate
+ *   void app_draw(capk_app *a, capk_canvas *c);       when a redraw is needed
+ *   int  app_input(capk_app *a, const AInputEvent *e) return 1 if handled
+ *
+ * and calls capk_redraw(a) whenever it wants another frame.
+ */
+#ifndef CAPK_H
+#define CAPK_H
+
+#include <stdint.h>
+#include <android/native_activity.h>
+#include <android/input.h>
+#include <android/log.h>
+
+#define CAPK_TAG "capk"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, CAPK_TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, CAPK_TAG, __VA_ARGS__)
+
+/* Pixels are RGBX_8888: in memory R,G,B,X -> little-endian uint32 0xXXBBGGRR */
+#define RGB(r, g, b) ((uint32_t)(r) | (uint32_t)(g) << 8 | (uint32_t)(b) << 16 | 0xff000000u)
+
+typedef struct {
+    uint32_t *px;
+    int w, h, stride;        /* stride in pixels */
+} capk_canvas;
+
+typedef struct capk_app {
+    ANativeActivity *activity;
+    ANativeWindow *window;
+    AInputQueue *input;
+    int width, height;
+    int resumed, focused;
+    int dpi;                 /* screen density (160 = 1dp per px) */
+    /* Android 15+ draws apps edge-to-edge, under the status and navigation bars.
+       Approximate margins (48dp each) to keep content clear of them. */
+    int safe_top, safe_bottom;
+    void *user;              /* free for the app */
+} capk_app;
+
+void capk_redraw(capk_app *a);
+
+/* drawing helpers */
+void capk_clear(capk_canvas *c, uint32_t color);
+void capk_rect(capk_canvas *c, int x, int y, int w, int h, uint32_t color);
+void capk_circle(capk_canvas *c, int cx, int cy, int r, uint32_t color);
+void capk_line(capk_canvas *c, int x0, int y0, int x1, int y1, int thick, uint32_t color);
+/* 5x7 bitmap font, scaled; returns width drawn. Lowercase renders as uppercase. */
+int  capk_text(capk_canvas *c, int x, int y, int scale, uint32_t color, const char *s);
+int  capk_text_width(int scale, const char *s);
+
+/* supplied by the app */
+void app_init(capk_app *a);
+void app_draw(capk_app *a, capk_canvas *c);
+int  app_input(capk_app *a, const AInputEvent *e);
+
+#endif
