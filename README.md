@@ -27,8 +27,19 @@ Settings > Developer options > Wireless debugging:
     scripts/adb-pair.sh pair HOST:PAIRPORT CODE
     scripts/adb-pair.sh connect HOST:PORT
 
+## Test (no phone needed)
+    make check                  # build all apps, verify each APK, run the gfx tests
+
+`scripts/check-apk.py app.apk` verifies an APK independently of capk's own tools: zip alignment,
+the v2 signature (digest recomputed, signature checked with Python `cryptography`), the decoded
+manifest, and the ELF (AArch64, 16 KiB `PT_LOAD`s, exports `ANativeActivity_onCreate`).
+`make check` also checks byte-for-byte reproducible builds, builds with GCC as well as clang,
+runs `runtime/gfx.c` under ASan/UBSan on the host, and confirms tampered APKs are rejected.
+
 ## New app
 Create `apps/NAME/{Makefile,AndroidManifest.xml,main.c}` (copy hello), implement
-`app_init`, `app_draw`, `app_input` (see `runtime/capk.h`).
+`app_init`, `app_draw`, `app_input` (see `runtime/capk.h`). Drawing is on demand
+(`capk_redraw`); for animation call `capk_animate(a, 1)` and `app_draw` runs every vsync
+(AChoreographer), with `a->dt` = seconds since the last frame. `apps/bounce` is an example.
 
 See `bench/RESULTS.md` for resource measurements.

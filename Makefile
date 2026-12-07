@@ -23,7 +23,10 @@ keys: keys/debug.key keys/debug.crt
 keys/debug.key keys/debug.crt:
 	scripts/mkkey.sh keys
 
+check: tools
+	scripts/test.sh
+
 clean:
 	rm -rf $(BIN)
 
-.PHONY: all tools keys clean
+.PHONY: all tools keys check clean

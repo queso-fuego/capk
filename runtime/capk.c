@@ -3,10 +3,12 @@
 #include <android/native_window.h>
 #include <android/looper.h>
 #include <android/configuration.h>
+#include <android/choreographer.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <time.h>
 
 #define LOOPER_ID_INPUT 1
 #define LOOPER_ID_REDRAW 2
@@ -14,6 +16,16 @@
 static capk_app app;
 static int redraw_pipe[2] = {-1, -1};
 static int redraw_pending;
+static int frame_posted;      /* a choreographer callback is outstanding */
+static int64_t last_frame_ns;
+static intptr_t frame_gen;    /* bumped per activity: stale callbacks are ignored */
+
+static int64_t now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
 
 /* ------------------------------------------------------------------ draw */
 
@@ -30,6 +42,7 @@ static void draw_now(void)
         ANativeWindow_unlockAndPost(app.window);
         return;
     }
+    if (!app.animating) app.frame_ns = now_ns();
     capk_canvas c = { b.bits, b.width, b.height, b.stride };
     app.width = b.width;
     app.height = b.height;
@@ -46,13 +59,51 @@ void capk_redraw(capk_app *a)
     if (write(redraw_pipe[1], &x, 1) != 1) redraw_pending = 0;
 }
 
+/* ------------------------------------------------------------------ animation */
+
+static void post_frame(void);
+
+static void on_frame(int64_t frame_ns, void *data)
+{
+    if ((intptr_t)data != frame_gen) return;   /* posted by a destroyed activity */
+    frame_posted = 0;
+    if (!app.animating || !app.resumed || !app.window) { last_frame_ns = 0; return; }
+    float dt = last_frame_ns ? (float)(frame_ns - last_frame_ns) * 1e-9f : 1.0f / 60;
+    if (dt > 0.1f) dt = 0.1f;          /* after a stall, don't jump the simulation */
+    if (dt < 0) dt = 0;
+    last_frame_ns = frame_ns;
+    app.frame_ns = frame_ns;
+    app.dt = dt;
+    post_frame();                      /* before drawing, so app_draw may stop it */
+    draw_now();
+}
+
+static void post_frame(void)
+{
+    if (frame_posted || !app.animating || !app.resumed || !app.window) return;
+    AChoreographer *ch = AChoreographer_getInstance();
+    if (!ch) { LOGE("no AChoreographer on this thread"); return; }
+    frame_posted = 1;
+    AChoreographer_postFrameCallback64(ch, on_frame, (void *)frame_gen);
+}
+
+void capk_animate(capk_app *a, int on)
+{
+    (void)a;
+    on = !!on;
+    if (app.animating == on) return;
+    app.animating = on;
+    if (on) { last_frame_ns = 0; post_frame(); }
+    /* off: an outstanding callback sees animating == 0 and does nothing */
+}
+
 static int on_redraw_fd(int fd, int events, void *data)
 {
     (void)events; (void)data;
     char buf[16];
     while (read(fd, buf, sizeof buf) > 0) {}
     redraw_pending = 0;
-    draw_now();
+    if (!app.animating || !app.resumed) draw_now();   /* animating: next vsync draws */
     return 1;
 }
 
@@ -74,7 +125,7 @@ static int on_input_fd(int fd, int events, void *data)
 
 static void onStart(ANativeActivity *a) { (void)a; LOGI("onStart"); }
 static void onStop(ANativeActivity *a) { (void)a; LOGI("onStop"); }
-static void onResume(ANativeActivity *a) { (void)a; LOGI("onResume"); app.resumed = 1; capk_redraw(&app); }
+static void onResume(ANativeActivity *a) { (void)a; LOGI("onResume"); app.resumed = 1; last_frame_ns = 0; post_frame(); capk_redraw(&app); }
 static void onPause(ANativeActivity *a) { (void)a; LOGI("onPause"); app.resumed = 0; }
 
 static void onDestroy(ANativeActivity *a)
@@ -103,6 +154,7 @@ static void onNativeWindowCreated(ANativeActivity *a, ANativeWindow *w)
     app.window = w;
     ANativeWindow_setBuffersGeometry(w, 0, 0, WINDOW_FORMAT_RGBX_8888);
     draw_now();
+    post_frame();
 }
 
 static void onNativeWindowResized(ANativeActivity *a, ANativeWindow *w)
@@ -146,6 +198,10 @@ void ANativeActivity_onCreate(ANativeActivity *activity, void *saved, size_t sav
     (void)saved; (void)saved_size;
     LOGI("onCreate (sdk %d)", activity->sdkVersion);
     memset(&app, 0, sizeof app);
+    frame_gen++;
+    frame_posted = 0;
+    last_frame_ns = 0;
+    redraw_pending = 0;
     app.activity = activity;
 
     ANativeActivityCallbacks *cb = activity->callbacks;

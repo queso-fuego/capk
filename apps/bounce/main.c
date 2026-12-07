@@ -1,0 +1,133 @@
+/* bounce: vsync-driven animation demo for capk_animate().
+ * Balls fall under gravity and bounce off the walls. Tap to spawn a ball,
+ * drag-and-release to fling one. Tap the top bar to pause/resume the loop.
+ * Shows FPS and the time app_draw itself takes (software rendering cost). */
+#include "capk.h"
+#include <math.h>
+#include <stdio.h>
+#include <time.h>
+
+#define MAX_BALLS 64
+
+typedef struct { float x, y, vx, vy, r; uint32_t color; } ball;
+
+static ball balls[MAX_BALLS];
+static int nballs;
+static unsigned rng = 12345;
+static float fx0, fy0, fx1, fy1;   /* current fling gesture */
+static int dragging;
+static int64_t fps_t0; static int fps_frames; static float fps; static float draw_ms;
+
+static unsigned rnd(void) { rng = rng * 1103515245u + 12345u; return rng >> 16; }
+
+static int64_t now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+static void spawn(capk_app *a, float x, float y, float vx, float vy)
+{
+    if (nballs == MAX_BALLS) {             /* recycle the oldest */
+        for (int i = 1; i < MAX_BALLS; i++) balls[i - 1] = balls[i];
+        nballs--;
+    }
+    float unit = a->dpi / 160.0f;
+    ball *b = &balls[nballs++];
+    b->x = x; b->y = y; b->vx = vx; b->vy = vy;
+    b->r = (12 + rnd() % 20) * unit;
+    b->color = RGB(80 + rnd() % 176, 80 + rnd() % 176, 80 + rnd() % 176);
+}
+
+void app_init(capk_app *a)
+{
+    LOGI("bounce: init");
+    capk_animate(a, 1);
+}
+
+static void step(capk_app *a, float dt, int w, int h)
+{
+    float unit = a->dpi / 160.0f;
+    float g = 1500 * unit;                 /* px/s^2 */
+    int top = a->safe_top, bottom = h - a->safe_bottom;
+    for (int i = 0; i < nballs; i++) {
+        ball *b = &balls[i];
+        b->vy += g * dt;
+        b->x += b->vx * dt;
+        b->y += b->vy * dt;
+        if (b->x < b->r)           { b->x = b->r;           b->vx = fabsf(b->vx) * 0.9f; }
+        if (b->x > w - b->r)       { b->x = w - b->r;       b->vx = -fabsf(b->vx) * 0.9f; }
+        if (b->y < top + b->r)     { b->y = top + b->r;     b->vy = fabsf(b->vy) * 0.9f; }
+        if (b->y > bottom - b->r) {
+            b->y = bottom - b->r;
+            b->vy = -fabsf(b->vy) * 0.8f;
+            b->vx *= 0.98f;                /* floor friction */
+        }
+    }
+}
+
+void app_draw(capk_app *a, capk_canvas *c)
+{
+    int64_t t0 = now_ns();
+    int s = c->w / 120; if (s < 2) s = 2;
+    int bar = a->safe_top + 18 * s;
+    char line[64];
+
+    if (!nballs)                           /* first frame: we know the size now */
+        for (int i = 0; i < 6; i++)
+            spawn(a, c->w * (i + 1) / 7.0f, c->h / 3.0f, (float)((int)(rnd() % 800) - 400), 0);
+    if (a->animating) step(a, a->dt, c->w, c->h);
+
+    capk_clear(c, RGB(12, 14, 24));
+    capk_rect(c, 0, c->h - a->safe_bottom, c->w, 2, RGB(60, 70, 100));
+    for (int i = 0; i < nballs; i++)
+        capk_circle(c, (int)balls[i].x, (int)balls[i].y, (int)balls[i].r, balls[i].color);
+    if (dragging)
+        capk_line(c, (int)fx0, (int)fy0, (int)fx1, (int)fy1, s, RGB(255, 255, 255));
+
+    capk_rect(c, 0, 0, c->w, bar, a->animating ? RGB(40, 130, 90) : RGB(130, 60, 40));
+    snprintf(line, sizeof line, "%s %2.0f FPS  DRAW %.1f MS  BALLS %d",
+             a->animating ? "RUN" : "PAUSED", fps, draw_ms, nballs);
+    int fs = s;
+    while (fs > 1 && capk_text_width(fs, line) > c->w - 8 * s) fs--;
+    capk_text(c, 4 * s, a->safe_top + 5 * s, fs, RGB(255, 255, 255), line);
+
+    /* stats: averaged over ~0.5 s */
+    float ms = (float)(now_ns() - t0) * 1e-6f;
+    draw_ms = draw_ms ? draw_ms * 0.9f + ms * 0.1f : ms;
+    fps_frames++;
+    if (!fps_t0) fps_t0 = a->frame_ns;
+    if (a->frame_ns - fps_t0 >= 500000000) {
+        fps = fps_frames * 1e9f / (float)(a->frame_ns - fps_t0);
+        fps_frames = 0;
+        fps_t0 = a->frame_ns;
+    }
+}
+
+int app_input(capk_app *a, const AInputEvent *e)
+{
+    if (AInputEvent_getType(e) != AINPUT_EVENT_TYPE_MOTION) return 0;
+    int action = AMotionEvent_getAction(e) & AMOTION_EVENT_ACTION_MASK;
+    float x = AMotionEvent_getX(e, 0), y = AMotionEvent_getY(e, 0);
+    int s = a->width / 120; if (s < 2) s = 2;
+    int bar = a->safe_top + 18 * s;
+
+    if (action == AMOTION_EVENT_ACTION_DOWN) {
+        if (y < bar) {                     /* tap the bar: toggle the loop */
+            capk_animate(a, !a->animating);
+            fps = 0; fps_frames = 0; fps_t0 = 0;
+            capk_redraw(a);
+            return 1;
+        }
+        dragging = 1; fx0 = fx1 = x; fy0 = fy1 = y;
+    } else if (action == AMOTION_EVENT_ACTION_MOVE && dragging) {
+        fx1 = x; fy1 = y;
+    } else if ((action == AMOTION_EVENT_ACTION_UP || action == AMOTION_EVENT_ACTION_CANCEL) && dragging) {
+        dragging = 0;
+        if (action == AMOTION_EVENT_ACTION_UP)  /* fling: velocity from drag vector */
+            spawn(a, fx0, fy0, (fx0 - x) * 4, (fy0 - y) * 4);
+    }
+    if (!a->animating) capk_redraw(a);
+    return 1;
+}

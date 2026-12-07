@@ -8,7 +8,9 @@
  *   void app_draw(capk_app *a, capk_canvas *c);       when a redraw is needed
  *   int  app_input(capk_app *a, const AInputEvent *e) return 1 if handled
  *
- * and calls capk_redraw(a) whenever it wants another frame.
+ * and calls capk_redraw(a) whenever it wants another frame, or
+ * capk_animate(a, 1) to have app_draw called on every display vsync
+ * (a->frame_ns / a->dt then give the frame time).
  */
 #ifndef CAPK_H
 #define CAPK_H
@@ -40,10 +42,17 @@ typedef struct capk_app {
     /* Android 15+ draws apps edge-to-edge, under the status and navigation bars.
        Approximate margins (48dp each) to keep content clear of them. */
     int safe_top, safe_bottom;
+    /* animation (see capk_animate) */
+    int animating;
+    int64_t frame_ns;        /* CLOCK_MONOTONIC time of the frame being drawn */
+    float dt;                /* seconds since the previous animated frame, capped at 0.1 */
     void *user;              /* free for the app */
 } capk_app;
 
 void capk_redraw(capk_app *a);
+/* on=1: call app_draw once per vsync (via AChoreographer) while resumed with a window.
+   on=0: back to on-demand drawing. Safe to call from app_draw. */
+void capk_animate(capk_app *a, int on);
 
 /* drawing helpers */
 void capk_clear(capk_canvas *c, uint32_t color);
