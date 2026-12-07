@@ -28,13 +28,16 @@ Settings > Developer options > Wireless debugging:
     scripts/adb-pair.sh connect HOST:PORT
 
 ## Test (no phone needed)
-    make check                  # build all apps, verify each APK, run the gfx tests
+    make check                  # everything below; all C, driven by tests/Makefile
 
-`scripts/check-apk.py app.apk` verifies an APK independently of capk's own tools: zip alignment,
-the v2 signature (digest recomputed, signature checked with Python `cryptography`), the decoded
-manifest, and the ELF (AArch64, 16 KiB `PT_LOAD`s, exports `ANativeActivity_onCreate`).
-`make check` also checks byte-for-byte reproducible builds, builds with GCC as well as clang,
-runs `runtime/gfx.c` under ASan/UBSan on the host, and confirms tampered APKs are rejected.
+- `tests/checkapk.c` verifies each APK: zip alignment and CRCs, the v2 signature (content digest
+  recomputed, RSA signature checked, certificate key == signer key), the decoded binary manifest,
+  and the ELF (AArch64, 16 KiB `PT_LOAD`s, exports `ANativeActivity_onCreate`, NDK-only deps).
+  Its parsers are separate from `tools/`; the SHA-256/RSA it shares are pinned by known-answer
+  tests (`checkapk -k`, vectors from openssl).
+- clean rebuilds must be byte-identical; GCC also builds valid APKs when clang is the default
+- `tests/gfx_test.c` runs `runtime/gfx.c` on the host under ASan/UBSan (off-canvas drawing)
+- `checkapk -t` corrupts hello.apk in memory 8 ways; each must be rejected for the right reason
 
 ## New app
 Create `apps/NAME/{Makefile,AndroidManifest.xml,main.c}` (copy hello), implement

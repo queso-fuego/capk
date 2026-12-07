@@ -24,7 +24,7 @@ keys/debug.key keys/debug.crt:
 	scripts/mkkey.sh keys
 
 check: tools
-	scripts/test.sh
+	$(MAKE) -C tests
 
 clean:
 	rm -rf $(BIN)
