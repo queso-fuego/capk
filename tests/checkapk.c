@@ -4,6 +4,7 @@
  *   checkapk [-q] app.apk ...   verify each APK; exit 1 if any fails
  *   checkapk -t app.apk         tamper test: corrupt copies in memory, each must be rejected
  *   checkapk -k                 known-answer tests for the SHA-256 / RSA code it relies on
+ *   checkapk -l lib.so x.syms   every symbol in a platform/lib list is exported by lib.so
  *
  * Checks:
  *   zip       entries STORED, sizes agree, CRC-32 matches, .so data 16 KiB aligned, rest 4
@@ -11,7 +12,7 @@
  *             RSA PKCS#1 v1.5 signature over signed-data verified, cert key == signer key
  *   manifest  binary XML decoded: package, hasCode=false, NativeActivity, lib_name=main, MAIN
  *   elf       libmain.so: AArch64 ET_DYN, PT_LOADs aligned >= 16 KiB, exports
- *             ANativeActivity_onCreate, DT_NEEDED only NDK system libraries
+ *             ANativeActivity_onCreate, DT_NEEDED only Android system libraries
  *
  * The zip / signing-block / DER / binary-XML / ELF parsing here is written separately
  * from tools/ (so a misreading of the format in one is not repeated in the other). The
@@ -481,7 +482,7 @@ static int check_elf(P d)
         NEED(CSTR_OK(needed[i]), "bad DT_NEEDED string");
         int ok = 0;
         for (const char **l = ndk_libs; *l; l++) ok |= !strcmp(*l, CSTR(needed[i]));
-        NEED(ok, "DT_NEEDED outside the NDK: %s", CSTR(needed[i]));
+        NEED(ok, "DT_NEEDED is not an Android system library: %s", CSTR(needed[i]));
         snprintf(libs + strlen(libs), sizeof libs - strlen(libs), "%s%s", i ? "," : "", CSTR(needed[i]));
     }
 
@@ -671,14 +672,58 @@ static int kat(void)
     return fails != 0;
 }
 
+/* -l: every symbol in a capk .syms list must be defined (exported) by a real library,
+   e.g. one pulled from the phone. Reads .dynsym/.dynstr through the section headers. */
+static int lib_has_syms(const char *libpath, const char *symspath)
+{
+    size_t n;
+    uint8_t *so = readfile(libpath, &n);
+    FILE *f = fopen(symspath, "r");
+    if (!so || !f) { printf("FAIL cannot read %s or %s\n", libpath, symspath); return 1; }
+    if (n < 64 || memcmp(so, "\x7f" "ELF\x02\x01", 6)) { printf("FAIL %s: not ELF64 LE\n", libpath); return 1; }
+    uint64_t shoff = u64(so + 40);
+    uint16_t shes = u16(so + 58), shn = u16(so + 60);
+    P dynsym = NULL, dynstr = NULL; uint64_t nsym = 0, strsz = 0;
+    for (int i = 0; i < shn && shoff + (uint64_t)(i + 1) * shes <= n; i++) {
+        P sh = so + shoff + (size_t)i * shes;
+        if (u32(sh + 4) != 11) continue;                      /* SHT_DYNSYM */
+        uint64_t off = u64(sh + 24), size = u64(sh + 32), link = u32(sh + 40);
+        if (off + size > n || link >= shn) break;
+        P lsh = so + shoff + link * shes;
+        if (u64(lsh + 24) + u64(lsh + 32) > n) break;
+        dynsym = so + off; nsym = size / 24;
+        dynstr = so + u64(lsh + 24); strsz = u64(lsh + 32);
+    }
+    if (!dynsym) { printf("FAIL %s: no .dynsym\n", libpath); return 1; }
+    char line[512];
+    int listed = 0, missing = 0;
+    while (fgets(line, sizeof line, f)) {
+        char name[256];
+        if (line[0] == '#' || sscanf(line, "%255s", name) != 1) continue;
+        listed++;
+        int found = 0;
+        for (uint64_t i = 1; i < nsym && !found; i++) {
+            P sy = dynsym + 24 * i;
+            uint32_t no = u32(sy);
+            if (u16(sy + 6) == 0 || no >= strsz) continue;    /* undefined here */
+            found = !strcmp((const char *)dynstr + no, name);
+        }
+        if (!found) { printf("  missing in %s: %s\n", libpath, name); missing++; }
+    }
+    fclose(f); free(so);
+    printf("%s %s: %d listed symbols, %d missing\n", missing ? "FAIL" : "ok  ", symspath, listed, missing);
+    return missing != 0;
+}
+
 int main(int argc, char **argv)
 {
     int quiet = 0, i = 1;
     if (argc == 2 && !strcmp(argv[1], "-k")) return kat();
+    if (argc == 4 && !strcmp(argv[1], "-l")) return lib_has_syms(argv[2], argv[3]);
     if (argc == 3 && !strcmp(argv[1], "-t")) return tamper(argv[2]);
     if (i < argc && !strcmp(argv[i], "-q")) { quiet = 1; i++; }
     if (i >= argc) {
-        fprintf(stderr, "usage: checkapk [-q] app.apk ... | -t app.apk | -k\n");
+        fprintf(stderr, "usage: checkapk [-q] app.apk ... | -t app.apk | -k | -l lib.so lib.syms\n");
         return 2;
     }
     int bad_files = 0;

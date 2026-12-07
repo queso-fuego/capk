@@ -3,7 +3,7 @@ CC      ?= cc
 CFLAGS  ?= -O2 -Wall -Wextra -std=c11 -D_GNU_SOURCE
 BIN     := bin
 
-TOOLS := $(BIN)/axml $(BIN)/apkzip $(BIN)/apksign
+TOOLS := $(BIN)/axml $(BIN)/apkzip $(BIN)/apksign $(BIN)/stubgen
 
 all: tools
 
@@ -15,6 +15,9 @@ $(BIN)/apkzip: tools/apkzip.c | $(BIN)
 	$(CC) $(CFLAGS) -o $@ $^
 $(BIN)/apksign: tools/apksign.c tools/sha256.c tools/rsa.c tools/sha256.h tools/rsa.h | $(BIN)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^)
+
+$(BIN)/stubgen: tools/stubgen.c | $(BIN)
+	$(CC) $(CFLAGS) -o $@ $^
 
 $(BIN):
 	mkdir -p $@

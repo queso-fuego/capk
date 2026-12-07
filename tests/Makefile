@@ -1,25 +1,39 @@
 # capk tests: `make check` (top level) or `make -C tests`. No phone needed.
 #
 #   kat       known-answer tests for the SHA-256 / RSA code (checkapk -k)
-#   gfx       runtime/gfx.c on the host under ASan + UBSan (needs clang)
+#   gfx       runtime/gfx.c on the host under ASan + UBSan
+#   platform  each platform/include header compiles on its own (-pedantic -Werror), and every
+#             function the headers declare links against the platform/lib stubs; both toolchains
 #   app-NAME  for each apps/NAME: clean build, verify with checkapk, clean rebuild must be
 #             byte-identical, and (if both are installed) the other toolchain builds a valid APK
 #   tamper    corrupted copies of hello.apk must each be rejected, for the right reason
+#
+#   device-syms  (not part of check: needs adb and the phone) every symbol listed in
+#                platform/lib/*.syms is exported by the phone's real library
 #
 # An app's directory name must equal its APP (apps/NAME/build/NAME.apk).
 TOP   := $(abspath ..)
 B     := $(TOP)/tests/build
 HOSTCC ?= cc
+ADB   ?= adb
 APPS  := $(notdir $(patsubst %/Makefile,%,$(wildcard $(TOP)/apps/*/Makefile)))
 CHECK := $(B)/checkapk
 HAVE_CLANG := $(shell command -v clang)
 HAVE_GCC   := $(shell command -v gcc)
 
-check: kat gfx $(APPS:%=app-%) tamper
+check: kat gfx platform $(APPS:%=app-%) tamper
 	@echo "all tests passed"
+
+include $(TOP)/mk/toolchain.mk
+
+# the toolchain app.mk picks by default, and the other one if it is installed too
+DEFAULT_TC := $(if $(HAVE_CLANG),clang,gcc)
+OTHER_TC   := $(if $(and $(HAVE_CLANG),$(HAVE_GCC)),gcc)
 
 $(B):
 	mkdir -p $@
+$(T)/%:
+	$(MAKE) -C $(TOP) tools
 
 $(CHECK): checkapk.c $(TOP)/tools/sha256.c $(TOP)/tools/rsa.c | $(B)
 	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Werror -D_GNU_SOURCE -o $@ $(filter %.c,$^)
@@ -27,23 +41,55 @@ $(CHECK): checkapk.c $(TOP)/tools/sha256.c $(TOP)/tools/rsa.c | $(B)
 kat: $(CHECK)
 	@$(CHECK) -k
 
-ifneq ($(HAVE_CLANG),)
-# clang, not gcc: the NDK headers pulled in by capk.h use clang nullability qualifiers
+# host build: the host's libc headers come first, capk's android/ headers after them
 $(B)/gfx_test: gfx_test.c $(TOP)/runtime/gfx.c $(TOP)/runtime/capk.h | $(B)
-	clang -std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -fsanitize=address,undefined \
-	    -fno-sanitize-recover=all -I$(TOP)/runtime -idirafter $(TOP)/sysroot/usr/include \
+	$(HOSTCC) -std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined \
+	    -fno-sanitize-recover=all -I$(TOP)/runtime -idirafter $(PLATFORM)/include \
 	    -o $@ $(filter %.c,$^)
 gfx: $(B)/gfx_test
 	@$<
-else
-gfx:
-	@echo "skip gfx: clang not installed"
+
+# ---- platform headers + stubs
+HEADERS := $(sort $(patsubst $(PLATFORM)/include/%,%,$(wildcard $(PLATFORM)/include/*.h \
+            $(PLATFORM)/include/*/*.h)))
+P := $(B)/platform-$(TOOLCHAIN)
+
+platform: platform-tc
+ifneq ($(OTHER_TC),)
+	@$(MAKE) -s --no-print-directory platform-tc TOOLCHAIN=$(OTHER_TC)
 endif
 
-# the toolchain app.mk picks by default, and the other one if it is installed too
-DEFAULT_TC := $(if $(HAVE_CLANG),clang,gcc)
-OTHER_TC   := $(if $(and $(HAVE_CLANG),$(HAVE_GCC)),gcc)
+platform-tc: $(STUBS)
+	@mkdir -p $(P)
+	@for h in $(HEADERS); do \
+	    printf '#include <%s>\nint capk_probe;\n' $$h > $(P)/one.c; \
+	    $(ACC) $(ACFLAGS) -pedantic -Werror -c -o $(P)/one.o $(P)/one.c || { echo "FAIL $$h"; exit 1; }; \
+	done
+	@echo "ok   platform: $(words $(HEADERS)) headers compile standalone ($(TOOLCHAIN), -pedantic -Werror)"
+ifneq ($(HAVE_GCC),)
+# gcc -aux-info lists every function prototype the headers declare; take their addresses
+# and link against the stubs with --no-undefined: a declaration with no stub symbol fails
+	@for h in $(HEADERS); do printf '#include <%s>\n' $$h; done > $(P)/all.c
+	@gcc -fsyntax-only -nostdinc -isystem $(PLATFORM)/include -isystem $$(gcc -print-file-name=include) \
+	    -aux-info $(P)/aux.txt $(P)/all.c
+	@grep -F '$(PLATFORM)/include' $(P)/aux.txt \
+	    | sed -E 's/^[^(]*[ *]([A-Za-z_][A-Za-z_0-9]*) \(.*/\1/' | sort -u > $(P)/funcs.txt
+	@{ cat $(P)/all.c; echo 'void *capk_refs[] = {'; sed 's/.*/    (void *)\&&,/' $(P)/funcs.txt; \
+	   echo '    (void *)&stdin, (void *)&stdout, (void *)&stderr };'; } > $(P)/refs.c
+	@$(ACC) $(ACFLAGS) $(ALDFLAGS) -Wl,--no-gc-sections -Wl,--no-as-needed -o $(P)/refs.so \
+	    $(P)/refs.c $(LIBS)
+	@echo "ok   platform: all $$(wc -l < $(P)/funcs.txt) declared functions link against the stubs ($(TOOLCHAIN))"
+endif
 
+# ---- needs the phone on adb
+DEVLIBS := /apex/com.android.runtime/lib64/bionic/libc.so /apex/com.android.runtime/lib64/bionic/libm.so \
+           /apex/com.android.runtime/lib64/bionic/libdl.so /system/lib64/liblog.so /system/lib64/libandroid.so
+device-syms: $(CHECK)
+	@mkdir -p $(B)/device
+	@for p in $(DEVLIBS); do $(ADB) pull $$p $(B)/device/ >/dev/null || exit 1; done
+	@for l in $(STUBLIBS); do $(CHECK) -l $(B)/device/$$l.so $(PLATFORM)/lib/$$l.syms || exit 1; done
+
+# ---- apps
 app-%: $(CHECK) | $(B)
 	@$(MAKE) -s -C $(TOP)/apps/$* clean
 	@$(MAKE) -s -C $(TOP)/apps/$* >$(B)/$*.log 2>&1 || { cat $(B)/$*.log; exit 1; }
@@ -67,4 +113,4 @@ tamper: app-hello
 clean:
 	rm -rf $(B)
 
-.PHONY: check kat gfx tamper clean
+.PHONY: check kat gfx platform platform-tc device-syms tamper clean

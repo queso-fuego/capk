@@ -1,0 +1,26 @@
+#ifndef _CAPK_UNISTD_H
+#define _CAPK_UNISTD_H
+#include <sys/types.h>
+#define STDIN_FILENO 0
+#define STDOUT_FILENO 1
+#define STDERR_FILENO 2
+#define F_OK 0
+#define X_OK 1
+#define W_OK 2
+#define R_OK 4
+ssize_t read(int fd, void *buf, size_t n);
+ssize_t write(int fd, const void *buf, size_t n);
+int close(int fd);
+off_t lseek(int fd, off_t off, int whence);
+int pipe(int fds[2]);
+int pipe2(int fds[2], int flags);
+int dup(int fd);
+int dup2(int fd, int fd2);
+int fsync(int fd);
+int unlink(const char *path);
+int access(const char *path, int mode);
+pid_t getpid(void);
+pid_t gettid(void);
+unsigned sleep(unsigned seconds);
+int usleep(useconds_t usec);
+#endif

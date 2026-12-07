@@ -1,0 +1,6 @@
+# libdl.so: symbols capk's platform headers declare (all present at API 29).
+# One per line; data objects: NAME object SIZE
+dlclose
+dlerror
+dlopen
+dlsym

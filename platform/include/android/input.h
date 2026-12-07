@@ -1,0 +1,44 @@
+#ifndef _CAPK_ANDROID_INPUT_H
+#define _CAPK_ANDROID_INPUT_H
+#include <stddef.h>
+#include <stdint.h>
+#include <android/keycodes.h>
+#include <android/looper.h>
+typedef struct AInputEvent AInputEvent;
+typedef struct AInputQueue AInputQueue;
+enum { AINPUT_EVENT_TYPE_KEY = 1, AINPUT_EVENT_TYPE_MOTION = 2 };
+enum { AKEY_EVENT_ACTION_DOWN = 0, AKEY_EVENT_ACTION_UP = 1, AKEY_EVENT_ACTION_MULTIPLE = 2 };
+enum { AMOTION_EVENT_ACTION_MASK = 0xff, AMOTION_EVENT_ACTION_POINTER_INDEX_MASK = 0xff00,
+       AMOTION_EVENT_ACTION_DOWN = 0, AMOTION_EVENT_ACTION_UP = 1, AMOTION_EVENT_ACTION_MOVE = 2,
+       AMOTION_EVENT_ACTION_CANCEL = 3, AMOTION_EVENT_ACTION_OUTSIDE = 4,
+       AMOTION_EVENT_ACTION_POINTER_DOWN = 5, AMOTION_EVENT_ACTION_POINTER_UP = 6,
+       AMOTION_EVENT_ACTION_HOVER_MOVE = 7, AMOTION_EVENT_ACTION_SCROLL = 8 };
+#define AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT 8
+enum { AINPUT_SOURCE_KEYBOARD = 0x101, AINPUT_SOURCE_TOUCHSCREEN = 0x1002,
+       AINPUT_SOURCE_MOUSE = 0x2002, AINPUT_SOURCE_STYLUS = 0x4002 };
+int32_t AInputEvent_getType(const AInputEvent *e);
+int32_t AInputEvent_getDeviceId(const AInputEvent *e);
+int32_t AInputEvent_getSource(const AInputEvent *e);
+int32_t AKeyEvent_getAction(const AInputEvent *e);
+int32_t AKeyEvent_getKeyCode(const AInputEvent *e);
+int32_t AKeyEvent_getRepeatCount(const AInputEvent *e);
+int32_t AKeyEvent_getMetaState(const AInputEvent *e);
+int32_t AMotionEvent_getAction(const AInputEvent *e);
+int64_t AMotionEvent_getEventTime(const AInputEvent *e);
+size_t AMotionEvent_getPointerCount(const AInputEvent *e);
+int32_t AMotionEvent_getPointerId(const AInputEvent *e, size_t i);
+float AMotionEvent_getX(const AInputEvent *e, size_t i);
+float AMotionEvent_getY(const AInputEvent *e, size_t i);
+float AMotionEvent_getRawX(const AInputEvent *e, size_t i);
+float AMotionEvent_getRawY(const AInputEvent *e, size_t i);
+float AMotionEvent_getPressure(const AInputEvent *e, size_t i);
+size_t AMotionEvent_getHistorySize(const AInputEvent *e);
+float AMotionEvent_getHistoricalX(const AInputEvent *e, size_t i, size_t h);
+float AMotionEvent_getHistoricalY(const AInputEvent *e, size_t i, size_t h);
+void AInputQueue_attachLooper(AInputQueue *q, ALooper *l, int ident, ALooper_callbackFunc cb, void *data);
+void AInputQueue_detachLooper(AInputQueue *q);
+int32_t AInputQueue_hasEvents(AInputQueue *q);
+int32_t AInputQueue_getEvent(AInputQueue *q, AInputEvent **out);
+int32_t AInputQueue_preDispatchEvent(AInputQueue *q, AInputEvent *e);
+void AInputQueue_finishEvent(AInputQueue *q, AInputEvent *e, int handled);
+#endif
