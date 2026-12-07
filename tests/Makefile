@@ -7,6 +7,7 @@
 #   app-NAME  for each apps/NAME: clean build, verify with checkapk, clean rebuild must be
 #             byte-identical, and (if both are installed) the other toolchain builds a valid APK
 #   tamper    corrupted copies of hello.apk must each be rejected, for the right reason
+#   keygen    a fresh key from bin/mkkey signs hello.apk, and checkapk verifies it
 #
 #   device-syms  (not part of check: needs adb and the phone) every symbol listed in
 #                platform/lib/*.syms is exported by the phone's real library
@@ -21,8 +22,16 @@ CHECK := $(B)/checkapk
 HAVE_CLANG := $(shell command -v clang)
 HAVE_GCC   := $(shell command -v gcc)
 
-check: kat gfx platform $(APPS:%=app-%) tamper
+check: kat gfx platform $(APPS:%=app-%) tamper keygen
 	@echo "all tests passed"
+
+keygen: $(CHECK) $(TOP)/bin/mkkey
+	@rm -rf $(B)/key $(B)/keyed && mkdir -p $(B)/key
+	@$(TOP)/bin/mkkey $(B)/key >/dev/null
+	@$(MAKE) -s -C $(TOP)/apps/hello KEY=$(B)/key/debug.key CERT=$(B)/key/debug.crt OUT=$(B)/keyed \
+	    >$(B)/keyed.log 2>&1 || { cat $(B)/keyed.log; exit 1; }
+	@$(CHECK) -q $(B)/keyed/hello.apk >/dev/null || $(CHECK) $(B)/keyed/hello.apk
+	@echo "ok   keygen: new mkkey key signs hello.apk, checkapk verifies it"
 
 include $(TOP)/mk/toolchain.mk
 
@@ -113,4 +122,4 @@ tamper: app-hello
 clean:
 	rm -rf $(B)
 
-.PHONY: check kat gfx platform platform-tc device-syms tamper clean
+.PHONY: check kat gfx platform platform-tc device-syms tamper keygen clean

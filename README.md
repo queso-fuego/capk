@@ -9,6 +9,7 @@ whose code is one C shared library. Every APK step is a small C program:
 | `tools/apkzip.c` | zip + zipalign (stored entries, `.so` 16 KiB-aligned) |
 | `tools/apksign.c` (+ `sha256.c`, `rsa.c`) | apksigner (APK Signature Scheme v2, own SHA-256 and RSA) |
 | `tools/stubgen.c` | the NDK's link-time stub libraries (`libc.so`, `libandroid.so`, ...) |
+| `tools/mkkey.c` | keytool / `openssl req -x509` (RSA-2048 key + self-signed debug certificate) |
 | `platform/include/` | the NDK sysroot headers: a small subset of Bionic + the NDK API, written for capk |
 | `runtime/` | android_native_app_glue + a software renderer and 5x7 font |
 
@@ -17,9 +18,24 @@ library provides; `stubgen` turns each list into a stub `.so` that the linker re
 and the phone's real libraries are used at run time. No `crtbegin`/`crtend` or compiler-rt
 either: an app links only `libmain.so`'s own objects.
 
+## What capk still depends on
+| | what | needed for |
+|---|---|---|
+| host | a C compiler + linker: clang + lld, or GCC + GNU ld | everything |
+| host | the compiler's freestanding headers (`stddef.h`, `stdarg.h`, `stdbool.h`, `float.h`) | apps |
+| host | `make`, `sh` and basic commands (`mkdir`, `rm`, `cp`) | everything |
+| host | `adb` (optional: an APK can also be copied to the phone and tapped to install) | install / run |
+| host | `cmp`, `grep`, `sed`; `gcc -aux-info`; the compiler's ASan/UBSan runtime | `make check` only |
+| phone | Android: `NativeActivity` (the OS's Java class that loads `libmain.so`), the system `libc` / `libandroid` / `liblog`, and the package installer (verifies the signature) | running apps |
+
+No NDK, SDK, Gradle, Java, Python or OpenSSL.
+
 ## Setup (one time)
     make                        # build tools
-    make keys                   # keys/debug.{key,crt} (uses the openssl CLI)
+    make keys                   # keys/debug.{key,crt} with bin/mkkey (never overwrites)
+
+Keep `keys/` (gitignored): Android only lets an installed app be updated by an APK signed with
+the same key; a new key means `make uninstall` first.
 
 Compiler: `clang` + `lld` if installed, else the **host GCC** + GNU ld (Debian's native aarch64
 GCC targets the same ABI). Only the compiler's freestanding headers (`stddef.h`, `stdarg.h`, ...)
@@ -52,6 +68,8 @@ Settings > Developer options > Wireless debugging:
 - `checkapk -t` corrupts hello.apk in memory 8 ways; each must be rejected for the right reason
 - every `platform/include` header compiles standalone (`-pedantic -Werror`, clang and GCC), and
   every function they declare links against the stubs
+- a fresh `mkkey` key signs hello.apk and checkapk verifies it (mkkey also self-checks the key
+  with a sign/verify round trip before writing anything)
 
 ## New app
 Create `apps/NAME/{Makefile,AndroidManifest.xml,main.c}` (copy hello), implement

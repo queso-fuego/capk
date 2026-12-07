@@ -199,3 +199,10 @@ int rsa_verify_sha256(const rsa_key *k, const uint8_t hash[32], const uint8_t *s
     modexp(got, sig, k->nlen, k->e, k->elen, k->n, k->nlen);
     return memcmp(em, got, k->nlen) ? -1 : 0;
 }
+
+/* out = base^exp mod n (n odd, base < n); big-endian byte strings, out has nlen bytes */
+void rsa_modexp(uint8_t *out, const uint8_t *base, size_t blen,
+                const uint8_t *exp, size_t elen, const uint8_t *n, size_t nlen)
+{
+    modexp(out, base, blen, exp, elen, n, nlen);
+}

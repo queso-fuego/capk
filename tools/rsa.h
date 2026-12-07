@@ -22,4 +22,8 @@ int rsa_load_private(const uint8_t *der, size_t len, rsa_key *k);
 int rsa_sign_sha256(const rsa_key *k, const uint8_t hash[32], uint8_t *sig);
 int rsa_verify_sha256(const rsa_key *k, const uint8_t hash[32], const uint8_t *sig);
 
+/* out = base^exp mod n for odd n and base < n (Montgomery); big-endian, out holds nlen bytes */
+void rsa_modexp(uint8_t *out, const uint8_t *base, size_t blen,
+                const uint8_t *exp, size_t elen, const uint8_t *n, size_t nlen);
+
 #endif
