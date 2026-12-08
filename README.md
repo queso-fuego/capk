@@ -119,7 +119,7 @@ it, and delete the two overlay files.
 - `tests/gfx_test.c` runs `runtime/gfx.c` on the host under ASan/UBSan (off-canvas drawing)
 - `checkapk -t` corrupts hello.apk in memory 8 ways; each must be rejected for the right reason
 - for each toolchain and ABI: every `platform/include` header compiles standalone
-  (`-pedantic -Werror`), its limits and types match the target (`tests/platform_abi.c`), and
+  (C99 `-Wpedantic -Werror`), its limits and types match the target (`tests/platform_abi.c`), and
   every function they declare links against the stubs
 - a fresh `mkkey` key signs hello.apk and checkapk verifies it (mkkey also self-checks the key
   with a sign/verify round trip before writing anything)
@@ -131,3 +131,6 @@ Create `apps/NAME/{Makefile,AndroidManifest.xml,main.c}` (copy hello), implement
 (AChoreographer), with `a->dt` = seconds since the last frame. `apps/bounce` is an example.
 
 See `bench/RESULTS.md` for resource measurements.
+
+## License
+Public domain, under the [Unlicense](LICENSE).
