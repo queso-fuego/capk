@@ -59,6 +59,20 @@ Settings > Developer options > Wireless debugging:
     scripts/adb-pair.sh pair HOST:PAIRPORT CODE
     scripts/adb-pair.sh connect HOST:PORT
 
+## Run on an x86_64 Linux desktop (Waydroid)
+The APK's `lib/x86_64/libmain.so` runs under [Waydroid](https://waydro.id) with no ARM
+translation. Once: install `waydroid`, `doas waydroid init`, and approve adb in
+`waydroid show-full-ui`. Per boot, as root: start the system D-Bus and the
+`waydroid-container` service. Then:
+    scripts/waydroid.sh start   # waits for Android, connects adb, prints ANDROID_SERIAL
+    export ANDROID_SERIAL=...   # as printed (needed only if a phone is connected too)
+    cd apps/hello && make install run log
+    scripts/waydroid.sh stop
+
+Android's lmkd needs PSI: on kernels built with `CONFIG_PSI_DEFAULT_DISABLED`, boot with
+`psi=1` or Android stops seconds after starting. With no sound server, the script puts a
+placeholder at the PulseAudio socket path Waydroid bind-mounts.
+
 ## Test (no phone needed)
     make check                  # everything below; all C, driven by tests/Makefile
 
