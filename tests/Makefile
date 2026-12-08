@@ -3,7 +3,7 @@
 #   kat       known-answer tests for the SHA-256 / RSA code (checkapk -k)
 #   gfx       runtime/gfx.c on the host under ASan + UBSan
 #   platform  for both toolchains and each ABI they build: each platform/include header
-#             compiles on its own (-pedantic -Werror), its limits and types match the target
+#             compiles on its own (C99, -Wpedantic -Werror), its limits and types match the target
 #             (platform_abi.c), and every function the headers declare links against the stubs
 #   app-NAME  for each apps/NAME: clean build (every ABI), verify with checkapk, clean rebuild
 #             must be byte-identical, and (if both are installed) the other toolchain builds a
@@ -47,14 +47,14 @@ $(T)/%:
 	$(MAKE) -C $(TOP) tools
 
 $(CHECK): checkapk.c $(TOP)/tools/sha256.c $(TOP)/tools/rsa.c | $(B)
-	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Werror -D_GNU_SOURCE -o $@ $(filter %.c,$^)
+	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -Wpedantic -Werror -o $@ $(filter %.c,$^)
 
 kat: $(CHECK)
 	@$(CHECK) -k
 
 # host build: the host's libc headers come first, capk's android/ headers after them
 $(B)/gfx_test: gfx_test.c $(TOP)/runtime/gfx.c $(TOP)/runtime/capk.h | $(B)
-	$(HOSTCC) -std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined \
+	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
 	    -fno-sanitize-recover=all -I$(TOP)/runtime -idirafter $(PLATFORM)/include \
 	    -o $@ $(filter %.c,$^)
 gfx: $(B)/gfx_test
@@ -64,6 +64,9 @@ gfx: $(B)/gfx_test
 HEADERS := $(sort $(patsubst $(PLATFORM)/include/%,%,$(wildcard $(PLATFORM)/include/*.h \
             $(PLATFORM)/include/*/*.h)))
 P := $(B)/platform-$(TOOLCHAIN)-$(ABI)
+# the target flags, but with platform/include as a plain -I directory: -isystem would hide
+# the headers' own warnings, and these checks are about the headers
+HDRFLAGS = $(subst -isystem $(PLATFORM)/include,-I$(PLATFORM)/include,$(ACFLAGS))
 
 platform: platform-tc
 ifneq ($(OTHER_TC),)
@@ -77,10 +80,10 @@ platform-abi: $(STUBS)
 	@mkdir -p $(P)
 	@for h in $(HEADERS); do \
 	    printf '#include <%s>\nint capk_probe;\n' $$h > $(P)/one.c; \
-	    $(ACC) $(ACFLAGS) -pedantic -Werror -c -o $(P)/one.o $(P)/one.c || { echo "FAIL $$h"; exit 1; }; \
+	    $(ACC) $(HDRFLAGS) -Werror -c -o $(P)/one.o $(P)/one.c || { echo "FAIL $$h"; exit 1; }; \
 	done
-	@echo "ok   platform: $(words $(HEADERS)) headers compile standalone ($(TOOLCHAIN) $(ABI), -pedantic -Werror)"
-	@$(ACC) $(ACFLAGS) -pedantic -Werror -c -o $(P)/abi.o platform_abi.c
+	@echo "ok   platform: $(words $(HEADERS)) headers compile standalone ($(TOOLCHAIN) $(ABI), C99 -Wpedantic -Werror)"
+	@$(ACC) $(HDRFLAGS) -Werror -c -o $(P)/abi.o platform_abi.c
 	@echo "ok   platform: limits and types match the target ($(TOOLCHAIN) $(ABI))"
 ifneq ($(HAVE_GCC),)
 # gcc -aux-info lists every function prototype the headers declare; take their addresses
@@ -90,8 +93,8 @@ ifneq ($(HAVE_GCC),)
 	    -aux-info $(P)/aux.txt $(P)/all.c
 	@grep -F '$(PLATFORM)/include' $(P)/aux.txt \
 	    | sed -E 's/^[^(]*[ *]([A-Za-z_][A-Za-z_0-9]*) \(.*/\1/' | sort -u > $(P)/funcs.txt
-	@{ cat $(P)/all.c; echo 'void *capk_refs[] = {'; sed 's/.*/    (void *)\&&,/' $(P)/funcs.txt; \
-	   echo '    (void *)&stdin, (void *)&stdout, (void *)&stderr };'; } > $(P)/refs.c
+	@{ cat $(P)/all.c; echo 'void (*capk_refs[])(void) = {'; sed 's/.*/    (void (*)(void))\&&,/' $(P)/funcs.txt; \
+	   echo '};'; echo 'void *capk_data_refs[] = { &stdin, &stdout, &stderr };'; } > $(P)/refs.c
 	@$(ACC) $(ACFLAGS) $(ALDFLAGS) -Wl,--no-gc-sections -Wl,--no-as-needed -o $(P)/refs.so \
 	    $(P)/refs.c $(call libs,$(ABI))
 	@echo "ok   platform: all $$(wc -l < $(P)/funcs.txt) declared functions link against the stubs ($(TOOLCHAIN) $(ABI))"

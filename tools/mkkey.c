@@ -9,6 +9,7 @@
  * small-e identity d = (1 + k*m) / e, where k = -m^-1 mod e, so no big-number division
  * is needed; modular exponentiation is tools/rsa.c's Montgomery code.
  */
+#define _POSIX_C_SOURCE 200809L   /* POSIX.1-2008 on top of C99: fdopen, gmtime_r */
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>

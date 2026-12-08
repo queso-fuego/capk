@@ -17,7 +17,7 @@ ALL_ABIS := arm64-v8a x86_64
 TRIPLE_arm64-v8a := aarch64-linux-android
 TRIPLE_x86_64    := x86_64-linux-android
 
-COMMON   := -std=c11 -O2 -fPIC -Wall -Wextra -fvisibility=hidden -ffunction-sections \
+COMMON   := -std=c99 -O2 -fPIC -Wall -Wextra -Wpedantic -fvisibility=hidden -ffunction-sections \
             -fdata-sections -nostdinc -isystem $(PLATFORM)/include -I$(TOP)/runtime
 LDCOMMON := -shared -nostdlib -Wl,-z,max-page-size=16384 -Wl,--gc-sections -Wl,--no-undefined \
             -Wl,--build-id=sha1 -Wl,-soname,libmain.so -s -Wl,--as-needed

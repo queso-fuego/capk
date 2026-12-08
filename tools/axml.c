@@ -9,6 +9,7 @@
  * (bool/int/enum/flags/string/reference) from a built-in table. References
  * must be written as raw IDs, e.g. android:theme="@0x01030007".
  */
+#define _POSIX_C_SOURCE 200809L   /* POSIX.1-2008 on top of C99: strdup, strndup, strtok_r */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

@@ -26,7 +26,7 @@ here running under Waydroid on an x86_64 desktop:
 ## What capk still depends on
 | | what | needed for |
 |---|---|---|
-| host | a C compiler + linker: clang + lld, or GCC + GNU ld | everything |
+| host | a C99 compiler + linker: clang + lld, or GCC + GNU ld (the host tools also use POSIX.1-2008) | everything |
 | host | the compiler's freestanding headers (`stddef.h`, `stdarg.h`, `stdbool.h`, `float.h`) | apps |
 | host | `make`, `sh` and basic commands (`mkdir`, `rm`, `cp`) | everything |
 | host | `adb` (optional: an APK can also be copied to the phone and tapped to install) | install / run |

@@ -5,8 +5,14 @@
 #include <stdint.h>
 #include <sys/types.h>
 
-#define SAME(a, b) _Static_assert((a) == (b), #a " != " #b)
-#define TYPE(t, want) _Static_assert(_Generic((t)0, want: 1, default: 0), #t " is not " #want)
+/* C99 has no _Static_assert or _Generic. SAME: an array of size -1 does not compile.
+ * TYPE: a `want **` converts to a `t **` without a cast only if t and want are the same
+ * type; otherwise it is a diagnosed constraint violation, which -Werror makes fatal. */
+#define CAT_(a, b) a##b
+#define CAT(a, b) CAT_(a, b)
+#define SAME(a, b) typedef char CAT(capk_same_, __LINE__)[(a) == (b) ? 1 : -1]
+#define TYPE(t, want) want *CAT(capk_want_, __LINE__); \
+    t **CAT(capk_type_, __LINE__) = &CAT(capk_want_, __LINE__)
 
 SAME(CHAR_MIN, (char)-1 < 0 ? SCHAR_MIN : 0);
 SAME(CHAR_MAX, (char)-1 < 0 ? SCHAR_MAX : UCHAR_MAX);

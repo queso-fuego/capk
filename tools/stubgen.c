@@ -11,6 +11,7 @@
  *
  * Symbol list: one name per line, `#` comments; a data object is `NAME object SIZE`.
  */
+#define _POSIX_C_SOURCE 200809L   /* POSIX.1-2008 on top of C99: strdup */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

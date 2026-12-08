@@ -1,6 +1,6 @@
 # capk - build Android APKs with plain C tools
 CC      ?= cc
-CFLAGS  ?= -O2 -Wall -Wextra -std=c11 -D_GNU_SOURCE
+CFLAGS  ?= -O2 -std=c99 -Wall -Wextra -Wpedantic
 BIN     := bin
 
 TOOLS := $(BIN)/axml $(BIN)/apkzip $(BIN)/apksign $(BIN)/stubgen $(BIN)/mkkey

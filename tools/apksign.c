@@ -283,7 +283,7 @@ static int cmd_verify(const char *path)
     printf("  signature over signed-data: OK (RSA-%zu)\n", pub.nlen * 8);
 
     /* digest */
-    const uint8_t *dgs, *dg, *d; uint32_t ndgs, ndg, nd;
+    const uint8_t *dgs, *dg = NULL, *d; uint32_t ndgs, ndg = 0, nd;
     if (!lp(sd, sd + nsd, &dgs, &ndgs) || !lp(dgs, dgs + ndgs, &dg, &ndg) || ndg < 8) die("bad digests");
     if (!lp(dg + 4, dg + ndg, &d, &nd) || nd != 32) die("bad digest");
     uint8_t *eocd = malloc(alen - z.eocd), mine[32];
