@@ -41,8 +41,8 @@ start() {
         i=0
         until grep -q 'Android with user 0 is ready' "$LOG"; do
             kill -0 $pid 2>/dev/null || { tail -5 "$LOG" >&2; die "session exited (log: $LOG)"; }
-            i=$((i + 1)); [ $i -le 180 ] || die "Android not ready after 180 s (log: $LOG)"
-            sleep 1
+            i=$((i + 1)); [ $i -le 900 ] || die "Android not ready after 180 s (log: $LOG)"
+            sleep 0.2
         done
     fi
     [ "$(field Container)" = RUNNING ] || wake
@@ -50,11 +50,13 @@ start() {
     ip=$(field 'IP address')
     case $ip in [0-9]*) ;; *) die "Android has no IP address yet: try again" ;; esac
     serial=$ip:5555
+    # a connection left from an earlier session is dead; adb would retry it only after backoff
+    adb disconnect "$serial" >/dev/null 2>&1 || true
     adb connect "$serial" >/dev/null
     i=0
     until [ "$(timeout 5 adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; do
-        i=$((i + 1)); [ $i -le 60 ] || die "adb: $serial not ready (approve it in: waydroid show-full-ui)"
-        sleep 1
+        i=$((i + 1)); [ $i -le 300 ] || die "adb: $serial not ready (approve it in: waydroid show-full-ui)"
+        sleep 0.2
     done
     # stop Android from freezing the container when no app window is open (adb would hang)
     waydroid prop set persist.waydroid.suspend false
@@ -86,7 +88,8 @@ run() {
 case "$1" in
   start) start ;;
   run)   shift; run "$@" ;;
-  stop)  waydroid session stop ;;
+  stop)  ip=$(field 'IP address'); waydroid session stop
+         case $ip in [0-9]*) adb disconnect "$ip:5555" >/dev/null 2>&1 || true ;; esac ;;
   wake)  wake ;;
   *) sed -n '2,11p' "$0"; exit 2 ;;
 esac
