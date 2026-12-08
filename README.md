@@ -18,6 +18,11 @@ library provides; `stubgen` turns each list into a stub `.so` that the linker re
 and the phone's real libraries are used at run time. No `crtbegin`/`crtend` or compiler-rt
 either: an app links only `libmain.so`'s own objects.
 
+The two example apps, `apps/hello` and `apps/bounce` (tap to add a ball, drag to fling one),
+here running under Waydroid on an x86_64 desktop:
+
+![hello](docs/hello.png) ![bounce](docs/bounce.png)
+
 ## What capk still depends on
 | | what | needed for |
 |---|---|---|
@@ -56,15 +61,22 @@ the matching `platform/lib/*.syms`; `make check` fails if a declaration has no s
 
 Install from the VM needs `adb` (`sudo apt install adb`). Pair once via
 Settings > Developer options > Wireless debugging:
+
     scripts/adb-pair.sh pair HOST:PAIRPORT CODE
     scripts/adb-pair.sh connect HOST:PORT
 
 ## Run on an x86_64 Linux desktop (Waydroid)
 The APK's `lib/x86_64/libmain.so` runs under [Waydroid](https://waydro.id) with no ARM
-translation. Once: install `waydroid`, then
-    make waydroid-setup         # checks the host; root changes below (one doas/sudo prompt)
-and approve adb in `waydroid show-full-ui` on the first start. Per boot, as root: start the
+translation.
+
+Once: install `waydroid`, then run the host setup. It checks the host and makes the changes
+under "Faster boot" below, asking for the doas/sudo password once:
+
+    make waydroid-setup
+
+On the first start, approve adb in `waydroid show-full-ui`. Per boot, as root, start the
 system D-Bus and the `waydroid-container` service. Then:
+
     scripts/waydroid.sh start   # waits for Android, connects adb, prints ANDROID_SERIAL
     export ANDROID_SERIAL=...   # as printed (needed only if a phone is connected too)
     cd apps/hello && make install wrun log
