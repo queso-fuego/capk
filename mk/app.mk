@@ -1,4 +1,5 @@
 # Shared rules for a capk app. An app Makefile sets APP, PKG, SRCS and includes this.
+# ABIS (default: every ABI the toolchain builds) picks the lib/ABI/libmain.so the APK carries.
 TOP      := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 API      ?= 29
 ADB      ?= adb
@@ -7,7 +8,6 @@ include $(TOP)/mk/toolchain.mk
 
 RUNTIME  := $(TOP)/runtime/capk.c $(TOP)/runtime/gfx.c
 ALLSRC   := $(SRCS) $(RUNTIME)
-OBJS     := $(patsubst %.c,$(OUT)/obj/%.o,$(notdir $(ALLSRC)))
 vpath %.c $(sort $(dir $(ALLSRC)))
 
 KEY      ?= $(TOP)/keys/debug.key
@@ -15,18 +15,24 @@ CERT     ?= $(TOP)/keys/debug.crt
 
 apk: $(OUT)/$(APP).apk
 
-$(OUT)/obj/%.o: %.c | $(OUT)/obj
-	$(ACC) $(ACFLAGS) -MMD -MP -c -o $@ $<
-
-$(OUT)/libmain.so: $(OBJS) $(STUBS)
-	$(ACC) $(ACFLAGS) $(ALDFLAGS) -o $@ $(OBJS) $(LIBS)
+# per ABI: build/ABI/obj/*.o -> build/ABI/libmain.so -> lib/ABI/libmain.so in the APK
+define abi_rules
+OBJS_$(1) := $(patsubst %.c,$(OUT)/$(1)/obj/%.o,$(notdir $(ALLSRC)))
+$(OUT)/$(1)/obj/%.o: %.c | $(OUT)/$(1)/obj
+	$(ACC) $(call acflags,$(1)) -MMD -MP -c -o $$@ $$<
+$(OUT)/$(1)/libmain.so: $$(OBJS_$(1)) $(call stubs,$(1))
+	$(ACC) $(call acflags,$(1)) $(ALDFLAGS) -o $$@ $$(OBJS_$(1)) $(call libs,$(1))
+$(OUT)/$(1)/obj:
+	mkdir -p $$@
+endef
+$(foreach a,$(ABIS),$(eval $(call abi_rules,$(a))))
 
 $(OUT)/AndroidManifest.bin: AndroidManifest.xml $(T)/axml | $(OUT)
 	$(T)/axml $< $@
 
-$(OUT)/$(APP).unsigned.apk: $(OUT)/AndroidManifest.bin $(OUT)/libmain.so $(T)/apkzip
+$(OUT)/$(APP).unsigned.apk: $(OUT)/AndroidManifest.bin $(ABIS:%=$(OUT)/%/libmain.so) $(T)/apkzip
 	$(T)/apkzip -o $@ AndroidManifest.xml=$(OUT)/AndroidManifest.bin \
-	    lib/arm64-v8a/libmain.so=$(OUT)/libmain.so
+	    $(foreach a,$(ABIS),lib/$(a)/libmain.so=$(OUT)/$(a)/libmain.so)
 
 $(OUT)/$(APP).apk: $(OUT)/$(APP).unsigned.apk $(T)/apksign $(KEY) $(CERT)
 	rm -f $@
@@ -37,7 +43,7 @@ $(T)/%:
 $(KEY) $(CERT):
 	$(MAKE) -C $(TOP) keys
 
-$(OUT) $(OUT)/obj:
+$(OUT):
 	mkdir -p $@
 
 install: $(OUT)/$(APP).apk
@@ -54,4 +60,4 @@ clean:
 	rm -rf $(OUT)
 
 .PHONY: apk install run stop log uninstall clean
--include $(OBJS:.o=.d)
+-include $(foreach a,$(ABIS),$(OBJS_$(a):.o=.d))

@@ -37,9 +37,13 @@ No NDK, SDK, Gradle, Java, Python or OpenSSL.
 Keep `keys/` (gitignored): Android only lets an installed app be updated by an APK signed with
 the same key; a new key means `make uninstall` first.
 
-Compiler: `clang` + `lld` if installed, else the **host GCC** + GNU ld (Debian's native aarch64
-GCC targets the same ABI). Only the compiler's freestanding headers (`stddef.h`, `stdarg.h`, ...)
-are used besides `platform/include`.
+Compiler: `clang` + `lld` if installed, else the **host GCC** + GNU ld (a native aarch64 or
+x86_64 GCC targets the same ABI as Android). Only the compiler's freestanding headers
+(`stddef.h`, `stdarg.h`, ...) are used besides `platform/include`.
+
+ABIs: an APK carries `lib/arm64-v8a/libmain.so` (phones) and `lib/x86_64/libmain.so` (the
+emulator, Waydroid and other x86_64 Android, which then need no ARM translation). clang builds
+both; GCC builds only its host's. Pick with `ABIS`, e.g. `make ABIS=x86_64`.
 
 To use more of Android's C API, declare it in a `platform/include` header and add the symbol to
 the matching `platform/lib/*.syms`; `make check` fails if a declaration has no stub symbol, and
@@ -60,13 +64,15 @@ Settings > Developer options > Wireless debugging:
 
 - `tests/checkapk.c` verifies each APK: zip alignment and CRCs, the v2 signature (content digest
   recomputed, RSA signature checked, certificate key == signer key), the decoded binary manifest,
-  and the ELF (AArch64, 16 KiB `PT_LOAD`s, exports `ANativeActivity_onCreate`, system-only deps).
+  and each ABI's ELF (machine matches its `lib/ABI/` directory, 16 KiB `PT_LOAD`s, exports
+  `ANativeActivity_onCreate`, system-only deps).
   Its parsers are separate from `tools/`; the SHA-256/RSA it shares are pinned by known-answer
   tests (`checkapk -k`, vectors from openssl).
 - clean rebuilds must be byte-identical; GCC also builds valid APKs when clang is the default
 - `tests/gfx_test.c` runs `runtime/gfx.c` on the host under ASan/UBSan (off-canvas drawing)
 - `checkapk -t` corrupts hello.apk in memory 8 ways; each must be rejected for the right reason
-- every `platform/include` header compiles standalone (`-pedantic -Werror`, clang and GCC), and
+- for each toolchain and ABI: every `platform/include` header compiles standalone
+  (`-pedantic -Werror`), its limits and types match the target (`tests/platform_abi.c`), and
   every function they declare links against the stubs
 - a fresh `mkkey` key signs hello.apk and checkapk verifies it (mkkey also self-checks the key
   with a sign/verify round trip before writing anything)

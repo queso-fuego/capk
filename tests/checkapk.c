@@ -11,7 +11,8 @@
  *   v2-sig    APK Signing Block parsed, content digest recomputed (chunked SHA-256),
  *             RSA PKCS#1 v1.5 signature over signed-data verified, cert key == signer key
  *   manifest  binary XML decoded: package, hasCode=false, NativeActivity, lib_name=main, MAIN
- *   elf       libmain.so: AArch64 ET_DYN, PT_LOADs aligned >= 16 KiB, exports
+ *   elf       each lib/ABI/libmain.so (at least one; ABI arm64-v8a or x86_64): ET_DYN for
+ *             that ABI's machine, PT_LOADs aligned >= 16 KiB, exports
  *             ANativeActivity_onCreate, DT_NEEDED only Android system libraries
  *
  * The zip / signing-block / DER / binary-XML / ELF parsing here is written separately
@@ -28,7 +29,7 @@
 
 typedef const uint8_t *P;
 static char err[256];   /* reason for the latest failure */
-static char info[256];  /* summary of the latest success */
+static char info[512];  /* summary of the latest success */
 static char first_err[256]; /* reason for the first failing check of a run */
 static int silent;       /* tamper mode: print nothing per check */
 /* where check_v2 found things, for the tamper test */
@@ -433,15 +434,24 @@ static const char *ndk_libs[] = {"libandroid.so", "liblog.so", "libm.so", "libc.
     "libjnigraphics.so", "libz.so", "libmediandk.so", "libcamera2ndk.so", "libnativewindow.so",
     "libsync.so", NULL};
 
-static int check_elf(P d)
+/* Android ABI directory -> ELF e_machine */
+static const struct { const char *abi; uint16_t machine; } abis[] = {
+    {"arm64-v8a", 183}, {"x86_64", 62}, {NULL, 0}};
+
+/* the i-th lib/ABI/libmain.so entry, or NULL */
+static const zentry *zlib(int i)
 {
-    const zentry *z = zfind("lib/arm64-v8a/libmain.so");
-    NEED(z, "no lib/arm64-v8a/libmain.so");
-    P so = d + z->off;
-    size_t n = z->size;
+    for (int k = 0; k < nents; k++)
+        if (!strncmp(ents[k].name, "lib/", 4) && i-- == 0) return &ents[k];
+    return NULL;
+}
+
+/* one libmain.so; on success appends "ABI: N bytes, E export(s), needs L" to sum */
+static int check_so(P so, size_t n, const char *abi, uint16_t machine, char *sum, size_t sumsz)
+{
     NEED(n >= 64 && !memcmp(so, "\x7f" "ELF\x02\x01", 6), "not a 64-bit little-endian ELF");
     NEED(u16(so + 16) == 3, "not ET_DYN");
-    NEED(u16(so + 18) == 183, "e_machine %u, want AArch64 (183)", u16(so + 18));
+    NEED(u16(so + 18) == machine, "e_machine %u, want %u for %s", u16(so + 18), machine, abi);
     uint64_t phoff = u64(so + 32), shoff = u64(so + 40);
     uint16_t phes = u16(so + 54), phn = u16(so + 56), shes = u16(so + 58), shn = u16(so + 60);
     NEED(phoff + (uint64_t)phes * phn <= n && shoff + (uint64_t)shes * shn <= n, "headers out of range");
@@ -505,7 +515,32 @@ static int check_elf(P d)
         oncreate |= !strcmp(CSTR(u32(s)), "ANativeActivity_onCreate");
     }
     NEED(oncreate, "ANativeActivity_onCreate not exported");
-    note("aarch64, %zu bytes, %d export(s), needs %s", n, exports, libs);
+    size_t at = strlen(sum);
+    snprintf(sum + at, sumsz - at, "%s%s: %zu bytes, %d export(s), needs %s", at ? "; " : "", abi, n,
+             exports, libs);
+    return 0;
+}
+
+static int check_elf(P d)
+{
+    char sum[sizeof info] = "";
+    const zentry *z;
+    int i;
+    for (i = 0; (z = zlib(i)); i++) {
+        int a;
+        for (a = 0; abis[a].abi; a++) {
+            size_t k = strlen(abis[a].abi);
+            if (!strncmp(z->name + 4, abis[a].abi, k) && !strcmp(z->name + 4 + k, "/libmain.so")) break;
+        }
+        NEED(abis[a].abi, "unexpected %s (want lib/{arm64-v8a,x86_64}/libmain.so)", z->name);
+        if (check_so(d + z->off, z->size, abis[a].abi, abis[a].machine, sum, sizeof sum)) {
+            char why[sizeof err];
+            memcpy(why, err, sizeof why);
+            return fail("%s: %s", abis[a].abi, why);
+        }
+    }
+    NEED(i, "no lib/ABI/libmain.so");
+    note("%s", sum);
     return 0;
 }
 
@@ -556,7 +591,7 @@ static int tamper(const char *path)
     const char *bad;
     silent = 1;
     if (check_buf(orig, len, 1, &bad)) { printf("FAIL %s does not verify to begin with\n", path); return 1; }
-    const zentry *so = zfind("lib/arm64-v8a/libmain.so"), *mf = zfind("AndroidManifest.xml");
+    const zentry *so = zlib(0), *mf = zfind("AndroidManifest.xml");
     long e = find_eocd(orig, len);
     size_t cdoff = u32(orig + e + 16);
     struct { const char *what; size_t off; const char *want, *why; } t[] = {

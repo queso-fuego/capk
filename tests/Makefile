@@ -2,10 +2,12 @@
 #
 #   kat       known-answer tests for the SHA-256 / RSA code (checkapk -k)
 #   gfx       runtime/gfx.c on the host under ASan + UBSan
-#   platform  each platform/include header compiles on its own (-pedantic -Werror), and every
-#             function the headers declare links against the platform/lib stubs; both toolchains
-#   app-NAME  for each apps/NAME: clean build, verify with checkapk, clean rebuild must be
-#             byte-identical, and (if both are installed) the other toolchain builds a valid APK
+#   platform  for both toolchains and each ABI they build: each platform/include header
+#             compiles on its own (-pedantic -Werror), its limits and types match the target
+#             (platform_abi.c), and every function the headers declare links against the stubs
+#   app-NAME  for each apps/NAME: clean build (every ABI), verify with checkapk, clean rebuild
+#             must be byte-identical, and (if both are installed) the other toolchain builds a
+#             valid APK for the ABIs it can
 #   tamper    corrupted copies of hello.apk must each be rejected, for the right reason
 #   keygen    a fresh key from bin/mkkey signs hello.apk, and checkapk verifies it
 #
@@ -61,20 +63,25 @@ gfx: $(B)/gfx_test
 # ---- platform headers + stubs
 HEADERS := $(sort $(patsubst $(PLATFORM)/include/%,%,$(wildcard $(PLATFORM)/include/*.h \
             $(PLATFORM)/include/*/*.h)))
-P := $(B)/platform-$(TOOLCHAIN)
+P := $(B)/platform-$(TOOLCHAIN)-$(ABI)
 
 platform: platform-tc
 ifneq ($(OTHER_TC),)
 	@$(MAKE) -s --no-print-directory platform-tc TOOLCHAIN=$(OTHER_TC)
 endif
 
-platform-tc: $(STUBS)
+platform-tc:
+	@for a in $(ABIS); do $(MAKE) -s --no-print-directory platform-abi ABI=$$a || exit 1; done
+
+platform-abi: $(STUBS)
 	@mkdir -p $(P)
 	@for h in $(HEADERS); do \
 	    printf '#include <%s>\nint capk_probe;\n' $$h > $(P)/one.c; \
 	    $(ACC) $(ACFLAGS) -pedantic -Werror -c -o $(P)/one.o $(P)/one.c || { echo "FAIL $$h"; exit 1; }; \
 	done
-	@echo "ok   platform: $(words $(HEADERS)) headers compile standalone ($(TOOLCHAIN), -pedantic -Werror)"
+	@echo "ok   platform: $(words $(HEADERS)) headers compile standalone ($(TOOLCHAIN) $(ABI), -pedantic -Werror)"
+	@$(ACC) $(ACFLAGS) -pedantic -Werror -c -o $(P)/abi.o platform_abi.c
+	@echo "ok   platform: limits and types match the target ($(TOOLCHAIN) $(ABI))"
 ifneq ($(HAVE_GCC),)
 # gcc -aux-info lists every function prototype the headers declare; take their addresses
 # and link against the stubs with --no-undefined: a declaration with no stub symbol fails
@@ -86,8 +93,8 @@ ifneq ($(HAVE_GCC),)
 	@{ cat $(P)/all.c; echo 'void *capk_refs[] = {'; sed 's/.*/    (void *)\&&,/' $(P)/funcs.txt; \
 	   echo '    (void *)&stdin, (void *)&stdout, (void *)&stderr };'; } > $(P)/refs.c
 	@$(ACC) $(ACFLAGS) $(ALDFLAGS) -Wl,--no-gc-sections -Wl,--no-as-needed -o $(P)/refs.so \
-	    $(P)/refs.c $(LIBS)
-	@echo "ok   platform: all $$(wc -l < $(P)/funcs.txt) declared functions link against the stubs ($(TOOLCHAIN))"
+	    $(P)/refs.c $(call libs,$(ABI))
+	@echo "ok   platform: all $$(wc -l < $(P)/funcs.txt) declared functions link against the stubs ($(TOOLCHAIN) $(ABI))"
 endif
 
 # ---- needs the phone on adb
@@ -122,4 +129,4 @@ tamper: app-hello
 clean:
 	rm -rf $(B)
 
-.PHONY: check kat gfx platform platform-tc device-syms tamper keygen clean
+.PHONY: check kat gfx platform platform-tc platform-abi device-syms tamper keygen clean

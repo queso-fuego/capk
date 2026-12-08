@@ -1,5 +1,5 @@
 /* capk platform headers: a small subset of Android's Bionic + NDK API, written for capk.
- * Only what capk apps need; extend as needed. ABI: aarch64, LP64. */
+ * Only what capk apps need; extend as needed. ABIs: arm64-v8a, x86_64 (both LP64). */
 #ifndef _CAPK_STDINT_H
 #define _CAPK_STDINT_H
 typedef signed char int8_t;      typedef unsigned char uint8_t;

@@ -4,8 +4,13 @@
 #define SCHAR_MIN (-128)
 #define SCHAR_MAX 127
 #define UCHAR_MAX 255
-#define CHAR_MIN 0          /* char is unsigned on aarch64 */
+#ifdef __CHAR_UNSIGNED__   /* aarch64 */
+#define CHAR_MIN 0
 #define CHAR_MAX 255
+#else                      /* x86_64 */
+#define CHAR_MIN (-128)
+#define CHAR_MAX 127
+#endif
 #define SHRT_MIN (-32768)
 #define SHRT_MAX 32767
 #define USHRT_MAX 65535

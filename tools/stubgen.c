@@ -1,7 +1,9 @@
 /*
- * stubgen: write a link-time stub shared library (ELF64, AArch64) from a symbol list.
+ * stubgen: write a link-time stub shared library (ELF64) from a symbol list.
  *
- *   stubgen -o out/libc.so libc.syms
+ *   stubgen [-a ABI] -o out/libc.so libc.syms
+ *
+ * ABI is an Android ABI name: arm64-v8a (the default) or x86_64.
  *
  * The stub only has to satisfy the linker: it carries a SONAME (the output's file name)
  * and a dynamic symbol table. Functions point at a `ret`; data objects at zeroed bytes.
@@ -79,7 +81,18 @@ enum { SH_NULL, SH_HASH, SH_DYNSYM, SH_DYNSTR, SH_TEXT, SH_DATA, SH_DYNAMIC, SH_
 
 int main(int argc, char **argv)
 {
-    if (argc != 4 || strcmp(argv[1], "-o")) die("usage: stubgen -o out/libNAME.so NAME.syms", NULL);
+    /* Android ABI -> ELF e_machine, and a 4-byte function body that returns */
+    static const struct { const char *abi; uint16_t machine; uint32_t ret; } abis[] = {
+        {"arm64-v8a", 183, 0xd65f03c0},             /* EM_AARCH64; ret */
+        {"x86_64",    62,  0xccccccc3},             /* EM_X86_64; ret, int3 x3 */
+    };
+    int a = 0;
+    if (argc == 6 && !strcmp(argv[1], "-a")) {
+        for (a = 0; a < (int)(sizeof abis / sizeof *abis) && strcmp(abis[a].abi, argv[2]); a++) {}
+        if (a == (int)(sizeof abis / sizeof *abis)) die("unknown ABI (want arm64-v8a or x86_64): ", argv[2]);
+        argc -= 2; argv += 2;
+    }
+    if (argc != 4 || strcmp(argv[1], "-o")) die("usage: stubgen [-a ABI] -o out/libNAME.so NAME.syms", NULL);
     const char *out = argv[2], *soname = strrchr(out, '/') ? strrchr(out, '/') + 1 : out;
     read_syms(argv[3]);
 
@@ -91,7 +104,7 @@ int main(int argc, char **argv)
         sym *s = &syms[i];
         s->stroff = (uint32_t)addstr(&dynstr, s->name);
         if (s->is_obj) { pad(&data, 8); s->value = data.n; zeros(&data, s->size); }
-        else { s->value = text.n; w32(&text, 0xd65f03c0); }        /* ret */
+        else { s->value = text.n; w32(&text, abis[a].ret); }
     }
     if (!data.n) zeros(&data, 8);
 
@@ -111,7 +124,7 @@ int main(int argc, char **argv)
     buf f = {0};
     static const uint8_t ident[16] = {0x7f, 'E', 'L', 'F', 2, 1, 1};   /* 64-bit, LE, v1 */
     put(&f, ident, 16);
-    w16(&f, 3); w16(&f, 183); w32(&f, 1);           /* ET_DYN, EM_AARCH64, EV_CURRENT */
+    w16(&f, 3); w16(&f, abis[a].machine); w32(&f, 1); /* ET_DYN, e_machine, EV_CURRENT */
     w64(&f, 0); w64(&f, 64);                        /* e_entry, e_phoff */
     size_t shoff_at = f.n; w64(&f, 0);              /* e_shoff, patched below */
     w32(&f, 0); w16(&f, 64); w16(&f, 56); w16(&f, 3);
