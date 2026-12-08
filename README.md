@@ -66,8 +66,14 @@ translation. Once: install `waydroid`, `doas waydroid init`, and approve adb in
 `waydroid-container` service. Then:
     scripts/waydroid.sh start   # waits for Android, connects adb, prints ANDROID_SERIAL
     export ANDROID_SERIAL=...   # as printed (needed only if a phone is connected too)
-    cd apps/hello && make install run log
+    cd apps/hello && make install wrun log
     scripts/waydroid.sh stop
+
+`make wrun` is `make run` plus a desktop window. With `waydroid prop set
+persist.waydroid.multi_windows true` each app gets its own window (launch ~0.3 s), but
+Android keeps it a freeform window with a 14 px shadow margin that hides the app's outer
+14 px. With it `false`, apps run fullscreen, as on a phone, inside one Android window
+(launch ~0.7 s). Either way `run` and `wrun` use the same intent, so they reuse one instance.
 
 Android's lmkd needs PSI: on kernels built with `CONFIG_PSI_DEFAULT_DISABLED`, boot with
 `psi=1` or Android stops seconds after starting. With no sound server, the script puts a

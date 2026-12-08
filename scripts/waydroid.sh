@@ -3,7 +3,8 @@
 #   scripts/waydroid.sh start   start the session, wait for Android, connect adb
 #   scripts/waydroid.sh stop    stop the session (Android shuts down)
 #   scripts/waydroid.sh wake    unfreeze Android if adb hangs
-# Then, with ANDROID_SERIAL set as `start` prints:  cd apps/hello && make install run log
+#   scripts/waydroid.sh run PKG [ACTIVITY]   start an app in its own window (make wrun)
+# Then, with ANDROID_SERIAL set as `start` prints:  cd apps/hello && make install wrun log
 #
 # Root steps, once per boot (on demand; this script never uses root):
 #   doas rc-service dbus start && doas rc-service waydroid-container start
@@ -61,9 +62,31 @@ start() {
     echo "  export ANDROID_SERIAL=$serial"
 }
 
+# Start PKG with the same intent as `make run` (so the two never make a second instance)
+# and give it a window. Multi-window mode (persist.waydroid.multi_windows=true): Waydroid
+# shows apps named in waydroid.active_apps in their own window, and the app's freeform task
+# is resized to fill the display. Otherwise the app shows in the full Android UI window.
+run() {
+    pkg=${1:?usage: waydroid.sh run PKG [ACTIVITY]}
+    act=${2:-android.app.NativeActivity}
+    adbsh() { timeout 15 adb shell "$@" | tr -d '\r'; }
+    if [ "$(adbsh getprop persist.waydroid.multi_windows)" = true ]; then
+        adbsh setprop waydroid.active_apps "$pkg"
+        adbsh am start -W -n "$pkg/$act" >/dev/null
+        size=$(adbsh wm size | awk '/size:/ {s = $3} END {print s}')   # Override size wins
+        task=$(adbsh am stack list | sed -n "s|.*taskId=\([0-9]*\): $pkg/.*|\1|p" | head -n 1)
+        [ -n "$task" ] && [ -n "$size" ] || die "no task for $pkg (did it start?)"
+        adbsh am task resize "$task" 0 0 "${size%x*}" "${size#*x}"
+    else
+        adbsh am start -n "$pkg/$act" >/dev/null
+        waydroid show-full-ui
+    fi
+}
+
 case "$1" in
   start) start ;;
+  run)   shift; run "$@" ;;
   stop)  waydroid session stop ;;
   wake)  wake ;;
-  *) sed -n '2,10p' "$0"; exit 2 ;;
+  *) sed -n '2,11p' "$0"; exit 2 ;;
 esac

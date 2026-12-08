@@ -13,8 +13,13 @@
 #define LOOPER_ID_INPUT 1
 #define LOOPER_ID_REDRAW 2
 
+/* One app state per process. Android can run two instances of the activity at once (a
+ * second launch intent can start a new one while the old one is still stopping), so every
+ * callback checks it concerns the current activity, window or input queue: the old
+ * instance's teardown must not touch the new one's state. An activity becomes current when
+ * created, resumed or given a window. */
 static capk_app app;
-static int redraw_pipe[2] = {-1, -1};
+static int redraw_pipe[2] = {-1, -1};   /* per process: made by the first onCreate */
 static int redraw_pending;
 static int frame_posted;      /* a choreographer callback is outstanding */
 static int64_t last_frame_ns;
@@ -109,14 +114,16 @@ static int on_redraw_fd(int fd, int events, void *data)
 
 /* ------------------------------------------------------------------ input */
 
+/* data is the queue itself: each instance's queue is drained, whichever is current */
 static int on_input_fd(int fd, int events, void *data)
 {
-    (void)fd; (void)events; (void)data;
+    (void)fd; (void)events;
+    AInputQueue *q = data;
     AInputEvent *ev = NULL;
-    while (app.input && AInputQueue_getEvent(app.input, &ev) >= 0) {
-        if (AInputQueue_preDispatchEvent(app.input, ev)) continue;
+    while (AInputQueue_getEvent(q, &ev) >= 0) {
+        if (AInputQueue_preDispatchEvent(q, ev)) continue;
         int handled = app_input(&app, ev);
-        AInputQueue_finishEvent(app.input, ev, handled);
+        AInputQueue_finishEvent(q, ev, handled);
     }
     return 1;
 }
@@ -125,32 +132,33 @@ static int on_input_fd(int fd, int events, void *data)
 
 static void onStart(ANativeActivity *a) { (void)a; LOGI("onStart"); }
 static void onStop(ANativeActivity *a) { (void)a; LOGI("onStop"); }
-static void onResume(ANativeActivity *a) { (void)a; LOGI("onResume"); app.resumed = 1; last_frame_ns = 0; post_frame(); capk_redraw(&app); }
-static void onPause(ANativeActivity *a) { (void)a; LOGI("onPause"); app.resumed = 0; }
-
-static void onDestroy(ANativeActivity *a)
+static void onResume(ANativeActivity *a)
 {
-    (void)a;
-    LOGI("onDestroy");
-    ALooper *l = ALooper_forThread();
-    if (redraw_pipe[0] >= 0) {
-        ALooper_removeFd(l, redraw_pipe[0]);
-        close(redraw_pipe[0]);
-        close(redraw_pipe[1]);
-        redraw_pipe[0] = redraw_pipe[1] = -1;
-    }
+    LOGI("onResume");
+    app.activity = a;
+    app.resumed = 1;
+    last_frame_ns = 0;
+    post_frame();
+    capk_redraw(&app);
 }
+static void onPause(ANativeActivity *a)
+{
+    LOGI("onPause");
+    if (a == app.activity) app.resumed = 0;
+}
+
+/* the redraw pipe stays: it belongs to the process, and another instance may be current */
+static void onDestroy(ANativeActivity *a) { (void)a; LOGI("onDestroy"); }
 
 static void onWindowFocusChanged(ANativeActivity *a, int focused)
 {
-    (void)a;
-    app.focused = focused;
+    if (a == app.activity) app.focused = focused;
 }
 
 static void onNativeWindowCreated(ANativeActivity *a, ANativeWindow *w)
 {
-    (void)a;
     LOGI("window created %dx%d", ANativeWindow_getWidth(w), ANativeWindow_getHeight(w));
+    app.activity = a;
     app.window = w;
     ANativeWindow_setBuffersGeometry(w, 0, 0, WINDOW_FORMAT_RGBX_8888);
     draw_now();
@@ -159,38 +167,41 @@ static void onNativeWindowCreated(ANativeActivity *a, ANativeWindow *w)
 
 static void onNativeWindowResized(ANativeActivity *a, ANativeWindow *w)
 {
-    (void)a; (void)w;
-    capk_redraw(&app);
+    (void)a;
+    if (w == app.window) capk_redraw(&app);
 }
 
 static void onNativeWindowRedrawNeeded(ANativeActivity *a, ANativeWindow *w)
 {
-    (void)a; (void)w;
-    draw_now();   /* must finish drawing before returning */
+    (void)a;
+    if (w == app.window) draw_now();   /* must finish drawing before returning */
 }
 
 static void onNativeWindowDestroyed(ANativeActivity *a, ANativeWindow *w)
 {
-    (void)a; (void)w;
-    LOGI("window destroyed");
-    app.window = NULL;
+    (void)a;
+    LOGI("window destroyed%s", w == app.window ? "" : " (not current)");
+    if (w == app.window) app.window = NULL;
 }
 
 static void onInputQueueCreated(ANativeActivity *a, AInputQueue *q)
 {
     (void)a;
     app.input = q;
-    AInputQueue_attachLooper(q, ALooper_forThread(), LOOPER_ID_INPUT, on_input_fd, NULL);
+    AInputQueue_attachLooper(q, ALooper_forThread(), LOOPER_ID_INPUT, on_input_fd, q);
 }
 
 static void onInputQueueDestroyed(ANativeActivity *a, AInputQueue *q)
 {
     (void)a;
     AInputQueue_detachLooper(q);
-    app.input = NULL;
+    if (q == app.input) app.input = NULL;
 }
 
-static void onConfigurationChanged(ANativeActivity *a) { (void)a; capk_redraw(&app); }
+static void onConfigurationChanged(ANativeActivity *a)
+{
+    if (a == app.activity) capk_redraw(&app);
+}
 
 __attribute__((visibility("default")))
 void ANativeActivity_onCreate(ANativeActivity *activity, void *saved, size_t saved_size)
@@ -220,7 +231,7 @@ void ANativeActivity_onCreate(ANativeActivity *activity, void *saved, size_t sav
     cb->onConfigurationChanged = onConfigurationChanged;
 
     /* non-blocking: on_redraw_fd drains it in a loop on the UI thread */
-    if (pipe(redraw_pipe) == 0) {
+    if (redraw_pipe[0] < 0 && pipe(redraw_pipe) == 0) {
         for (int i = 0; i < 2; i++) {
             fcntl(redraw_pipe[i], F_SETFL, fcntl(redraw_pipe[i], F_GETFL) | O_NONBLOCK);
             fcntl(redraw_pipe[i], F_SETFD, FD_CLOEXEC);

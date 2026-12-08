@@ -50,6 +50,9 @@ install: $(OUT)/$(APP).apk
 	$(ADB) install -r $<
 run:
 	$(ADB) shell am start -n $(PKG)/android.app.NativeActivity
+# Waydroid: like run, but the app gets its own desktop window (scripts/waydroid.sh)
+wrun:
+	$(TOP)/scripts/waydroid.sh run $(PKG)
 stop:
 	$(ADB) shell am force-stop $(PKG)
 log:
@@ -59,5 +62,5 @@ uninstall:
 clean:
 	rm -rf $(OUT)
 
-.PHONY: apk install run stop log uninstall clean
+.PHONY: apk install run wrun stop log uninstall clean
 -include $(foreach a,$(ABIS),$(OBJS_$(a):.o=.d))
