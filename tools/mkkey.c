@@ -51,8 +51,6 @@ static void sub_small(uint8_t *a, size_t n, uint32_t s)   /* a -= s, a >= s */
     }
 }
 
-static int cmp(const uint8_t *a, const uint8_t *b, size_t n) { return memcmp(a, b, n); }
-
 static int is_small(const uint8_t *a, size_t n, uint8_t v)  /* a == v */
 {
     for (size_t i = 0; i + 1 < n; i++) if (a[i]) return 0;
@@ -133,11 +131,11 @@ static int miller_rabin(const uint8_t *m, int rounds)
         a[0] = 0;                                      /* a < m (m's top bits are set) */
         if (a[PB - 1] < 2 && is_small(a, PB, a[PB - 1])) a[PB - 1] = 2;
         rsa_modexp(x, a, PB, r, PB, m, PB);
-        if (is_small(x, PB, 1) || !cmp(x, m1, PB)) continue;
+        if (is_small(x, PB, 1) || !memcmp(x, m1, PB)) continue;
         int witness = 1;
         for (int i = 1; i < s && witness; i++) {
             rsa_modexp(x, x, PB, &two, 1, m, PB);
-            if (!cmp(x, m1, PB)) witness = 0;
+            if (!memcmp(x, m1, PB)) witness = 0;
             else if (is_small(x, PB, 1)) break;
         }
         if (witness) return 0;
@@ -251,8 +249,8 @@ int main(int argc, char **argv)
     /* key */
     uint8_t p[PB], q[PB], n[NB], p1[PB], q1[PB], phi[NB], d[NB], dp[PB], dq[PB], qinv[PB], p2[PB];
     static const uint8_t e[3] = {0x01, 0x00, 0x01};
-    do { gen_prime(p); gen_prime(q); } while (!cmp(p, q, PB));
-    if (cmp(p, q, PB) < 0) { uint8_t t[PB]; memcpy(t, p, PB); memcpy(p, q, PB); memcpy(q, t, PB); }
+    do { gen_prime(p); gen_prime(q); } while (!memcmp(p, q, PB));
+    if (memcmp(p, q, PB) < 0) { uint8_t t[PB]; memcpy(t, p, PB); memcpy(p, q, PB); memcpy(q, t, PB); }
     mul(n, p, PB, q, PB);
     if (!(n[0] & 0x80)) die("internal error: modulus not 2048 bits", NULL);
     memcpy(p1, p, PB); sub_small(p1, PB, 1);

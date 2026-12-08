@@ -9,17 +9,10 @@ all: tools
 
 tools: $(TOOLS)
 
-$(BIN)/axml: tools/axml.c | $(BIN)
-	$(CC) $(CFLAGS) -o $@ $^
-$(BIN)/apkzip: tools/apkzip.c | $(BIN)
-	$(CC) $(CFLAGS) -o $@ $^
-$(BIN)/apksign: tools/apksign.c tools/sha256.c tools/rsa.c tools/sha256.h tools/rsa.h | $(BIN)
+# each tool is tools/NAME.c; the two that sign also use the SHA-256 and RSA code
+$(BIN)/%: tools/%.c | $(BIN)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^)
-
-$(BIN)/stubgen: tools/stubgen.c | $(BIN)
-	$(CC) $(CFLAGS) -o $@ $^
-$(BIN)/mkkey: tools/mkkey.c tools/sha256.c tools/rsa.c tools/sha256.h tools/rsa.h | $(BIN)
-	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^)
+$(BIN)/apksign $(BIN)/mkkey: tools/sha256.c tools/rsa.c tools/sha256.h tools/rsa.h
 
 $(BIN):
 	mkdir -p $@

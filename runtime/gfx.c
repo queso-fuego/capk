@@ -1,6 +1,7 @@
 /* capk software drawing: rectangles, circles, lines, 5x7 bitmap text. */
 #include "capk.h"
 #include <stdlib.h>
+#include <string.h>
 
 static void hspan(capk_canvas *c, int x0, int x1, int y, uint32_t color)
 {
@@ -11,15 +12,12 @@ static void hspan(capk_canvas *c, int x0, int x1, int y, uint32_t color)
     for (int x = x0; x < x1; x++) row[x] = color;
 }
 
-void capk_clear(capk_canvas *c, uint32_t color)
-{
-    for (int y = 0; y < c->h; y++) hspan(c, 0, c->w, y, color);
-}
-
 void capk_rect(capk_canvas *c, int x, int y, int w, int h, uint32_t color)
 {
     for (int j = y; j < y + h; j++) hspan(c, x, x + w, j, color);
 }
+
+void capk_clear(capk_canvas *c, uint32_t color) { capk_rect(c, 0, 0, c->w, c->h, color); }
 
 void capk_circle(capk_canvas *c, int cx, int cy, int r, uint32_t color)
 {
@@ -78,8 +76,7 @@ static const uint8_t font[128][7] = {
 
 int capk_text_width(int scale, const char *s)
 {
-    int n = 0;
-    while (*s++) n++;
+    int n = (int)strlen(s);
     return n ? (n * 6 - 1) * scale : 0;
 }
 

@@ -69,6 +69,21 @@ int rsa_load_private(const uint8_t *der, size_t len, rsa_key *k)
     return load_pkcs1(v, v + vl, k);
 }
 
+int rsa_load_public(const uint8_t *der, size_t len, rsa_key *k)
+{
+    /* SubjectPublicKeyInfo: SEQ { SEQ algId, BIT STRING { 0, RSAPublicKey SEQ { n, e } } } */
+    int tag; const uint8_t *v, *p, *e; size_t vl;
+    memset(k, 0, sizeof *k);
+    if (!der_read(der, der + len, &tag, &v, &vl) || tag != 0x30) return -1;
+    p = v; e = v + vl;
+    if (!(p = der_read(p, e, &tag, &v, &vl)) || tag != 0x30) return -1;    /* algId */
+    if (!der_read(p, e, &tag, &v, &vl) || tag != 0x03 || vl < 1) return -1; /* BIT STRING */
+    if (!der_read(v + 1, v + vl, &tag, &v, &vl) || tag != 0x30) return -1;
+    p = v; e = v + vl;
+    if (der_int(&p, e, k->n, &k->nlen) || der_int(&p, e, k->e, &k->elen)) return -1;
+    return 0;
+}
+
 /* ---------- bignum ---------- */
 static void bn_from(limb *r, int L, const uint8_t *b, size_t blen)
 {
@@ -130,9 +145,9 @@ static void mont_mul(limb *r, const limb *a, const limb *b, const limb *n, limb 
     memcpy(r, t, L * sizeof(limb));
 }
 
-/* out = base^exp mod n, all big-endian byte strings, out has nlen bytes */
-static void modexp(uint8_t *out, const uint8_t *base, size_t blen,
-                   const uint8_t *exp, size_t elen, const uint8_t *nb, size_t nlen)
+/* out = base^exp mod n (n odd, base < n); big-endian byte strings, out has nlen bytes */
+void rsa_modexp(uint8_t *out, const uint8_t *base, size_t blen,
+                const uint8_t *exp, size_t elen, const uint8_t *nb, size_t nlen)
 {
     int L = (int)((nlen + 3) / 4);
     limb n[MAXL], x[MAXL], acc[MAXL], r2[MAXL], one[MAXL];
@@ -188,7 +203,7 @@ int rsa_sign_sha256(const rsa_key *k, const uint8_t hash[32], uint8_t *sig)
     uint8_t em[RSA_MAX_BYTES];
     if (k->nlen < 64 || !(k->n[k->nlen - 1] & 1)) return -1;
     emsa_encode(em, k->nlen, hash);
-    modexp(sig, em, k->nlen, k->d, k->dlen, k->n, k->nlen);
+    rsa_modexp(sig, em, k->nlen, k->d, k->dlen, k->n, k->nlen);
     return 0;
 }
 
@@ -196,13 +211,6 @@ int rsa_verify_sha256(const rsa_key *k, const uint8_t hash[32], const uint8_t *s
 {
     uint8_t em[RSA_MAX_BYTES], got[RSA_MAX_BYTES];
     emsa_encode(em, k->nlen, hash);
-    modexp(got, sig, k->nlen, k->e, k->elen, k->n, k->nlen);
+    rsa_modexp(got, sig, k->nlen, k->e, k->elen, k->n, k->nlen);
     return memcmp(em, got, k->nlen) ? -1 : 0;
-}
-
-/* out = base^exp mod n (n odd, base < n); big-endian byte strings, out has nlen bytes */
-void rsa_modexp(uint8_t *out, const uint8_t *base, size_t blen,
-                const uint8_t *exp, size_t elen, const uint8_t *n, size_t nlen)
-{
-    modexp(out, base, blen, exp, elen, n, nlen);
 }

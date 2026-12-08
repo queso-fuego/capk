@@ -17,6 +17,8 @@ const uint8_t *der_read(const uint8_t *p, const uint8_t *end,
 
 /* Accepts PKCS#8 PrivateKeyInfo or PKCS#1 RSAPrivateKey DER. 0 on success. */
 int rsa_load_private(const uint8_t *der, size_t len, rsa_key *k);
+/* Accepts an RSA SubjectPublicKeyInfo (as in an X.509 certificate); sets n and e. 0 on success. */
+int rsa_load_public(const uint8_t *der, size_t len, rsa_key *k);
 
 /* RSASSA-PKCS1-v1_5 with SHA-256. sig buffer must hold nlen bytes. */
 int rsa_sign_sha256(const rsa_key *k, const uint8_t hash[32], uint8_t *sig);
