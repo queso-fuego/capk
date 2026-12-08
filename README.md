@@ -61,9 +61,10 @@ Settings > Developer options > Wireless debugging:
 
 ## Run on an x86_64 Linux desktop (Waydroid)
 The APK's `lib/x86_64/libmain.so` runs under [Waydroid](https://waydro.id) with no ARM
-translation. Once: install `waydroid`, `doas waydroid init`, and approve adb in
-`waydroid show-full-ui`. Per boot, as root: start the system D-Bus and the
-`waydroid-container` service. Then:
+translation. Once: install `waydroid`, then
+    make waydroid-setup         # checks the host; root changes below (one doas/sudo prompt)
+and approve adb in `waydroid show-full-ui` on the first start. Per boot, as root: start the
+system D-Bus and the `waydroid-container` service. Then:
     scripts/waydroid.sh start   # waits for Android, connects adb, prints ANDROID_SERIAL
     export ANDROID_SERIAL=...   # as printed (needed only if a phone is connected too)
     cd apps/hello && make install wrun log
@@ -78,6 +79,20 @@ Android keeps it a freeform window with a 14 px shadow margin that hides the app
 Android's lmkd needs PSI: on kernels built with `CONFIG_PSI_DEFAULT_DISABLED`, boot with
 `psi=1` or Android stops seconds after starting. With no sound server, the script puts a
 placeholder at the PulseAudio socket path Waydroid bind-mounts.
+
+Faster boot (`scripts/waydroid-setup.sh` does all of this; `-n` shows what it would change):
+`scripts/waydroid.sh start` went from 12.6 s to ~3.5 s (Android 13 image, x86_64 desktop).
+- `debug.sf.nobootanimation=1` in `/var/lib/waydroid/waydroid.cfg` `[properties]`: the
+  LineageOS boot animation plays its whole ending before boot completes (~6 s).
+- On kernels without legacy iptables (nftables only), Android's netd fails to set up its
+  firewall and retries for ~4 s. A stand-in `iptables-restore` in Waydroid's overlay
+  (`/var/lib/waydroid/overlay/system/bin/`) accepts the rules and applies nothing, which is
+  also what the real one achieves there.
+- `debug.stagefright.ccodec=4`: Waydroid's default (0) decodes the boot sounds through OMX,
+  which crashed system_server or SystemUI on some of the faster boots; Codec2 does not.
+  Other apps' video then decodes in software.
+Properties take effect after `waydroid upgrade --offline`. Undo: remove the lines and rerun
+it, and delete the two overlay files.
 
 ## Test (no phone needed)
     make check                  # everything below; all C, driven by tests/Makefile

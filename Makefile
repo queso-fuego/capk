@@ -34,7 +34,11 @@ keys/debug.key: | $(BIN)/mkkey
 check: tools
 	$(MAKE) -C tests
 
+# one-time host setup for running apps under Waydroid (scripts/waydroid.sh)
+waydroid-setup:
+	scripts/waydroid-setup.sh
+
 clean:
 	rm -rf $(BIN)
 
-.PHONY: all tools keys check clean
+.PHONY: all tools keys check waydroid-setup clean
