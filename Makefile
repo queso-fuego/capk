@@ -3,7 +3,7 @@ CC      ?= cc
 CFLAGS  ?= -O2 -std=c99 -Wall -Wextra -Wpedantic
 BIN     := bin
 
-TOOLS := $(BIN)/axml $(BIN)/apkzip $(BIN)/apksign $(BIN)/stubgen $(BIN)/mkkey
+TOOLS := $(BIN)/axml $(BIN)/arsc $(BIN)/apkzip $(BIN)/apksign $(BIN)/stubgen $(BIN)/mkkey
 
 all: tools
 

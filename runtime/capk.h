@@ -105,4 +105,10 @@ void app_init(capk_app *a);
 void app_draw(capk_app *a, capk_canvas *c);
 int  app_input(capk_app *a, const AInputEvent *e);
 
+/* optional, in the app's icon.c: draw the launcher icon. It runs on the build machine (tools/
+   mkicon.c), not on the phone, with only the drawing functions above. The canvas is the
+   adaptive icon's 108dp square at any size: draw all of it, opaque, but keep what matters inside
+   the middle 66dp circle (radius 0.305 * c->w), since launchers crop the rest to their shape. */
+void app_icon(capk_canvas *c);
+
 #endif

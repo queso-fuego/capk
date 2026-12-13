@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The launcher icon of an app with an icon.c or icon.png (mk/app.mk): an adaptive icon, a
+     color behind the drawn image, which the launcher crops to its own shape. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/icon_bg"/>
+    <foreground android:drawable="@mipmap/icon_fg"/>
+</adaptive-icon>

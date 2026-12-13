@@ -1,13 +1,14 @@
 /*
  * axml: compile a textual AndroidManifest.xml into Android binary XML.
  *
- *   axml AndroidManifest.xml out.bin
+ *   axml [-r ids.txt] AndroidManifest.xml out.bin
  *
- * Supports the subset of XML that manifests use: elements, attributes,
- * namespace declarations, comments, <?xml?> prolog, standard entities.
+ * Supports the subset of XML that manifests (and adaptive icons) use: elements,
+ * attributes, namespace declarations, comments, <?xml?> prolog, standard entities.
  * android:* attributes are mapped to framework resource IDs and typed
- * (bool/int/enum/flags/string/reference) from a built-in table. References
- * must be written as raw IDs, e.g. android:theme="@0x01030007".
+ * (bool/int/enum/flags/string/reference) from a built-in table. A reference is
+ * a raw id, e.g. android:theme="@0x01030007", or one of the app's own resources
+ * by name, android:icon="@mipmap/icon", looked up in the ids file arsc -i wrote.
  */
 #define _POSIX_C_SOURCE 200809L   /* POSIX.1-2008 on top of C99: strdup, strndup, strtok_r */
 #include <stdio.h>
@@ -57,6 +58,7 @@ static const attrdef attrs[] = {
     {"targetSdkVersion", 0x01010270, T_INT, 0},
     {"glEsVersion", 0x01010281, T_INT, 0},
     {"required", 0x0101028e, T_BOOL, 0},
+    {"drawable", 0x01010199, T_REF, 0},
     {"hardwareAccelerated", 0x010102d3, T_BOOL, 0},
     {"extractNativeLibs", 0x010104ea, T_BOOL, 0},
     {"resizeableActivity", 0x010104f6, T_BOOL, 0},
@@ -273,6 +275,25 @@ static int parse_int(const char *s, uint32_t *out, int *hex)
     return 0;
 }
 
+/* the app's resource ids, from arsc -i: lines "TYPE/NAME 0x7f010000" */
+static struct { char name[128]; uint32_t id; } ids[64];
+static int nids;
+static const char *ids_name;
+static void read_ids(const char *path)
+{
+    FILE *f = fopen(path, "r");
+    if (!f) { perror(path); exit(1); }
+    char nm[128];
+    unsigned long id;
+    while (nids < 64 && fscanf(f, "%127s %lx", nm, &id) == 2) {
+        strcpy(ids[nids].name, nm);
+        ids[nids++].id = (uint32_t)id;
+    }
+    if (!feof(f) && nids < 64) { fprintf(stderr, "axml: %s: bad line\n", path); exit(1); }
+    fclose(f);
+    ids_name = path;
+}
+
 static void type_value(xattr *a, uint8_t *type, uint32_t *data, uint32_t *raw)
 {
     int t = a->def ? a->def->type : T_STR;
@@ -300,9 +321,14 @@ static void type_value(xattr *a, uint8_t *type, uint32_t *data, uint32_t *raw)
         *type = hex ? RV_HEX : RV_DEC;
         return;
     case T_REF:
-        if (strncmp(v, "@0x", 3) || parse_int(v + 1, data, &hex))
-            die("references must be raw ids like @0x01030007: ", v);
         *type = RV_REF;
+        if (!strncmp(v, "@0x", 3) && !parse_int(v + 1, data, &hex)) return;
+        if (v[0] == '@' && strchr(v, '/')) {
+            for (int i = 0; i < nids; i++)
+                if (!strcmp(ids[i].name, v + 1)) { *data = ids[i].id; return; }
+            die(ids_name ? "no such resource in the ids file: " : "no ids file (-r) to look up ", v);
+        }
+        die("references are @0x01030007 or @type/name: ", v);
         return;
     case T_ENUM:
         for (const sym *s = a->def->syms; s->name; s++)
@@ -368,7 +394,8 @@ static int cmp_attr(const void *x, const void *y)
 
 int main(int argc, char **argv)
 {
-    if (argc != 3) { fprintf(stderr, "usage: axml AndroidManifest.xml out.bin\n"); return 2; }
+    if (argc == 5 && !strcmp(argv[1], "-r")) { read_ids(argv[2]); argv += 2; argc -= 2; }
+    if (argc != 3) { fprintf(stderr, "usage: axml [-r ids.txt] AndroidManifest.xml out.bin\n"); return 2; }
     src_name = argv[1];
     FILE *f = fopen(argv[1], "rb");
     if (!f) { perror(argv[1]); return 1; }

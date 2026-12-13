@@ -25,7 +25,7 @@ CHECK := $(B)/checkapk
 HAVE_CLANG := $(shell command -v clang)
 HAVE_GCC   := $(shell command -v gcc)
 
-check: kat gfx files platform $(APPS:%=app-%) tamper keygen
+check: kat gfx files png platform $(APPS:%=app-%) tamper keygen
 	@echo "all tests passed"
 
 keygen: $(CHECK) $(TOP)/bin/mkkey
@@ -68,6 +68,12 @@ $(B)/files_test: files_test.c $(TOP)/runtime/files.c $(TOP)/runtime/capk.h | $(B
 files: $(B)/files_test
 	@rm -rf $(B)/files && mkdir -p $(B)/files
 	@$< $(B)/files
+
+$(B)/png_test: png_test.c $(TOP)/tools/png.c $(TOP)/tools/png.h | $(B)
+	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
+	    -fno-sanitize-recover=all -I$(TOP)/tools -o $@ $(filter %.c,$^)
+png: $(B)/png_test
+	@$< $(B)/png_test.png
 
 # ---- platform headers + stubs
 HEADERS := $(sort $(patsubst $(PLATFORM)/include/%,%,$(wildcard $(PLATFORM)/include/*.h \
@@ -142,4 +148,4 @@ tamper: app-hello
 clean:
 	rm -rf $(B)
 
-.PHONY: check kat gfx files platform platform-tc platform-abi device-syms tamper keygen clean
+.PHONY: check kat gfx files png platform platform-tc platform-abi device-syms tamper keygen clean

@@ -12,6 +12,8 @@
  *   v2-sig    APK Signing Block parsed, content digest recomputed (chunked SHA-256),
  *             RSA PKCS#1 v1.5 signature over signed-data verified, cert key == signer key
  *   manifest  binary XML decoded: package, hasCode=false, NativeActivity, lib_name=main, MAIN
+ *   res       resources.arsc (needed if the manifest has android:icon): chunks nest inside
+ *             their parents, and every value that names a res/ file is an entry of the APK
  *   elf       each lib/ABI/libmain.so (at least one; ABI arm64-v8a or x86_64): ET_DYN for
  *             that ABI's machine, PT_LOADs aligned >= 16 KiB, exports
  *             ANativeActivity_onCreate, DT_NEEDED only Android system libraries
@@ -429,6 +431,71 @@ static int check_manifest(P d)
     return 0;
 }
 
+/* ================================================================ resources */
+
+static int check_res(P d)
+{
+    const elem *app = findel("application", NULL, NULL);
+    int icon = app && getattr(app, "icon");
+    free_strs();                                  /* the table's strings replace the manifest's */
+    const zentry *z = zfind("resources.arsc");
+    if (!z) {
+        NEED(!icon, "android:icon but no resources.arsc");
+        note("none");
+        return 0;
+    }
+    P b = d + z->off;
+    size_t n = z->size;
+    NEED(n >= 12 && u16(b) == 0x0002 && u16(b + 2) == 12 && u32(b + 4) == n, "bad table header");
+    int values = 0, files = 0, packages = 0, pool = 0;
+    for (size_t o = 12; o < n;) {
+        NEED(o + 8 <= n, "chunk header past the end");
+        uint16_t type = u16(b + o), hs = u16(b + o + 2);
+        uint32_t cs = u32(b + o + 4);
+        NEED(hs >= 8 && cs >= hs && cs % 4 == 0 && o + cs <= n, "bad chunk at %zu", o);
+        if (type == 0x0001) {
+            NEED(!pool++, "two global string pools");
+            if (read_pool(b, o + cs, o, hs)) return -1;
+        } else if (type == 0x0200) {
+            NEED(pool, "package before the string pool");
+            NEED(hs >= 284 && u32(b + o + 8) == 0x7f, "package id is not 0x7f");
+            packages++;
+            for (size_t c = o + hs; c < o + cs;) {    /* type strings, key strings, specs, types */
+                NEED(c + 8 <= o + cs, "chunk past its package");
+                uint16_t t = u16(b + c), h = u16(b + c + 2);
+                uint32_t sz = u32(b + c + 4);
+                NEED(h >= 8 && sz >= h && sz % 4 == 0 && c + sz <= o + cs, "bad chunk at %zu", c);
+                if (t == 0x0201) {                    /* ResTable_type: entries of one config */
+                    NEED(h >= 20 && !(b[c + 9] & 1), "unsupported type chunk");
+                    uint32_t ne = u32(b + c + 12), start = u32(b + c + 16);
+                    NEED(h + 4 * (size_t)ne <= start && start <= sz, "bad entry offsets");
+                    for (uint32_t e = 0; e < ne; e++) {
+                        uint32_t off = u32(b + c + h + 4 * e);
+                        if (off == 0xffffffffu) continue;
+                        size_t en = c + start + off;
+                        NEED(en + 8 <= c + sz, "entry %u out of range", e);
+                        if (u16(b + en + 2) & 1) continue;        /* a style or array */
+                        size_t v = en + u16(b + en);
+                        NEED(v + 8 <= c + sz && u16(b + v) == 8, "bad value in entry %u", e);
+                        values++;
+                        const char *s = b[v + 3] == 0x03 ? S((int32_t)u32(b + v + 4)) : NULL;
+                        NEED(b[v + 3] != 0x03 || s, "string %u out of range", u32(b + v + 4));
+                        if (s && !strncmp(s, "res/", 4)) {
+                            NEED(zfind(s), "%s: named in resources.arsc but not in the APK", s);
+                            files++;
+                        }
+                    }
+                }
+                c += sz;
+            }
+        }
+        o += cs;
+    }
+    NEED(packages == 1, "%d packages", packages);
+    note("%d values, %d files in res/", values, files);
+    return 0;
+}
+
 /* ================================================================ ELF */
 
 static const char *ndk_libs[] = {"libandroid.so", "liblog.so", "libm.so", "libc.so", "libdl.so",
@@ -565,16 +632,17 @@ static uint8_t *readfile(const char *path, size_t *len)
 /* run all checks; returns number failed; print per check unless quiet (failures always) */
 static int check_buf(P d, size_t len, int quiet, const char **first_bad)
 {
-    static const char *names[] = {"zip", "v2-sig", "manifest", "elf"};
+    static const char *names[] = {"zip", "v2-sig", "manifest", "res", "elf"};
     int bad = 0;
     *first_bad = NULL;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 5; i++) {
         int r;
         err[0] = info[0] = 0;
         if (i == 0) r = check_zip(d, len);
         else if (i == 1) r = check_v2(d, len);
         else if (nents == 0) r = fail("skipped: zip unreadable");
         else if (i == 2) r = check_manifest(d);
+        else if (i == 3) r = check_res(d);
         else r = check_elf(d);
         if (r && !*first_bad) { *first_bad = names[i]; snprintf(first_err, sizeof first_err, "%s", err); }
         bad += r != 0;

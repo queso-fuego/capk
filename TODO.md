@@ -14,9 +14,9 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       thread's ALooper, off while paused. Waydroid has none.
 - [ ] **Waydroid sound delay**: the PulseAudio sink reports ~340 ms of latency through dmix;
       try a smaller ALSA buffer (or `fragment_size`/`tsched_buffer_size` on the sink).
-- [ ] **Launcher icon**: `tools/arsc.c` writes a minimal `resources.arsc` with one drawable. The
-      icon could be drawn with `gfx.c` and saved as a PNG that uses stored (uncompressed) deflate
-      blocks.
+- [x] **Launcher icon**: `icon.c` draws it at build time (`tools/mkicon.c`, `tools/png.c`);
+      `tools/arsc.c` writes the resource table for an adaptive icon. Later, maybe: a
+      monochrome layer for Android 13's themed icons.
 - [ ] **JNI helper with no Java code**: through `activity->vm` and `activity->clazz`, for
       vibration, toasts, the clipboard, opening a URL, real window insets (instead of the 48dp
       guess) and Unicode characters from the soft keyboard. Needs a hand-written `jni.h`.

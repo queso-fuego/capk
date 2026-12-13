@@ -6,6 +6,8 @@ whose code is one C shared library. Every APK step is a small C program:
 | tool | what it replaces |
 |---|---|
 | `tools/axml.c` | aapt2's manifest compilation (text XML -> Android binary XML) |
+| `tools/arsc.c` | aapt2's resource table (`resources.arsc`), for the launcher icon |
+| `tools/mkicon.c` (+ `png.c`) | an image editor: draws the launcher icon with capk's renderer and saves a PNG |
 | `tools/apkzip.c` | zip + zipalign (stored entries, `.so` 16 KiB-aligned) |
 | `tools/apksign.c` (+ `sha256.c`, `rsa.c`) | apksigner (APK Signature Scheme v2, own SHA-256 and RSA) |
 | `tools/stubgen.c` | the NDK's link-time stub libraries (`libc.so`, `libandroid.so`, ...) |
@@ -40,6 +42,10 @@ off the walls and each other, and a tap adds one. Waydroid has no sensors, so th
 away from the middle of the screen tilts the board.
 
 ![tilt](docs/tilt.png)
+
+Each app draws its own launcher icon in C (`icon.c`), at build time:
+
+![the five launcher icons](docs/icons.png)
 
 ## What capk still depends on
 | | what | needed for |
@@ -143,11 +149,14 @@ it, and delete the two overlay files.
 - `tests/checkapk.c` verifies each APK: zip alignment and CRCs, the v2 signature (content digest
   recomputed, RSA signature checked, certificate key == signer key), the decoded binary manifest,
   and each ABI's ELF (machine matches its `lib/ABI/` directory, 16 KiB `PT_LOAD`s, exports
-  `ANativeActivity_onCreate`, system-only deps).
+  `ANativeActivity_onCreate`, system-only deps), and `resources.arsc`, whose `res/` files must
+  all be in the APK.
   Its parsers are separate from `tools/`; the SHA-256/RSA it shares are pinned by known-answer
   tests (`checkapk -k`, vectors from openssl).
 - clean rebuilds must be byte-identical; GCC also builds valid APKs when clang is the default
 - `tests/gfx_test.c` runs `runtime/gfx.c` on the host under ASan/UBSan (off-canvas drawing)
+- `tests/png_test.c` decodes what `tools/png.c` writes, with its own inflate, and compares
+  every pixel
 - `checkapk -t` corrupts hello.apk in memory 8 ways; each must be rejected for the right reason
 - for each toolchain and ABI: every `platform/include` header compiles standalone
   (C99 `-Wpedantic -Werror`), its limits and types match the target (`tests/platform_abi.c`), and
@@ -174,6 +183,14 @@ with the audio thread. An app that never calls it does not link `libaaudio`.
 event on the main thread, only while the app is resumed (the sensor is off while paused). It
 returns -1 if the device has no such sensor. `<android/sensor.h>` follows the NDK, except that
 C99 has no anonymous unions: the NDK's `e->acceleration.x` is `e->u.vector.x` in capk.
+
+The launcher icon is an `icon.c` next to `main.c` that defines `app_icon(c)`: it draws on a
+canvas, like `app_draw`, but on the build machine. `tools/mkicon.c` renders it at 4x and
+scales it down, which smooths the edges, then writes `res/mipmap-xxxhdpi/icon_fg.png`. The
+manifest names the icon with `android:icon="@mipmap/icon"`. It is an adaptive icon, so the
+launcher crops it to its own shape: keep what matters inside the middle circle (see
+`runtime/capk.h`). An image works too: `icon.png`, square, with `ICON_BG := RRGGBB` in the
+Makefile for the color behind it.
 
 Ideas for what to add next are in `TODO.md`.
 
