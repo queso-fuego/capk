@@ -4,7 +4,9 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
+#include <android/native_activity.h>
 #include <android/sensor.h>
+#include <jni.h>
 
 /* C99 has no _Static_assert or _Generic. SAME: an array of size -1 does not compile.
  * TYPE: a `want **` converts to a `t **` without a cast only if t and want are the same
@@ -43,5 +45,59 @@ SAME(sizeof(ASensorEvent), 104);
 SAME(offsetof(ASensorEvent, timestamp), 16);
 SAME(offsetof(ASensorEvent, u), 24);
 SAME(offsetof(ASensorEvent, flags), 88);
+
+/* JNI: each function's place in the JNIEnv table, as the JNI specification numbers them
+   ("index N in the JNIEnv interface function table"), and the JavaVM table's */
+#define JNI_AT(name, index) SAME(offsetof(struct JNINativeInterface, name), (index) * sizeof(void *))
+JNI_AT(GetVersion, 4);
+JNI_AT(FindClass, 6);
+JNI_AT(ExceptionDescribe, 16);
+JNI_AT(PushLocalFrame, 19);
+JNI_AT(NewGlobalRef, 21);
+JNI_AT(DeleteLocalRef, 23);
+JNI_AT(NewObject, 28);
+JNI_AT(GetObjectClass, 31);
+JNI_AT(GetMethodID, 33);
+JNI_AT(CallObjectMethod, 34);
+JNI_AT(CallIntMethod, 49);
+JNI_AT(CallVoidMethod, 61);
+JNI_AT(CallNonvirtualVoidMethod, 91);
+JNI_AT(GetFieldID, 94);
+JNI_AT(GetIntField, 100);
+JNI_AT(SetDoubleField, 112);
+JNI_AT(GetStaticMethodID, 113);
+JNI_AT(CallStaticObjectMethod, 114);
+JNI_AT(CallStaticVoidMethod, 141);
+JNI_AT(GetStaticFieldID, 144);
+JNI_AT(SetStaticDoubleField, 162);
+JNI_AT(NewString, 163);
+JNI_AT(GetStringChars, 165);
+JNI_AT(NewStringUTF, 167);
+JNI_AT(GetStringUTFChars, 169);
+JNI_AT(GetArrayLength, 171);
+JNI_AT(NewBooleanArray, 175);
+JNI_AT(GetBooleanArrayElements, 183);
+JNI_AT(ReleaseBooleanArrayElements, 191);
+JNI_AT(GetBooleanArrayRegion, 199);
+JNI_AT(SetBooleanArrayRegion, 207);
+JNI_AT(RegisterNatives, 215);
+JNI_AT(GetJavaVM, 219);
+JNI_AT(GetStringRegion, 220);
+JNI_AT(GetPrimitiveArrayCritical, 222);
+JNI_AT(NewWeakGlobalRef, 226);
+JNI_AT(ExceptionCheck, 228);
+JNI_AT(NewDirectByteBuffer, 229);
+JNI_AT(GetObjectRefType, 232);
+SAME(sizeof(struct JNINativeInterface), 233 * sizeof(void *));
+SAME(offsetof(struct JNIInvokeInterface, AttachCurrentThread), 4 * sizeof(void *));
+SAME(offsetof(struct JNIInvokeInterface, GetEnv), 6 * sizeof(void *));
+SAME(sizeof(jvalue), 8);
+SAME(sizeof(jboolean), 1);
+SAME(sizeof(jchar), 2);
+/* ANativeActivity, whose layout the NDK fixes */
+SAME(offsetof(ANativeActivity, vm), 8);
+SAME(offsetof(ANativeActivity, clazz), 24);
+SAME(offsetof(ANativeActivity, sdkVersion), 48);
+SAME(offsetof(ANativeActivity, assetManager), 64);
 
 int capk_probe;

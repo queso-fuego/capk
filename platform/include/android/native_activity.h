@@ -6,14 +6,14 @@
 #include <android/input.h>
 #include <android/native_window.h>
 #include <android/rect.h>
+#include <jni.h>
 struct ANativeActivityCallbacks;
-/* Layout must match the platform's exactly. capk has no jni.h: the JNI members
-   (JavaVM *vm, JNIEnv *env, jobject clazz) are plain pointers here. */
+/* Layout must match the platform's exactly. */
 typedef struct ANativeActivity {
     struct ANativeActivityCallbacks *callbacks;
-    void *vm;
-    void *env;
-    void *clazz;
+    JavaVM *vm;
+    JNIEnv *env;              /* the main thread's */
+    jobject clazz;            /* the NativeActivity object, not its class */
     const char *internalDataPath;
     const char *externalDataPath;
     int32_t sdkVersion;

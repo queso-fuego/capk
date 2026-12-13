@@ -17,9 +17,9 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
 - [x] **Launcher icon**: `icon.c` draws it at build time (`tools/mkicon.c`, `tools/png.c`);
       `tools/arsc.c` writes the resource table for an adaptive icon. Later, maybe: a
       monochrome layer for Android 13's themed icons.
-- [ ] **JNI helper with no Java code**: through `activity->vm` and `activity->clazz`, for
-      vibration, toasts, the clipboard, opening a URL, real window insets (instead of the 48dp
-      guess) and Unicode characters from the soft keyboard. Needs a hand-written `jni.h`.
+- [x] **JNI helpers with no Java code** (`<jni.h>`, `runtime/jni.c`): toasts, vibration, the
+      clipboard, opening a URL, the real window insets, the character a key types, and the
+      on-screen keyboard with full Unicode text (through a hidden `EditText`).
 - [ ] **Networking**: sockets and `getaddrinfo` in `libc.syms`, plus the INTERNET permission;
       plain HTTP only (no TLS).
 - [ ] **UI helpers**: buttons (with hit-testing) and text layout in the runtime.
@@ -34,6 +34,7 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
 - [x] **tilt**: marbles that roll toward the low side of the phone (accelerometer; drag to
       tilt without one)
 - [x] **keys**: on-screen piano and synthesizer (AAudio, multi-touch, hardware keyboard)
+- [x] **pad**: a scratch pad for text, showing the JNI helpers
 - [ ] **devinfo**: screen density, SDK version, orientation, screen size, ABI (`AConfiguration`)
 - [ ] **stopwatch/timer**: lifecycle, larger text, timers with `ALooper_addFd` and timerfd
 - [ ] **a small original game** (snake-style or a tile puzzle) with a saved high score

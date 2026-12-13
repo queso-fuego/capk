@@ -169,9 +169,23 @@ static void onPause(ANativeActivity *a)
 /* the redraw pipe stays: it belongs to the process, and another instance may be current */
 static void onDestroy(ANativeActivity *a) { (void)a; LOGI("onDestroy"); }
 
+/* the system bars' insets, as the window reports them now; redraw if they moved */
+static void update_insets(void)
+{
+    int t = app.safe_top, b = app.safe_bottom, l = app.safe_left, r = app.safe_right;
+    if (capk__read_insets(&app)) return;
+    if (t != app.safe_top || b != app.safe_bottom || l != app.safe_left || r != app.safe_right) {
+        LOGI("insets: top %d, bottom %d, left %d, right %d", app.safe_top, app.safe_bottom,
+             app.safe_left, app.safe_right);
+        capk_redraw(&app);
+    }
+}
+
 static void onWindowFocusChanged(ANativeActivity *a, int focused)
 {
-    if (a == app.activity) app.focused = focused;
+    if (a != app.activity) return;
+    app.focused = focused;
+    if (focused) update_insets();
 }
 
 static void onNativeWindowCreated(ANativeActivity *a, ANativeWindow *w)
@@ -180,6 +194,7 @@ static void onNativeWindowCreated(ANativeActivity *a, ANativeWindow *w)
     app.activity = a;
     app.window = w;
     ANativeWindow_setBuffersGeometry(w, 0, 0, WINDOW_FORMAT_RGBX_8888);
+    update_insets();
     draw_now();
     post_frame();
 }
@@ -187,7 +202,9 @@ static void onNativeWindowCreated(ANativeActivity *a, ANativeWindow *w)
 static void onNativeWindowResized(ANativeActivity *a, ANativeWindow *w)
 {
     (void)a;
-    if (w == app.window) capk_redraw(&app);
+    if (w != app.window) return;
+    update_insets();
+    capk_redraw(&app);
 }
 
 static void onNativeWindowRedrawNeeded(ANativeActivity *a, ANativeWindow *w)
@@ -219,7 +236,9 @@ static void onInputQueueDestroyed(ANativeActivity *a, AInputQueue *q)
 
 static void onConfigurationChanged(ANativeActivity *a)
 {
-    if (a == app.activity) capk_redraw(&app);
+    if (a != app.activity) return;
+    update_insets();
+    capk_redraw(&app);
 }
 
 __attribute__((visibility("default")))

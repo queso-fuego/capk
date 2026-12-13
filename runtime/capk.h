@@ -41,9 +41,11 @@ typedef struct capk_app {
     int width, height;
     int resumed, focused;
     int dpi;                 /* screen density (160 = 1dp per px) */
-    /* Android 15+ draws apps edge-to-edge, under the status and navigation bars.
-       Approximate margins (48dp each) to keep content clear of them. */
-    int safe_top, safe_bottom;
+    /* Android 15+ draws apps edge-to-edge, under the status and navigation bars and the
+       camera cutout: keep content this many pixels from each edge. The system's own
+       insets (runtime/jni.c), updated when the window changes; 48dp top and bottom until
+       they are known. */
+    int safe_top, safe_bottom, safe_left, safe_right;
     /* animation (see capk_animate) */
     int animating;
     int64_t frame_ns;        /* CLOCK_MONOTONIC time of the frame being drawn */
@@ -95,10 +97,30 @@ typedef void capk_sensor_fn(capk_app *a, const ASensorEvent *e);
 int  capk_sensor_start(capk_app *a, int type, int period_us, capk_sensor_fn *fn);
 void capk_sensor_stop(capk_app *a, int type);
 
+/* Java-only features, through JNI (runtime/jni.c). Main thread only, which is where every
+   capk callback runs. Failures are logged, with the Java exception's stack trace. */
+void  capk_toast(capk_app *a, const char *text);       /* a short message near the bottom */
+/* buzz for ms milliseconds; needs <uses-permission android:name="android.permission.VIBRATE"/>
+   in the manifest. 0 or -1 */
+int   capk_vibrate(capk_app *a, int ms);
+int   capk_clipboard_set(capk_app *a, const char *utf8);       /* 0 or -1 */
+char *capk_clipboard_get(capk_app *a);       /* malloc'd UTF-8, or NULL if empty or failed */
+/* show a web page (or any URI) in the app that handles it: 0, or -1 if none does */
+int   capk_open_url(capk_app *a, const char *url);
+/* the Unicode character a key event types (shift and the keyboard's layout applied), or 0 */
+int   capk_key_char(capk_app *a, const AInputEvent *e);
+/* show or hide the on-screen keyboard. What it types comes to fn as UTF-8 (accented letters
+   and emoji too), on the main thread, at most once a frame; backspace on an empty field, and
+   a hardware keyboard's keys, come to app_input as key events. With fn NULL every key comes
+   as a key event, but keyboards then type only what has a key code (no é, no emoji). */
+typedef void capk_text_fn(capk_app *a, const char *utf8);
+void  capk_keyboard(capk_app *a, int show, capk_text_fn *fn);
+
 /* internal: runtime modules (audio.c, sensor.c) follow pause/resume by registering here, so
    capk.c refers to none of their libraries (an app that does not call capk_audio_start does
    not link libaaudio). Registering the same function twice is harmless. */
 void capk__on_lifecycle(void (*fn)(int resumed));
+int  capk__read_insets(capk_app *a);
 
 /* supplied by the app */
 void app_init(capk_app *a);

@@ -12,7 +12,7 @@ whose code is one C shared library. Every APK step is a small C program:
 | `tools/apksign.c` (+ `sha256.c`, `rsa.c`) | apksigner (APK Signature Scheme v2, own SHA-256 and RSA) |
 | `tools/stubgen.c` | the NDK's link-time stub libraries (`libc.so`, `libandroid.so`, ...) |
 | `tools/mkkey.c` | keytool / `openssl req -x509` (RSA-2048 key + self-signed debug certificate) |
-| `platform/include/` | the NDK sysroot headers: a small subset of Bionic + the NDK API, written for capk |
+| `platform/include/` | the NDK sysroot headers: a small subset of Bionic + the NDK API + `jni.h`, written for capk |
 | `runtime/` | android_native_app_glue + a software renderer and 5x7 font |
 
 Nothing is downloaded: no NDK, no SDK. `platform/lib/*.syms` lists the symbols each system
@@ -42,6 +42,12 @@ off the walls and each other, and a tap adds one. Waydroid has no sensors, so th
 away from the middle of the screen tilts the board.
 
 ![tilt](docs/tilt.png)
+
+`apps/pad` is a scratch pad for text: tap it to type on the on-screen keyboard (accents and
+emoji arrive too, though the 5x7 font shows them as `?`), copy and paste, open the text as a
+web address, or buzz. Each of those is a Java API, called from C through JNI.
+
+![pad](docs/pad.png)
 
 Each app draws its own launcher icon in C (`icon.c`), at build time:
 
@@ -191,6 +197,13 @@ manifest names the icon with `android:icon="@mipmap/icon"`. It is an adaptive ic
 launcher crops it to its own shape: keep what matters inside the middle circle (see
 `runtime/capk.h`). An image works too: `icon.png`, square, with `ICON_BG := RRGGBB` in the
 Makefile for the color behind it.
+
+Features that only Java APIs offer are called through JNI (`runtime/jni.c`, `<jni.h>`), with no
+Java code in the APK: `capk_toast`, `capk_vibrate` (needs the `VIBRATE` permission),
+`capk_clipboard_set` / `capk_clipboard_get`, `capk_open_url`, `capk_key_char` (the character a
+key event types) and `capk_keyboard`, whose text arrives as UTF-8. The runtime also asks the
+window for its real insets, so `a->safe_top`, `safe_bottom`, `safe_left` and `safe_right` fit
+the status bar, navigation bar and camera cutout. `apps/pad` uses them all.
 
 Ideas for what to add next are in `TODO.md`.
 
