@@ -30,7 +30,6 @@ static int cur_size = 1;
 /* the picture: finished and live strokes over white, at the window's size */
 static capk_canvas pic;
 
-static int dp(capk_app *a, int v) { return v * a->dpi / 160; }
 
 /* ------------------------------------------------------------------ strokes */
 
@@ -167,38 +166,26 @@ void app_init(capk_app *a)
 /* ------------------------------------------------------------------ top bar */
 
 enum { HIT_CANVAS, HIT_BAR, HIT_SIZE, HIT_UNDO, HIT_CLEAR, HIT_COLOR };   /* + color index */
-typedef struct { int x, y, w, h; } box;
 
-static int row_h(capk_app *a) { return dp(a, 44); }
-static int margin(capk_app *a) { return dp(a, 6); }
+static int row_h(capk_app *a) { return capk_dp(a, 44); }
+static int margin(capk_app *a) { return capk_dp(a, 6); }
 static int bar_bottom(capk_app *a) { return a->safe_top + 2 * row_h(a) + 3 * margin(a); }
 
-static box color_box(capk_app *a, int i)
+/* the bar: a row of color swatches, and under it the size, undo and clear buttons */
+static capk_box bar_row(capk_app *a, int r)
 {
-    int m = margin(a), span = a->width - 2 * m;
-    int x0 = m + i * span / ncolors, x1 = m + (i + 1) * span / ncolors;
-    box b = { x0, a->safe_top + m, x1 - x0 - m, row_h(a) };
-    return b;
+    int m = margin(a);
+    capk_box row = { m, a->safe_top + m + r * (row_h(a) + m), a->width - 2 * m, row_h(a) };
+    return row;
 }
-
-static box button_box(capk_app *a, int i)          /* 0 size, 1 undo, 2 clear */
-{
-    int m = margin(a), span = a->width - 2 * m;
-    int x0 = m + i * span / 3, x1 = m + (i + 1) * span / 3;
-    box b = { x0, a->safe_top + 2 * m + row_h(a), x1 - x0 - m, row_h(a) };
-    return b;
-}
-
-static int inside(box b, int x, int y)
-{
-    return x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h;
-}
+static capk_box color_box(capk_app *a, int i) { return capk_cell(bar_row(a, 0), i, ncolors, margin(a)); }
+static capk_box button_box(capk_app *a, int i) { return capk_cell(bar_row(a, 1), i, 3, margin(a)); }  /* 0 size, 1 undo, 2 clear */
 
 static int hit(capk_app *a, int x, int y)
 {
     if (y >= bar_bottom(a)) return HIT_CANVAS;
-    for (int i = 0; i < ncolors; i++) if (inside(color_box(a, i), x, y)) return HIT_COLOR + i;
-    for (int i = 0; i < 3; i++) if (inside(button_box(a, i), x, y)) return HIT_SIZE + i;
+    for (int i = 0; i < ncolors; i++) if (capk_inside(color_box(a, i), x, y)) return HIT_COLOR + i;
+    for (int i = 0; i < 3; i++) if (capk_inside(button_box(a, i), x, y)) return HIT_SIZE + i;
     return HIT_BAR;
 }
 
@@ -218,29 +205,26 @@ static void press(capk_app *a, int what)
     }
 }
 
-static void button(capk_canvas *c, box b, int scale, int enabled, const char *label)
+static void button(capk_canvas *c, capk_box b, int scale, int enabled, const char *label)
 {
-    capk_rect(c, b.x, b.y, b.w, b.h, RGB(205, 208, 214));
-    int tw = capk_text_width(scale, label);
-    capk_text(c, b.x + (b.w - tw) / 2, b.y + (b.h - 7 * scale) / 2, scale,
-              enabled ? RGB(30, 30, 30) : RGB(150, 150, 155), label);
+    capk_button(c, b, scale, RGB(205, 208, 214), enabled ? RGB(30, 30, 30) : RGB(150, 150, 155), label);
 }
 
 static void draw_bar(capk_app *a, capk_canvas *c)
 {
-    int line = dp(a, 2) > 0 ? dp(a, 2) : 1;
+    int line = capk_dp(a, 2);
     capk_rect(c, 0, 0, c->w, bar_bottom(a), RGB(236, 238, 242));
     capk_rect(c, 0, bar_bottom(a) - line, c->w, line, RGB(190, 193, 200));
     for (int i = 0; i < ncolors; i++) {
-        box b = color_box(a, i);
+        capk_box b = color_box(a, i);
         int edge = i == cur_color ? 2 * line : line / 2 + 1;
         capk_rect(c, b.x, b.y, b.w, b.h, i == cur_color ? RGB(20, 20, 20) : RGB(160, 163, 170));
         capk_rect(c, b.x + edge, b.y + edge, b.w - 2 * edge, b.h - 2 * edge, colors[i]);
     }
-    int scale = dp(a, 3) > 1 ? dp(a, 3) : 1;
-    box s = button_box(a, 0);
+    int scale = capk_dp(a, 3);
+    capk_box s = button_box(a, 0);
     button(c, s, scale, 1, "");
-    capk_circle(c, s.x + s.w / 2, s.y + s.h / 2, dp(a, sizes_dp[cur_size]) / 2 + 1,
+    capk_circle(c, s.x + s.w / 2, s.y + s.h / 2, capk_dp(a, sizes_dp[cur_size]) / 2 + 1,
                 colors[cur_color]);
     button(c, button_box(a, 1), scale, nstrokes > 0, "UNDO");
     button(c, button_box(a, 2), scale, nstrokes > 0, "CLEAR");
@@ -284,7 +268,7 @@ static void touch_down(capk_app *a, int id, float x, float y)
         live[i].used = 1;
         live[i].id = id;
         live[i].s.color = colors[cur_color];
-        live[i].s.width = (uint32_t)dp(a, sizes_dp[cur_size]);
+        live[i].s.width = (uint32_t)capk_dp(a, sizes_dp[cur_size]);
         live[i].s.n = 0;
         add_pt(&live[i].s, x, y);
         return;

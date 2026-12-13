@@ -54,7 +54,7 @@ kat: $(CHECK)
 	@$(CHECK) -k
 
 # host build: the host's libc headers come first, capk's android/ headers after them
-$(B)/gfx_test: gfx_test.c $(TOP)/runtime/gfx.c $(TOP)/runtime/capk.h | $(B)
+$(B)/gfx_test: gfx_test.c $(TOP)/runtime/gfx.c $(TOP)/runtime/ui.c $(TOP)/runtime/capk.h | $(B)
 	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
 	    -fno-sanitize-recover=all -I$(TOP)/runtime -idirafter $(PLATFORM)/include \
 	    -o $@ $(filter %.c,$^)

@@ -160,7 +160,8 @@ it, and delete the two overlay files.
   Its parsers are separate from `tools/`; the SHA-256/RSA it shares are pinned by known-answer
   tests (`checkapk -k`, vectors from openssl).
 - clean rebuilds must be byte-identical; GCC also builds valid APKs when clang is the default
-- `tests/gfx_test.c` runs `runtime/gfx.c` on the host under ASan/UBSan (off-canvas drawing)
+- `tests/gfx_test.c` runs `runtime/gfx.c` and `runtime/ui.c` on the host under ASan/UBSan
+  (off-canvas drawing, UTF-8, cells, text wrapping)
 - `tests/png_test.c` decodes what `tools/png.c` writes, with its own inflate, and compares
   every pixel
 - `checkapk -t` corrupts hello.apk in memory 8 ways; each must be rejected for the right reason
@@ -175,6 +176,13 @@ Create `apps/NAME/{Makefile,AndroidManifest.xml,main.c}` (copy hello), implement
 `app_init`, `app_draw`, `app_input` (see `runtime/capk.h`). Drawing is on demand
 (`capk_redraw`); for animation call `capk_animate(a, 1)` and `app_draw` runs every vsync
 (AChoreographer), with `a->dt` = seconds since the last frame. `apps/bounce` is an example.
+
+`runtime/ui.c` has the pieces the apps share: `capk_dp` (dp to pixels), a `capk_box` type with
+`capk_inside` for hit-testing, `capk_cell` (the i-th of n cells across a row),
+`capk_button` and `capk_text_center`, and `capk_text_wrap` (word-wrapped text in a box, which
+reports where a cursor goes). It keeps no state: work out the boxes from the screen size when
+drawing and again when a touch comes in. `capk_text` takes UTF-8 and draws a hollow box for
+what the 5x7 font lacks. `apps/pad` and `apps/keys` show the pattern.
 
 Files in the app's `assets/` directory go into the APK; `capk_asset(a, "name", &size)` reads
 one. `capk_load` and `capk_save` read and write files in the app's private data directory

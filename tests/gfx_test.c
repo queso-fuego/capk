@@ -98,6 +98,49 @@ int main(void)
     reset(); capk_text(&cv, 0, 0, 1, R, "A");
     CHECK(lower == count(R) && lower > 0, "lowercase maps to uppercase");
 
+    /* UTF-8: one cell per code point; bad bytes are one U+FFFD each */
+    CHECK(capk_text_width(1, "caf\xc3\xa9") == 23 && capk_text_width(1, "\xf0\x9f\x98\x80") == 5,
+          "UTF-8 width");
+    CHECK(capk_text_width(1, "\xff\x80") == 11 && capk_text_width(1, "\xe2\x82") == 5,
+          "malformed UTF-8 width");
+    const char *u = "\xc3\xa9\xed\xa0\x80\xc0\xaf!";       /* é, a surrogate, an overlong '/' */
+    unsigned u1 = capk_utf8_next(&u), u2 = capk_utf8_next(&u), u3 = capk_utf8_next(&u);
+    CHECK(u1 == 0xe9 && u2 == 0xfffd && u3 == 0xfffd, "decode %x %x %x", u1, u2, u3);
+    reset(); capk_text(&cv, 0, 0, 1, R, "\xc3\xa9"); int box = count(R);
+    CHECK(box == 20, "a character outside the font draws a hollow box (%d px)", box);
+    reset(); capk_text(&cv, W - 3, H - 3, 2, R, "\xf0\x9f\x98\x80\xc3");
+    CHECK(guards_intact(), "UTF-8 text wrote outside canvas");
+
+    /* UI: dp, cells, inside, wrapped text */
+    capk_app a = { 0 };
+    a.dpi = 420;
+    CHECK(capk_dp(&a, 48) == 126 && capk_dp(&a, 0.1f) == 1 && capk_dp(&a, 0) == 0, "capk_dp");
+    capk_box row = { 10, 5, 101, 20 };
+    int sum = 0, prev_end = row.x;
+    for (int i = 0; i < 3; i++) {
+        capk_box b = capk_cell(row, i, 3, 4);
+        CHECK(b.x == prev_end + (i ? 4 : 0) && b.y == 5 && b.h == 20, "cell %d at %d", i, b.x);
+        sum += b.w; prev_end = b.x + b.w;
+    }
+    CHECK(prev_end == row.x + row.w && sum == row.w - 8, "cells fill the row (%d, %d)", prev_end, sum);
+    capk_box in = { 2, 3, 4, 5 };
+    CHECK(capk_inside(in, 2, 3) && capk_inside(in, 5.9f, 7.9f) && !capk_inside(in, 6, 3)
+          && !capk_inside(in, 2, 8) && !capk_inside(in, 1.9f, 4), "capk_inside");
+    capk_box tb = { 0, 0, 6 * 5 - 1, 40 };                /* 5 cells wide, 4 lines of 10 */
+    int cx, cy;
+    const char *rest = capk_text_wrap(NULL, tb, 1, R, "AB CD EF", &cx, &cy);
+    CHECK(!*rest && cx == 12 && cy == 10, "wrap at a space: cursor %d,%d", cx, cy);
+    rest = capk_text_wrap(NULL, tb, 1, R, "ABCDEFGH", &cx, &cy);
+    CHECK(!*rest && cx == 18 && cy == 10, "a long word breaks: cursor %d,%d", cx, cy);
+    rest = capk_text_wrap(NULL, tb, 1, R, "A\nB\nC\nD\nE", &cx, &cy);
+    CHECK(*rest == 'E' && cy == 40, "stops at the bottom: rest \"%s\", y %d", rest, cy);
+    rest = capk_text_wrap(NULL, tb, 1, R, "\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9", &cx, &cy);
+    CHECK(!*rest && cx == 6 && cy == 10, "UTF-8 wraps by character: cursor %d,%d", cx, cy);
+    reset(); capk_box off = { W - 10, H - 12, 40, 40 };
+    capk_text_wrap(&cv, off, 2, R, "WRAPPED TEXT RUNS OFF THE CANVAS \xf0\x9f\x98\x80", NULL, NULL);
+    capk_button(&cv, off, 3, R, 0, "BUTTON");
+    CHECK(guards_intact(), "wrapped text or button wrote outside canvas");
+
     if (fails) { printf("%d gfx check(s) failed\n", fails); return 1; }
     printf("gfx: all checks passed\n");
     return 0;

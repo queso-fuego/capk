@@ -22,21 +22,20 @@ static int touching, dragging, touch_id;
 static float down_x, down_y, touch_x, touch_y;
 static int64_t down_ns;
 
+static float density(capk_app *a) { return (float)a->dpi / 160; }   /* pixels per dp */
 static unsigned rnd(void) { rng = rng * 1103515245u + 12345u; return rng >> 16; }
-static float dp(capk_app *a) { return (float)a->dpi / 160; }
 
 /* ------------------------------------------------------------------ layout */
 
-static int bar_h(capk_app *a) { return (int)(52 * dp(a)); }
+static int bar_h(capk_app *a) { return capk_dp(a, 52); }
 static int top(capk_app *a) { return a->safe_top + bar_h(a); }
 static int bottom(capk_app *a) { return a->height - a->safe_bottom; }
-static int scale(capk_app *a) { int s = (int)(2.5f * dp(a)); return s > 1 ? s : 1; }
+static int scale(capk_app *a) { return capk_dp(a, 2.5f); }
 
-typedef struct { int x, y, w, h; } box;
-static box clear_box(capk_app *a)
+static capk_box clear_box(capk_app *a)
 {
-    int m8 = (int)(8 * dp(a)), w = capk_text_width(scale(a), "CLEAR") + 2 * m8;
-    box b = { a->width - w - m8, a->safe_top + m8, w, bar_h(a) - 2 * m8 };
+    int m8 = capk_dp(a, 8), w = capk_text_width(scale(a), "CLEAR") + 2 * m8;
+    capk_box b = { a->width - a->safe_right - w - m8, a->safe_top + m8, w, bar_h(a) - 2 * m8 };
     return b;
 }
 
@@ -53,7 +52,7 @@ static void add(capk_app *a, float x, float y)
         RGB(60, 150, 230), RGB(150, 90, 210), RGB(235, 235, 235)
     };
     marble *k = &m[n++];
-    k->r = (14 + rnd() % 10) * dp(a);
+    k->r = (14 + rnd() % 10) * density(a);
     k->x = x; k->y = y; k->vx = k->vy = 0;
     k->color = colors[rnd() % (sizeof colors / sizeof *colors)];
 }
@@ -61,7 +60,7 @@ static void add(capk_app *a, float x, float y)
 static void step(capk_app *a, float dt)
 {
     /* 9.8 m/s^2 of slope -> about 2500 dp/s^2: a full tilt crosses the screen in under 1 s */
-    const float accel = 250 * dp(a), drag = expf(-0.7f * dt), wall_bounce = 0.45f, bounce = 0.8f;
+    const float accel = 250 * density(a), drag = expf(-0.7f * dt), wall_bounce = 0.45f, bounce = 0.8f;
     float x0 = 0, x1 = (float)a->width, y0 = (float)top(a), y1 = (float)bottom(a);
     for (int i = 0; i < n; i++) {
         marble *k = &m[i];
@@ -133,29 +132,27 @@ void app_draw(capk_app *a, capk_canvas *c)
     if (!seeded) {                                     /* a first handful, in the middle */
         seeded = 1;
         for (int i = 0; i < 8; i++)
-            add(a, c->w / 2.0f + (float)(i % 4 - 1.5f) * 60 * dp(a),
-                (top(a) + bottom(a)) / 2.0f + (float)(i / 4 - 0.5f) * 60 * dp(a));
+            add(a, c->w / 2.0f + (float)(i % 4 - 1.5f) * 60 * density(a),
+                (top(a) + bottom(a)) / 2.0f + (float)(i / 4 - 0.5f) * 60 * density(a));
     }
     float dt = a->dt;
     for (int s = 0; s < 4; s++) step(a, dt / 4);      /* substeps keep fast marbles stable */
 
     capk_clear(c, RGB(34, 52, 44));
-    int s = scale(a), m8 = (int)(8 * dp(a));
+    int s = scale(a), m8 = capk_dp(a, 8);
     capk_rect(c, 0, 0, c->w, top(a), RGB(22, 30, 26));
     char line[96];
     if (have_sensor)
         snprintf(line, sizeof line, "X %5.1f  Y %5.1f  Z %5.1f", raw_x, raw_y, raw_z);
     else
         snprintf(line, sizeof line, "NO SENSOR: DRAG TO TILT");
-    capk_text(c, m8, a->safe_top + (bar_h(a) - 7 * s) / 2, s, RGB(170, 200, 180), line);
-    box b = clear_box(a);
-    capk_rect(c, b.x, b.y, b.w, b.h, RGB(60, 80, 70));
-    capk_text(c, b.x + m8, b.y + (b.h - 7 * s) / 2, s, RGB(230, 240, 235), "CLEAR");
+    capk_text(c, a->safe_left + m8, a->safe_top + (bar_h(a) - 7 * s) / 2, s, RGB(170, 200, 180), line);
+    capk_button(c, clear_box(a), s, RGB(60, 80, 70), RGB(230, 240, 235), "CLEAR");
 
     if (!have_sensor && dragging) {                    /* show the drag that tilts the board */
-        int cx = c->w / 2, cy = (top(a) + bottom(a)) / 2, th = (int)(3 * dp(a));
-        capk_line(c, cx, cy, (int)touch_x, (int)touch_y, th > 0 ? th : 1, RGB(70, 100, 85));
-        capk_circle(c, cx, cy, (int)(6 * dp(a)), RGB(70, 100, 85));
+        int cx = c->w / 2, cy = (top(a) + bottom(a)) / 2, th = capk_dp(a, 3);
+        capk_line(c, cx, cy, (int)touch_x, (int)touch_y, th, RGB(70, 100, 85));
+        capk_circle(c, cx, cy, capk_dp(a, 6), RGB(70, 100, 85));
     }
     for (int i = 0; i < n; i++) draw_marble(c, &m[i]);
     if (!n) {
@@ -186,8 +183,7 @@ int app_input(capk_app *a, const AInputEvent *e)
     float x = AMotionEvent_getX(e, idx), y = AMotionEvent_getY(e, idx);
     switch (action & AMOTION_EVENT_ACTION_MASK) {
     case AMOTION_EVENT_ACTION_DOWN: {
-        box b = clear_box(a);
-        if (x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h) { n = 0; break; }
+        if (capk_inside(clear_box(a), x, y)) { n = 0; break; }
         if (y < top(a)) break;
         if (have_sensor) { add(a, x, y); break; }
         touching = 1; dragging = 0;
@@ -204,7 +200,7 @@ int app_input(capk_app *a, const AInputEvent *e)
             if (AMotionEvent_getPointerId(e, p) != touch_id) continue;
             touch_x = AMotionEvent_getX(e, p);
             touch_y = AMotionEvent_getY(e, p);
-            if (hypotf(touch_x - down_x, touch_y - down_y) > 12 * dp(a)) dragging = 1;
+            if (hypotf(touch_x - down_x, touch_y - down_y) > 12 * density(a)) dragging = 1;
             if (dragging) set_drag_tilt(a);
         }
         break;

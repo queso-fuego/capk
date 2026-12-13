@@ -1,0 +1,89 @@
+/* capk UI helpers: boxes for layout and hit-testing, buttons, wrapped text. Immediate mode:
+ * an app works out its boxes from the screen size each time it draws and again when it
+ * handles a touch, so nothing here keeps state. */
+#include "capk.h"
+
+int capk_dp(const capk_app *a, float dp)
+{
+    int px = (int)(dp * (float)a->dpi / 160.0f + 0.5f);
+    return px < 1 && dp > 0 ? 1 : px;
+}
+
+int capk_inside(capk_box b, float x, float y)
+{
+    return x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h;
+}
+
+capk_box capk_cell(capk_box row, int i, int n, int gap)
+{
+    /* edges at i * (w + gap) / n: the cells and gaps fill the row exactly */
+    long span = (long)row.w + gap;
+    int x0 = row.x + (int)(i * span / n), x1 = row.x + (int)((i + 1) * span / n) - gap;
+    capk_box b = { x0, row.y, x1 - x0, row.h };
+    return b;
+}
+
+capk_box capk_inset(capk_box b, int d)
+{
+    capk_box r = { b.x + d, b.y + d, b.w - 2 * d, b.h - 2 * d };
+    if (r.w < 0) r.w = 0;
+    if (r.h < 0) r.h = 0;
+    return r;
+}
+
+void capk_text_center(capk_canvas *c, capk_box b, int scale, uint32_t color, const char *s)
+{
+    capk_text(c, b.x + (b.w - capk_text_width(scale, s)) / 2, b.y + (b.h - 7 * scale) / 2, scale,
+              color, s);
+}
+
+void capk_button(capk_canvas *c, capk_box b, int scale, uint32_t bg, uint32_t fg, const char *label)
+{
+    capk_rect(c, b.x, b.y, b.w, b.h, bg);
+    capk_text_center(c, b, scale, fg, label);
+}
+
+/* one character (the bytes from s to e) at x, y */
+static void draw_char(capk_canvas *c, int x, int y, int scale, uint32_t color, const char *s,
+                      const char *e)
+{
+    char one[5] = { 0 };
+    for (int i = 0; i < 4 && s + i < e; i++) one[i] = s[i];
+    capk_text(c, x, y, scale, color, one);
+}
+
+const char *capk_text_wrap(capk_canvas *c, capk_box b, int scale, uint32_t color, const char *s,
+                           int *cx, int *cy)
+{
+    int cw = 6 * scale, lh = CAPK_LINE * scale, right = b.x + b.w, bottom = b.y + b.h;
+    int x = b.x, y = b.y;
+#define FITS_LINE (y + 7 * scale <= bottom)
+#define NEWLINE (x = b.x, y += lh)
+    while (*s && FITS_LINE) {
+        if (*s == '\n') { s++; NEWLINE; continue; }
+        if (*s == ' ') {                     /* a space at the end of a line is dropped */
+            s++;
+            if (x + cw <= right) x += cw;
+            else NEWLINE;
+            continue;
+        }
+        /* a word: up to the next space or newline */
+        int n = 0;
+        const char *e = s;
+        while (*e && *e != ' ' && *e != '\n') { capk_utf8_next(&e); n++; }
+        if (x > b.x && x + n * cw - scale > right) { NEWLINE; continue; }   /* wrap before it */
+        while (s < e && FITS_LINE) {         /* a word wider than the box breaks anywhere */
+            if (x > b.x && x + cw - scale > right) { NEWLINE; continue; }
+            const char *q = s;
+            capk_utf8_next(&q);
+            if (c) draw_char(c, x, y, scale, color, s, q);
+            x += cw;
+            s = q;
+        }
+    }
+#undef FITS_LINE
+#undef NEWLINE
+    if (cx) *cx = x;
+    if (cy) *cy = y;
+    return s;
+}

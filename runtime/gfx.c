@@ -71,7 +71,6 @@ static const uint8_t font[128][7] = {
     ['+'] = {0x00,0x04,0x04,0x1F,0x04,0x04,0x00}, ['%'] = {0x18,0x19,0x02,0x04,0x08,0x13,0x03},
     ['\''] = {0x04,0x04,0x08,0x00,0x00,0x00,0x00}, ['_'] = {0x00,0x00,0x00,0x00,0x00,0x00,0x1F},
     ['*'] = {0x00,0x04,0x15,0x0E,0x15,0x04,0x00}, ['#'] = {0x0A,0x0A,0x1F,0x0A,0x1F,0x0A,0x0A},
-    ['x'] = {0x00,0x00,0x11,0x0A,0x04,0x0A,0x11}, /* lowercase x for "1080x2400" */
     ['@'] = {0x0E,0x11,0x17,0x15,0x17,0x10,0x0E}, ['&'] = {0x0C,0x12,0x14,0x08,0x15,0x12,0x0D},
     ['$'] = {0x04,0x0F,0x14,0x0E,0x05,0x1E,0x04}, ['~'] = {0x00,0x00,0x08,0x15,0x02,0x00,0x00},
     ['"'] = {0x0A,0x0A,0x00,0x00,0x00,0x00,0x00}, ['`'] = {0x08,0x04,0x00,0x00,0x00,0x00,0x00},
@@ -83,21 +82,40 @@ static const uint8_t font[128][7] = {
     ['\\'] = {0x00,0x10,0x08,0x04,0x02,0x01,0x00},
 };
 
+/* what the font has no glyph for: a hollow box */
+static const uint8_t no_glyph[7] = {0x1F,0x11,0x11,0x11,0x11,0x11,0x1F};
+
+unsigned capk_utf8_next(const char **s)
+{
+    const unsigned char *p = (const unsigned char *)*s;
+    unsigned c = *p++, n = c < 0x80 ? 0 : c >= 0xc2 && c < 0xe0 ? 1 : c >= 0xe0 && c < 0xf0 ? 2
+                                   : c >= 0xf0 && c < 0xf5 ? 3 : 4;
+    unsigned cp = n == 0 ? c : n == 1 ? c & 0x1f : n == 2 ? c & 0x0f : c & 0x07;
+    if (n == 4) { *s = (const char *)p; return 0xfffd; }      /* not a lead byte */
+    for (unsigned k = 0; k < n; k++, p++) {
+        if ((*p & 0xc0) != 0x80) { *s = (const char *)p; return 0xfffd; }   /* cut short */
+        cp = cp << 6 | (*p & 0x3f);
+    }
+    *s = (const char *)p;
+    static const unsigned min[4] = {0, 0x80, 0x800, 0x10000};
+    return cp < min[n] || cp > 0x10ffff || (cp >= 0xd800 && cp < 0xe000) ? 0xfffd : cp;
+}
+
 int capk_text_width(int scale, const char *s)
 {
-    int n = (int)strlen(s);
+    int n = 0;
+    while (*s) { capk_utf8_next(&s); n++; }
     return n ? (n * 6 - 1) * scale : 0;
 }
 
 int capk_text(capk_canvas *c, int x, int y, int scale, uint32_t color, const char *s)
 {
     int x0 = x;
-    for (; *s; s++) {
-        unsigned ch = (unsigned char)*s;
-        if (ch >= 128) ch = '?';
-        if (ch >= 'a' && ch <= 'z' && ch != 'x') ch -= 32;
-        const uint8_t *g = font[ch];
-        for (int row = 0; row < 7; row++)
+    while (*s) {
+        unsigned ch = capk_utf8_next(&s);
+        if (ch >= 'a' && ch <= 'z') ch -= 32;
+        const uint8_t *g = ch < 128 ? font[ch] : no_glyph;
+        for (int row = 0; c && row < 7; row++)
             for (int col = 0; col < 5; col++)
                 if (g[row] & (0x10 >> col))
                     capk_rect(c, x + col * scale, y + row * scale, scale, scale, color);

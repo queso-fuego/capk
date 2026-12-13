@@ -22,7 +22,8 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       on-screen keyboard with full Unicode text (through a hidden `EditText`).
 - [ ] **Networking**: sockets and `getaddrinfo` in `libc.syms`, plus the INTERNET permission;
       plain HTTP only (no TLS).
-- [ ] **UI helpers**: buttons (with hit-testing) and text layout in the runtime.
+- [x] **UI helpers** (`runtime/ui.c`): boxes, rows of cells, buttons, wrapped UTF-8 text; the
+      apps use them instead of their own copies.
 - [ ] **Testing on a device**: `make -C tests device` installs each app under Waydroid, takes a
       screenshot with `adb exec-out screencap` and checks some pixels.
 - Later, maybe: EGL/GLES, the camera (`libcamera2ndk`), TrueType text, image decoding with

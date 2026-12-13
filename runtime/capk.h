@@ -63,9 +63,33 @@ void capk_clear(capk_canvas *c, uint32_t color);
 void capk_rect(capk_canvas *c, int x, int y, int w, int h, uint32_t color);
 void capk_circle(capk_canvas *c, int cx, int cy, int r, uint32_t color);
 void capk_line(capk_canvas *c, int x0, int y0, int x1, int y1, int thick, uint32_t color);
-/* 5x7 bitmap font, scaled; returns width drawn. Lowercase renders as uppercase. */
+/* 5x7 bitmap font, scaled: each character is 5x7 font pixels in a 6-pixel-wide cell. s is
+   UTF-8; the font has printable ASCII, lowercase drawn as capitals, and draws anything else
+   as a hollow box. Returns the width drawn (6 * scale per character). */
 int  capk_text(capk_canvas *c, int x, int y, int scale, uint32_t color, const char *s);
-int  capk_text_width(int scale, const char *s);
+int  capk_text_width(int scale, const char *s);     /* without the last cell's empty column */
+/* the code point at *s, moving *s past it; a malformed sequence is U+FFFD */
+unsigned capk_utf8_next(const char **s);
+
+/* UI helpers (runtime/ui.c): work out boxes from the screen size when drawing, and again to
+   hit-test a touch with capk_inside; nothing is kept between calls. */
+typedef struct { int x, y, w, h; } capk_box;
+int      capk_dp(const capk_app *a, float dp);   /* dp -> pixels, rounded; at least 1 if dp > 0 */
+int      capk_inside(capk_box b, float x, float y);
+/* the i-th of n equal cells across row, gap pixels apart; together they fill the row */
+capk_box capk_cell(capk_box row, int i, int n, int gap);
+capk_box capk_inset(capk_box b, int d);         /* d pixels smaller on every side */
+void     capk_text_center(capk_canvas *c, capk_box b, int scale, uint32_t color, const char *s);
+/* a filled box with its label centered */
+void     capk_button(capk_canvas *c, capk_box b, int scale, uint32_t bg, uint32_t fg,
+                     const char *label);
+/* UTF-8 text inside b, wrapped at spaces (a word wider than b breaks anywhere), CAPK_LINE font
+   pixels from line to line; '\n' starts a new line. Stops at the bottom of b and returns
+   where it stopped (the terminating 0 if all of s fit). *cx, *cy (if not NULL) get the place
+   for the next character, which may be past the right edge. c NULL: measure only. */
+#define CAPK_LINE 10
+const char *capk_text_wrap(capk_canvas *c, capk_box b, int scale, uint32_t color, const char *s,
+                           int *cx, int *cy);
 
 /* files (runtime/files.c). capk_asset reads the APK's assets/NAME (NAME given without
    "assets/"); capk_load reads NAME from the app's private data directory. Both return a

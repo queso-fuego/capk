@@ -33,8 +33,6 @@ static const float wave_gain[NWAVES] = {0.45f, 0.45f, 0.2f, 0.25f};
 static int owner[VOICES], held_note[VOICES];
 static int wave = TRIANGLE, octave = 3, rate;   /* lowest key: C(octave) = MIDI 12 * (octave + 1) */
 
-static int dp(capk_app *a, int v) { return v * a->dpi / 160; }
-
 /* ------------------------------------------------------------------ audio thread */
 
 enum { IDLE, ATTACK, DECAY, RELEASE };
@@ -166,12 +164,11 @@ void app_init(capk_app *a)
 
 /* ------------------------------------------------------------------ layout */
 
-typedef struct { int x, y, w, h; } box;
 enum { HIT_NONE = -1, HIT_OCT_DOWN = 200, HIT_OCT_UP, HIT_WAVE };    /* below 200: a note */
 
-static int margin(capk_app *a) { return dp(a, 6); }
-static int row_h(capk_app *a) { return dp(a, 44); }
-static int scale(capk_app *a) { return dp(a, 3) > 1 ? dp(a, 3) : 1; }
+static int margin(capk_app *a) { return capk_dp(a, 6); }
+static int row_h(capk_app *a) { return capk_dp(a, 44); }
+static int scale(capk_app *a) { return capk_dp(a, 3); }
 static int status_y(capk_app *a) { return a->safe_top + margin(a); }
 static int row1_y(capk_app *a) { return status_y(a) + 7 * scale(a) + 2 * margin(a); }
 static int row2_y(capk_app *a) { return row1_y(a) + row_h(a) + margin(a); }
@@ -185,20 +182,14 @@ static int kb_top(capk_app *a)
     return tall > below_bar ? tall : below_bar;
 }
 
-static box cell(capk_app *a, int y, int i, int n)
+static capk_box cell(capk_app *a, int y, int i, int n)
 {
-    int m = margin(a), span = a->width - 2 * m;
-    int x0 = m + i * span / n, x1 = m + (i + 1) * span / n;
-    box b = { x0, y, x1 - x0 - m, row_h(a) };
-    return b;
+    int m = margin(a);
+    capk_box row = { m, y, a->width - 2 * m, row_h(a) };
+    return capk_cell(row, i, n, m);
 }
-static box wave_box(capk_app *a, int i) { return cell(a, row1_y(a), i, NWAVES); }
-static box oct_box(capk_app *a, int i) { return cell(a, row2_y(a), i, 3); }   /* 0 down, 2 up */
-
-static int inside(box b, int x, int y)
-{
-    return x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h;
-}
+static capk_box wave_box(capk_app *a, int i) { return cell(a, row1_y(a), i, NWAVES); }
+static capk_box oct_box(capk_app *a, int i) { return cell(a, row2_y(a), i, 3); }   /* 0 down, 2 up */
 
 /* white keys: about 56dp wide, 7 to 21 of them */
 static int nwhite(capk_app *a)
@@ -217,10 +208,10 @@ static int has_black(capk_app *a, int i)      /* a black key between white keys 
     int k = i % 7;
     return i + 1 < nwhite(a) && k != 2 && k != 6;
 }
-static box black_box(capk_app *a, int i)
+static capk_box black_box(capk_app *a, int i)
 {
     int ww = a->width / nwhite(a), bw = ww * 6 / 10;
-    box b = { white_x(a, i + 1) - bw / 2, kb_top(a), bw, (kb_bottom(a) - kb_top(a)) * 62 / 100 };
+    capk_box b = { white_x(a, i + 1) - bw / 2, kb_top(a), bw, (kb_bottom(a) - kb_top(a)) * 62 / 100 };
     return b;
 }
 
@@ -229,13 +220,13 @@ static int hit(capk_app *a, int x, int y)
     if (y >= kb_top(a)) {
         if (y >= kb_bottom(a)) return HIT_NONE;
         for (int i = 0; i < nwhite(a); i++)
-            if (has_black(a, i) && inside(black_box(a, i), x, y)) return white_note(i) + 1;
+            if (has_black(a, i) && capk_inside(black_box(a, i), x, y)) return white_note(i) + 1;
         int i = x * nwhite(a) / (a->width > 0 ? a->width : 1);
         return i >= 0 && i < nwhite(a) ? white_note(i) : HIT_NONE;
     }
-    for (int i = 0; i < NWAVES; i++) if (inside(wave_box(a, i), x, y)) return HIT_WAVE + i;
-    if (inside(oct_box(a, 0), x, y)) return HIT_OCT_DOWN;
-    if (inside(oct_box(a, 2), x, y)) return HIT_OCT_UP;
+    for (int i = 0; i < NWAVES; i++) if (capk_inside(wave_box(a, i), x, y)) return HIT_WAVE + i;
+    if (capk_inside(oct_box(a, 0), x, y)) return HIT_OCT_DOWN;
+    if (capk_inside(oct_box(a, 2), x, y)) return HIT_OCT_UP;
     return HIT_NONE;
 }
 
@@ -244,12 +235,9 @@ static void set_wave(int w) { wave = w; PUT(&wave_ctl, w); }
 
 /* ------------------------------------------------------------------ draw */
 
-static void button(capk_canvas *c, box b, int s, int on, const char *label)
-{
-    capk_rect(c, b.x, b.y, b.w, b.h, on ? RGB(70, 130, 220) : RGB(52, 56, 66));
-    int tw = capk_text_width(s, label);
-    capk_text(c, b.x + (b.w - tw) / 2, b.y + (b.h - 7 * s) / 2, s, RGB(235, 238, 245), label);
-}
+#define FG RGB(235, 238, 245)
+#define BUTTON RGB(52, 56, 66)
+#define ON RGB(70, 130, 220)
 
 void app_draw(capk_app *a, capk_canvas *c)
 {
@@ -260,29 +248,28 @@ void app_draw(capk_app *a, capk_canvas *c)
     else snprintf(line, sizeof line, "KEYS   NO AUDIO OUTPUT");
     capk_text(c, m, status_y(a), s, rate > 0 ? RGB(150, 160, 180) : RGB(230, 90, 80), line);
 
-    for (int i = 0; i < NWAVES; i++) button(c, wave_box(a, i), s, i == wave, wave_names[i]);
-    button(c, oct_box(a, 0), s, 0, "OCT -");
-    button(c, oct_box(a, 2), s, 0, "OCT +");
+    for (int i = 0; i < NWAVES; i++)
+        capk_button(c, wave_box(a, i), s, i == wave ? ON : BUTTON, FG, wave_names[i]);
+    capk_button(c, oct_box(a, 0), s, BUTTON, FG, "OCT -");
+    capk_button(c, oct_box(a, 2), s, BUTTON, FG, "OCT +");
     snprintf(line, sizeof line, "C%d", octave);
-    box mid = oct_box(a, 1);
-    capk_text(c, mid.x + (mid.w - capk_text_width(s, line)) / 2, mid.y + (mid.h - 7 * s) / 2, s,
-              RGB(235, 238, 245), line);
+    capk_text_center(c, oct_box(a, 1), s, FG, line);
 
     /* the selected wave, two periods, in the space above the keys (if there is any) */
     int y0 = row2_y(a) + row_h(a) + 2 * m, y1 = kb_top(a) - 2 * m;
-    if (y1 - y0 > dp(a, 60)) {
+    if (y1 - y0 > capk_dp(a, 60)) {
         int mid_y = (y0 + y1) / 2, amp = (y1 - y0) * 3 / 10, w = c->w - 4 * m, px = 0, py = 0;
-        int thick = dp(a, 3) > 0 ? dp(a, 3) : 1;
+        int thick = capk_dp(a, 3);
         for (int i = 0; i <= w; i += 2) {
             float t = (float)i * 2 / (float)w;
             int x = 2 * m + i, y = mid_y - (int)(amp * osc(wave, t - (int)t, 2.0f / (float)w));
-            if (i) capk_line(c, px, py, x, y, thick, RGB(70, 130, 220));
+            if (i) capk_line(c, px, py, x, y, thick, ON);
             px = x;
             py = y;
         }
     }
 
-    int top = kb_top(a), bottom = kb_bottom(a), gap = dp(a, 2) > 0 ? dp(a, 2) : 1;
+    int top = kb_top(a), bottom = kb_bottom(a), gap = capk_dp(a, 2);
     int ls = s > 1 ? s - 1 : 1;
     for (int i = 0; i < nwhite(a); i++) {
         int x0 = white_x(a, i), x1 = white_x(a, i + 1), note = white_note(i);
@@ -296,9 +283,8 @@ void app_draw(capk_app *a, capk_canvas *c)
     }
     for (int i = 0; i < nwhite(a); i++) {
         if (!has_black(a, i)) continue;
-        box b = black_box(a, i);
-        capk_rect(c, b.x, b.y, b.w, b.h, is_held(white_note(i) + 1) ? RGB(70, 130, 220)
-                                                                  : RGB(20, 20, 24));
+        capk_box b = black_box(a, i);
+        capk_rect(c, b.x, b.y, b.w, b.h, is_held(white_note(i) + 1) ? ON : RGB(20, 20, 24));
     }
 }
 
