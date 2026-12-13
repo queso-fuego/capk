@@ -29,9 +29,9 @@ asset and saves the picture after every stroke.
 ![paint](docs/paint.png)
 
 `apps/keys` is a polyphonic synthesizer with an on-screen piano: four waves, several
-fingers at once, and slide a finger to change its note. A hardware keyboard plays it too (A W S E D F
-T G Y H U J K O L P; Z and X change the octave). Waydroid has no sound output, so play it on
-a phone.
+fingers at once, and slide a finger to change its note. A hardware keyboard plays it too
+(A W S E D F T G Y H U J K O L P; Z and X change the octave). Under Waydroid it needs a sound
+server on the host (see "Sound" below).
 
 ![keys](docs/keys.png)
 
@@ -42,6 +42,7 @@ a phone.
 | host | the compiler's freestanding headers (`stddef.h`, `stdarg.h`, `stdbool.h`, `float.h`) | apps |
 | host | `make`, `sh` and basic commands (`mkdir`, `rm`, `cp`) | everything |
 | host | `adb` (optional: an APK can also be copied to the phone and tapped to install) | install / run |
+| host | `pulseaudio` (optional; run only for Waydroid by `scripts/waydroid.sh`) | sound under Waydroid |
 | host | `cmp`, `grep`, `sed`; `gcc -aux-info`; the compiler's ASan/UBSan runtime | `make check` only |
 | phone | Android: `NativeActivity` (the OS's Java class that loads `libmain.so`), the system `libc` / `libandroid` / `liblog` (and `libaaudio` for sound), and the package installer (verifies the signature) | running apps |
 
@@ -101,8 +102,20 @@ Android keeps it a freeform window with a 14 px shadow margin that hides the app
 (launch ~0.7 s). Either way `run` and `wrun` use the same intent, so they reuse one instance.
 
 Android's lmkd needs PSI: on kernels built with `CONFIG_PSI_DEFAULT_DISABLED`, boot with
-`psi=1` or Android stops seconds after starting. With no sound server, the script puts a
-placeholder at the PulseAudio socket path Waydroid bind-mounts.
+`psi=1` or Android stops seconds after starting.
+
+Sound: Android in Waydroid plays through a PulseAudio socket that Waydroid bind-mounts from
+the host. With `pulseaudio` installed, `scripts/waydroid.sh start` runs a daemon just for
+Waydroid: on its own socket (`$XDG_RUNTIME_DIR/waydroid-pulse/`), with only an ALSA output
+and the socket loaded, and `stop` ends it. Desktop programs keep using ALSA directly, and the
+ALSA `default` device is shared through dmix. `WAYDROID_SOUND` picks the mode:
+`alsa` (the default with pulseaudio; `WAYDROID_ALSA_DEVICE` picks another ALSA device), `null`
+(a null sink: nothing plays, but `parec` can record what Android sent), or `none` (the default
+without pulseaudio: a dead placeholder socket, which Waydroid needs to start). Changing the mode
+needs a session restart. On Alpine, `pulseaudio` auto-installs `alsa-plugins-pulse`, which
+makes PulseAudio ALSA's default device; to keep plain ALSA, block it with
+`doas apk add '!alsa-plugins-pulse'`, and put `autospawn = no` in `~/.config/pulse/client.conf`
+so programs that try PulseAudio first fall back to ALSA instead of starting a daemon.
 
 Faster boot (`scripts/waydroid-setup.sh` does all of this; `-n` shows what it would change):
 `scripts/waydroid.sh start` went from 12.6 s to ~3.5 s (Android 13 image, x86_64 desktop).

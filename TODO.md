@@ -7,8 +7,9 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
 - [ ] **Saving state**: `capk_save()` / `capk_load()` (files in `internalDataPath`) are done.
       Still to do: `onSaveInstanceState` and the `savedState` that `onCreate` receives.
 - [x] **Sound with AAudio**: `platform/include/aaudio/AAudio.h`, `libaaudio.syms`, and
-      `capk_audio_start()` in the runtime. Waydroid has no sound output (its PulseAudio socket is
-      a placeholder), so test sound on the phone. Later: audio input (recording).
+      `capk_audio_start()` in the runtime. Waydroid plays sound when pulseaudio is installed
+      (`scripts/waydroid.sh`), but only the phone gives the low-latency path. Later: audio input
+      (recording); an automated test that records the null sink and checks the pitch.
 - [ ] **Sensors with `ASensorManager`** (in libandroid; events come through the ALooper):
       accelerometer, gyroscope. Waydroid has none.
 - [ ] **Launcher icon**: `tools/arsc.c` writes a minimal `resources.arsc` with one drawable. The
