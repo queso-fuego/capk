@@ -1,0 +1,10 @@
+# paint's colors, left to right: RRGGBB in hex, then an optional name.
+# Lines that do not start with a color are ignored. At most 12 colors.
+202020 black
+e53935 red
+fb8c00 orange
+fdd835 yellow
+43a047 green
+1e88e5 blue
+8e24aa purple
+ffffff white (the background: an eraser)

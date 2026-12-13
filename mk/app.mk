@@ -6,9 +6,18 @@ ADB      ?= adb
 OUT      ?= build
 include $(TOP)/mk/toolchain.mk
 
-RUNTIME  := $(TOP)/runtime/capk.c $(TOP)/runtime/gfx.c
+RUNTIME  := $(TOP)/runtime/capk.c $(TOP)/runtime/gfx.c $(TOP)/runtime/files.c
 ALLSRC   := $(SRCS) $(RUNTIME)
 vpath %.c $(sort $(dir $(ALLSRC)))
+
+# Every file under the app's assets/ goes into the APK at the same path (no dotfiles; names
+# with spaces are not supported). assets.list holds the list, so removing one rebuilds the APK.
+rfind     = $(foreach f,$(wildcard $(1)/*),$(if $(wildcard $f/.),$(call rfind,$f),$f))
+ASSETS   := $(sort $(call rfind,assets))
+ifneq ($(if $(wildcard $(OUT)/assets.list),$(file <$(OUT)/assets.list),missing),$(ASSETS))
+$(shell mkdir -p $(OUT))
+$(file >$(OUT)/assets.list,$(ASSETS))
+endif
 
 KEY      ?= $(TOP)/keys/debug.key
 CERT     ?= $(TOP)/keys/debug.crt
@@ -30,9 +39,11 @@ $(foreach a,$(ABIS),$(eval $(call abi_rules,$(a))))
 $(OUT)/AndroidManifest.bin: AndroidManifest.xml $(T)/axml | $(OUT)
 	$(T)/axml $< $@
 
-$(OUT)/$(APP).unsigned.apk: $(OUT)/AndroidManifest.bin $(ABIS:%=$(OUT)/%/libmain.so) $(T)/apkzip
+$(OUT)/$(APP).unsigned.apk: $(OUT)/AndroidManifest.bin $(ABIS:%=$(OUT)/%/libmain.so) $(T)/apkzip \
+    $(OUT)/assets.list $(ASSETS)
 	$(T)/apkzip -o $@ AndroidManifest.xml=$(OUT)/AndroidManifest.bin \
-	    $(foreach a,$(ABIS),lib/$(a)/libmain.so=$(OUT)/$(a)/libmain.so)
+	    $(foreach a,$(ABIS),lib/$(a)/libmain.so=$(OUT)/$(a)/libmain.so) \
+	    $(foreach f,$(ASSETS),$f=$f)
 
 $(OUT)/$(APP).apk: $(OUT)/$(APP).unsigned.apk $(T)/apksign $(KEY) $(CERT)
 	rm -f $@

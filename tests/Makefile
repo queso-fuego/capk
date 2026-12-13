@@ -2,6 +2,7 @@
 #
 #   kat       known-answer tests for the SHA-256 / RSA code (checkapk -k)
 #   gfx       runtime/gfx.c on the host under ASan + UBSan
+#   files     runtime/files.c on the host under ASan + UBSan (assets faked from a directory)
 #   platform  for both toolchains and each ABI they build: each platform/include header
 #             compiles on its own (C99, -Wpedantic -Werror), its limits and types match the target
 #             (platform_abi.c), and every function the headers declare links against the stubs
@@ -24,7 +25,7 @@ CHECK := $(B)/checkapk
 HAVE_CLANG := $(shell command -v clang)
 HAVE_GCC   := $(shell command -v gcc)
 
-check: kat gfx platform $(APPS:%=app-%) tamper keygen
+check: kat gfx files platform $(APPS:%=app-%) tamper keygen
 	@echo "all tests passed"
 
 keygen: $(CHECK) $(TOP)/bin/mkkey
@@ -59,6 +60,14 @@ $(B)/gfx_test: gfx_test.c $(TOP)/runtime/gfx.c $(TOP)/runtime/capk.h | $(B)
 	    -o $@ $(filter %.c,$^)
 gfx: $(B)/gfx_test
 	@$<
+
+$(B)/files_test: files_test.c $(TOP)/runtime/files.c $(TOP)/runtime/capk.h | $(B)
+	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
+	    -fno-sanitize-recover=all -D_POSIX_C_SOURCE=200809L -I$(TOP)/runtime -idirafter $(PLATFORM)/include \
+	    -o $@ $(filter %.c,$^)
+files: $(B)/files_test
+	@rm -rf $(B)/files && mkdir -p $(B)/files
+	@$< $(B)/files
 
 # ---- platform headers + stubs
 HEADERS := $(sort $(patsubst $(PLATFORM)/include/%,%,$(wildcard $(PLATFORM)/include/*.h \
@@ -132,4 +141,4 @@ tamper: app-hello
 clean:
 	rm -rf $(B)
 
-.PHONY: check kat gfx platform platform-tc platform-abi device-syms tamper keygen clean
+.PHONY: check kat gfx files platform platform-tc platform-abi device-syms tamper keygen clean

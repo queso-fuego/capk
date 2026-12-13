@@ -74,6 +74,8 @@ int main(int argc, char **argv)
         char *arg = argv[first + i], *eq = strchr(arg, '=');
         if (!eq) die("expected name=path: ", arg);
         *eq = 0;
+        for (int j = 0; j < i; j++)
+            if (!strcmp(e[j].name, arg)) die("duplicate entry ", arg);
         e[i].name = arg;
         FILE *f = fopen(eq + 1, "rb");
         if (!f) die("cannot open ", eq + 1);

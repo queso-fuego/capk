@@ -7,7 +7,8 @@
  *   checkapk -l lib.so x.syms   every symbol in a platform/lib list is exported by lib.so
  *
  * Checks:
- *   zip       entries STORED, sizes agree, CRC-32 matches, .so data 16 KiB aligned, rest 4
+ *   zip       entries STORED, sizes agree, CRC-32 matches, .so data 16 KiB aligned, rest 4,
+ *             no duplicate names
  *   v2-sig    APK Signing Block parsed, content digest recomputed (chunked SHA-256),
  *             RSA PKCS#1 v1.5 signature over signed-data verified, cert key == signer key
  *   manifest  binary XML decoded: package, hasCode=false, NativeActivity, lib_name=main, MAIN
@@ -53,7 +54,7 @@ static uint64_t u64(P p) { return u32(p) | (uint64_t)u32(p + 4) << 32; }
 /* ================================================================ zip */
 
 typedef struct { char name[256]; size_t off, size; } zentry;
-static zentry ents[64];
+static zentry ents[1024];
 static int nents;
 
 static uint32_t crc32(P p, size_t n)
@@ -88,7 +89,7 @@ static int check_zip(P d, size_t len)
     NEED(e >= 0, "no end of central directory");
     uint32_t count = u16(d + e + 10), cdsize = u32(d + e + 12), cdoff = u32(d + e + 16);
     NEED((size_t)cdoff + cdsize == (size_t)e, "central directory not directly before EOCD");
-    NEED(count > 0 && count <= 64, "entry count %u", count);
+    NEED(count > 0 && count <= sizeof ents / sizeof ents[0], "entry count %u", count);
     size_t o = cdoff;
     for (uint32_t i = 0; i < count; i++) {
         NEED(o + 46 <= (size_t)e && u32(d + o) == 0x02014b50, "bad central directory entry %u", i);
@@ -97,6 +98,7 @@ static int check_zip(P d, size_t len)
         NEED(nl < sizeof ents[0].name && o + 46 + nl <= (size_t)e, "bad name length");
         zentry *z = &ents[nents++];
         memcpy(z->name, d + o + 46, nl); z->name[nl] = 0;
+        for (int j = 0; j < nents - 1; j++) NEED(strcmp(ents[j].name, z->name), "%s: duplicate entry", z->name);
         NEED(method == 0, "%s: not STORED (method %u)", z->name, method);
         NEED(csz == usz, "%s: stored but sizes differ", z->name);
         NEED((size_t)lh + 30 <= cdoff && u32(d + lh) == 0x04034b50, "%s: bad local header", z->name);

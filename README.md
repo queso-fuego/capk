@@ -18,10 +18,15 @@ library provides; `stubgen` turns each list into a stub `.so` that the linker re
 and the phone's real libraries are used at run time. No `crtbegin`/`crtend` or compiler-rt
 either: an app links only `libmain.so`'s own objects.
 
-The two example apps, `apps/hello` and `apps/bounce` (tap to add a ball, drag to fling one),
+The example apps `apps/hello` and `apps/bounce` (tap to add a ball, drag to fling one),
 here running under Waydroid on an x86_64 desktop:
 
 ![hello](docs/hello.png) ![bounce](docs/bounce.png)
+
+`apps/paint` is finger painting with several fingers at once. It loads its colors from an
+asset and saves the picture after every stroke.
+
+![paint](docs/paint.png)
 
 ## What capk still depends on
 | | what | needed for |
@@ -129,6 +134,10 @@ Create `apps/NAME/{Makefile,AndroidManifest.xml,main.c}` (copy hello), implement
 `app_init`, `app_draw`, `app_input` (see `runtime/capk.h`). Drawing is on demand
 (`capk_redraw`); for animation call `capk_animate(a, 1)` and `app_draw` runs every vsync
 (AChoreographer), with `a->dt` = seconds since the last frame. `apps/bounce` is an example.
+
+Files in the app's `assets/` directory go into the APK; `capk_asset(a, "name", &size)` reads
+one. `capk_load` and `capk_save` read and write files in the app's private data directory
+(the save is atomic). `apps/paint` uses all three. Ideas for what to add next are in `TODO.md`.
 
 See `bench/RESULTS.md` for resource measurements.
 

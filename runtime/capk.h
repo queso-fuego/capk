@@ -15,6 +15,7 @@
 #ifndef CAPK_H
 #define CAPK_H
 
+#include <stddef.h>
 #include <stdint.h>
 #include <android/native_activity.h>
 #include <android/input.h>
@@ -62,6 +63,15 @@ void capk_line(capk_canvas *c, int x0, int y0, int x1, int y1, int thick, uint32
 /* 5x7 bitmap font, scaled; returns width drawn. Lowercase renders as uppercase. */
 int  capk_text(capk_canvas *c, int x, int y, int scale, uint32_t color, const char *s);
 int  capk_text_width(int scale, const char *s);
+
+/* files (runtime/files.c). capk_asset reads the APK's assets/NAME (NAME given without
+   "assets/"); capk_load reads NAME from the app's private data directory. Both return a
+   malloc'd buffer with a 0 byte after the data (so text can be parsed in place), its size in
+   *size if size is not NULL, or NULL if it is missing. capk_save writes NAME there
+   atomically (a temporary file, synced, then renamed over it); 0 on success, -1 on error. */
+void *capk_asset(capk_app *a, const char *name, size_t *size);
+void *capk_load(capk_app *a, const char *name, size_t *size);
+int   capk_save(capk_app *a, const char *name, const void *data, size_t size);
 
 /* supplied by the app */
 void app_init(capk_app *a);
