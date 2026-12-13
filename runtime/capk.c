@@ -24,7 +24,22 @@ static int redraw_pending;
 static int frame_posted;      /* a choreographer callback is outstanding */
 static int64_t last_frame_ns;
 static intptr_t frame_gen;    /* bumped per activity: stale callbacks are ignored */
-void (*capk__lifecycle_audio)(int resumed);
+static void (*lifecycle_hooks[4])(int resumed);
+
+void capk__on_lifecycle(void (*fn)(int resumed))
+{
+    for (size_t i = 0; i < sizeof lifecycle_hooks / sizeof *lifecycle_hooks; i++) {
+        if (lifecycle_hooks[i] == fn) return;
+        if (!lifecycle_hooks[i]) { lifecycle_hooks[i] = fn; return; }
+    }
+    LOGE("too many lifecycle hooks");
+}
+
+static void run_lifecycle_hooks(int resumed)
+{
+    for (size_t i = 0; i < sizeof lifecycle_hooks / sizeof *lifecycle_hooks; i++)
+        if (lifecycle_hooks[i]) lifecycle_hooks[i](resumed);
+}
 
 static int64_t now_ns(void)
 {
@@ -139,7 +154,7 @@ static void onResume(ANativeActivity *a)
     app.activity = a;
     app.resumed = 1;
     last_frame_ns = 0;
-    if (capk__lifecycle_audio) capk__lifecycle_audio(1);
+    run_lifecycle_hooks(1);
     post_frame();
     capk_redraw(&app);
 }
@@ -148,7 +163,7 @@ static void onPause(ANativeActivity *a)
     LOGI("onPause");
     if (a != app.activity) return;
     app.resumed = 0;
-    if (capk__lifecycle_audio) capk__lifecycle_audio(0);
+    run_lifecycle_hooks(0);
 }
 
 /* the redraw pipe stays: it belongs to the process, and another instance may be current */

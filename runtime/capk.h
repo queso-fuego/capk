@@ -20,6 +20,7 @@
 #include <android/native_activity.h>
 #include <android/input.h>
 #include <android/log.h>
+#include <android/sensor.h>
 
 #define CAPK_TAG "capk"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, CAPK_TAG, __VA_ARGS__)
@@ -85,9 +86,19 @@ typedef void capk_audio_fill(void *user, float *out, int frames, int channels, i
 int  capk_audio_start(capk_app *a, int channels, capk_audio_fill *fill, void *user);
 void capk_audio_stop(capk_app *a);
 
-/* internal: audio.c follows pause/resume through this, so capk.c needs no AAudio symbols
-   (an app that does not call capk_audio_start does not link libaaudio) */
-extern void (*capk__lifecycle_audio)(int resumed);
+/* sensors (runtime/sensor.c): fn gets every event of sensor TYPE (ASENSOR_TYPE_*, see
+   <android/sensor.h>; e.g. e->u.vector.x), about every period_us microseconds, on the main
+   thread, while the activity is resumed: the sensor is off while paused. capk_sensor_start
+   returns 0, or -1 if the device has no such sensor (Waydroid has none). Starting the same
+   type again replaces its callback and rate. */
+typedef void capk_sensor_fn(capk_app *a, const ASensorEvent *e);
+int  capk_sensor_start(capk_app *a, int type, int period_us, capk_sensor_fn *fn);
+void capk_sensor_stop(capk_app *a, int type);
+
+/* internal: runtime modules (audio.c, sensor.c) follow pause/resume by registering here, so
+   capk.c refers to none of their libraries (an app that does not call capk_audio_start does
+   not link libaaudio). Registering the same function twice is harmless. */
+void capk__on_lifecycle(void (*fn)(int resumed));
 
 /* supplied by the app */
 void app_init(capk_app *a);

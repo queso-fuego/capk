@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
+#include <android/sensor.h>
 
 /* C99 has no _Static_assert or _Generic. SAME: an array of size -1 does not compile.
  * TYPE: a `want **` converts to a `t **` without a cast only if t and want are the same
@@ -35,5 +36,12 @@ TYPE(intptr_t, __INTPTR_TYPE__);
 TYPE(uintptr_t, __UINTPTR_TYPE__);
 TYPE(intmax_t, __INTMAX_TYPE__);
 TYPE(ssize_t, __PTRDIFF_TYPE__);
+
+/* ASensorEvent as the NDK lays it out (capk names the NDK's anonymous union u) */
+SAME(sizeof(ASensorVector), 16);
+SAME(sizeof(ASensorEvent), 104);
+SAME(offsetof(ASensorEvent, timestamp), 16);
+SAME(offsetof(ASensorEvent, u), 24);
+SAME(offsetof(ASensorEvent, flags), 88);
 
 int capk_probe;

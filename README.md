@@ -35,6 +35,12 @@ server on the host (see "Sound" below).
 
 ![keys](docs/keys.png)
 
+`apps/tilt` rolls marbles toward the low side of the phone with the accelerometer; they bounce
+off the walls and each other, and a tap adds one. Waydroid has no sensors, so there a drag
+away from the middle of the screen tilts the board.
+
+![tilt](docs/tilt.png)
+
 ## What capk still depends on
 | | what | needed for |
 |---|---|---|
@@ -163,6 +169,11 @@ one. `capk_load` and `capk_save` read and write files in the app's private data 
 float samples on AAudio's own thread. The runtime stops the stream on pause, starts it on
 resume, and reopens it when the output device changes. `apps/keys` shows how to share state
 with the audio thread. An app that never calls it does not link `libaaudio`.
+
+`capk_sensor_start(a, ASENSOR_TYPE_ACCELEROMETER, period_us, fn)` calls `fn` with each sensor
+event on the main thread, only while the app is resumed (the sensor is off while paused). It
+returns -1 if the device has no such sensor. `<android/sensor.h>` follows the NDK, except that
+C99 has no anonymous unions: the NDK's `e->acceleration.x` is `e->u.vector.x` in capk.
 
 Ideas for what to add next are in `TODO.md`.
 

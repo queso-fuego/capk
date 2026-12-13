@@ -10,8 +10,10 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       `capk_audio_start()` in the runtime. Waydroid plays sound when pulseaudio is installed
       (`scripts/waydroid.sh`), but only the phone gives the low-latency path. Later: audio input
       (recording); an automated test that records the null sink and checks the pitch.
-- [ ] **Sensors with `ASensorManager`** (in libandroid; events come through the ALooper):
-      accelerometer, gyroscope. Waydroid has none.
+- [x] **Sensors**: `<android/sensor.h>` and `capk_sensor_start()`, events on the main
+      thread's ALooper, off while paused. Waydroid has none.
+- [ ] **Waydroid sound delay**: the PulseAudio sink reports ~340 ms of latency through dmix;
+      try a smaller ALSA buffer (or `fragment_size`/`tsched_buffer_size` on the sink).
 - [ ] **Launcher icon**: `tools/arsc.c` writes a minimal `resources.arsc` with one drawable. The
       icon could be drawn with `gfx.c` and saved as a PNG that uses stored (uncompressed) deflate
       blocks.
@@ -29,7 +31,8 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
 ## Example apps
 - [x] **paint**: finger painting with several fingers, smooth strokes from historical points,
       saved between runs, palette loaded from an asset
-- [ ] **tilt**: balls that roll toward the low side of the phone (sensors; bounce's physics)
+- [x] **tilt**: marbles that roll toward the low side of the phone (accelerometer; drag to
+      tilt without one)
 - [x] **keys**: on-screen piano and synthesizer (AAudio, multi-touch, hardware keyboard)
 - [ ] **devinfo**: screen density, SDK version, orientation, screen size, ABI (`AConfiguration`)
 - [ ] **stopwatch/timer**: lifecycle, larger text, timers with `ALooper_addFd` and timerfd
