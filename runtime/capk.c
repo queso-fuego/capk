@@ -24,6 +24,7 @@ static int redraw_pending;
 static int frame_posted;      /* a choreographer callback is outstanding */
 static int64_t last_frame_ns;
 static intptr_t frame_gen;    /* bumped per activity: stale callbacks are ignored */
+void (*capk__lifecycle_audio)(int resumed);
 
 static int64_t now_ns(void)
 {
@@ -138,13 +139,16 @@ static void onResume(ANativeActivity *a)
     app.activity = a;
     app.resumed = 1;
     last_frame_ns = 0;
+    if (capk__lifecycle_audio) capk__lifecycle_audio(1);
     post_frame();
     capk_redraw(&app);
 }
 static void onPause(ANativeActivity *a)
 {
     LOGI("onPause");
-    if (a == app.activity) app.resumed = 0;
+    if (a != app.activity) return;
+    app.resumed = 0;
+    if (capk__lifecycle_audio) capk__lifecycle_audio(0);
 }
 
 /* the redraw pipe stays: it belongs to the process, and another instance may be current */

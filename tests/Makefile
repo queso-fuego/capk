@@ -111,7 +111,8 @@ endif
 
 # ---- needs the phone on adb
 DEVLIBS := /apex/com.android.runtime/lib64/bionic/libc.so /apex/com.android.runtime/lib64/bionic/libm.so \
-           /apex/com.android.runtime/lib64/bionic/libdl.so /system/lib64/liblog.so /system/lib64/libandroid.so
+           /apex/com.android.runtime/lib64/bionic/libdl.so /system/lib64/liblog.so /system/lib64/libandroid.so \
+           /system/lib64/libaaudio.so
 device-syms: $(CHECK)
 	@mkdir -p $(B)/device
 	@for p in $(DEVLIBS); do $(ADB) pull $$p $(B)/device/ >/dev/null || exit 1; done

@@ -6,9 +6,9 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
 - [x] **Assets**: pack `apps/NAME/assets/` into the APK; `capk_asset()` reads one.
 - [ ] **Saving state**: `capk_save()` / `capk_load()` (files in `internalDataPath`) are done.
       Still to do: `onSaveInstanceState` and the `savedState` that `onCreate` receives.
-- [ ] **Sound with AAudio** (`libaaudio.so`, a plain C API with a callback): add a `.syms` file
-      and a header. No sound under Waydroid (its PulseAudio socket is a placeholder), so test on
-      the phone.
+- [x] **Sound with AAudio**: `platform/include/aaudio/AAudio.h`, `libaaudio.syms`, and
+      `capk_audio_start()` in the runtime. Waydroid has no sound output (its PulseAudio socket is
+      a placeholder), so test sound on the phone. Later: audio input (recording).
 - [ ] **Sensors with `ASensorManager`** (in libandroid; events come through the ALooper):
       accelerometer, gyroscope. Waydroid has none.
 - [ ] **Launcher icon**: `tools/arsc.c` writes a minimal `resources.arsc` with one drawable. The
@@ -29,7 +29,7 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
 - [x] **paint**: finger painting with several fingers, smooth strokes from historical points,
       saved between runs, palette loaded from an asset
 - [ ] **tilt**: balls that roll toward the low side of the phone (sensors; bounce's physics)
-- [ ] **keys**: on-screen piano or tone generator (AAudio, multi-touch)
+- [x] **keys**: on-screen piano and synthesizer (AAudio, multi-touch, hardware keyboard)
 - [ ] **devinfo**: screen density, SDK version, orientation, screen size, ABI (`AConfiguration`)
 - [ ] **stopwatch/timer**: lifecycle, larger text, timers with `ALooper_addFd` and timerfd
 - [ ] **a small original game** (snake-style or a tile puzzle) with a saved high score

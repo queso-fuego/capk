@@ -73,6 +73,22 @@ void *capk_asset(capk_app *a, const char *name, size_t *size);
 void *capk_load(capk_app *a, const char *name, size_t *size);
 int   capk_save(capk_app *a, const char *name, const void *data, size_t size);
 
+/* audio (runtime/audio.c): one AAudio output stream of interleaved float samples, low
+   latency. It plays while the activity is resumed (stopped on pause, started again on
+   resume) and is reopened if the output device changes. fill() must write frames * channels
+   samples; it runs on AAudio's real-time thread, not the main thread, so it must not block,
+   allocate or log, and it should share state with the main thread through atomics only.
+   rate is the stream's sample rate, which can change when the stream is reopened.
+   capk_audio_start returns the sample rate, or -1 if no stream could be opened.
+   capk_audio_stop closes the stream; it does not return until fill() has returned. */
+typedef void capk_audio_fill(void *user, float *out, int frames, int channels, int rate);
+int  capk_audio_start(capk_app *a, int channels, capk_audio_fill *fill, void *user);
+void capk_audio_stop(capk_app *a);
+
+/* internal: audio.c follows pause/resume through this, so capk.c needs no AAudio symbols
+   (an app that does not call capk_audio_start does not link libaaudio) */
+extern void (*capk__lifecycle_audio)(int resumed);
+
 /* supplied by the app */
 void app_init(capk_app *a);
 void app_draw(capk_app *a, capk_canvas *c);

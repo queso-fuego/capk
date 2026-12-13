@@ -6,7 +6,7 @@ ADB      ?= adb
 OUT      ?= build
 include $(TOP)/mk/toolchain.mk
 
-RUNTIME  := $(TOP)/runtime/capk.c $(TOP)/runtime/gfx.c $(TOP)/runtime/files.c
+RUNTIME  := $(addprefix $(TOP)/runtime/,capk.c gfx.c files.c audio.c)
 ALLSRC   := $(SRCS) $(RUNTIME)
 vpath %.c $(sort $(dir $(ALLSRC)))
 

@@ -28,6 +28,13 @@ asset and saves the picture after every stroke.
 
 ![paint](docs/paint.png)
 
+`apps/keys` is a polyphonic synthesizer with an on-screen piano: four waves, several
+fingers at once, and slide a finger to change its note. A hardware keyboard plays it too (A W S E D F
+T G Y H U J K O L P; Z and X change the octave). Waydroid has no sound output, so play it on
+a phone.
+
+![keys](docs/keys.png)
+
 ## What capk still depends on
 | | what | needed for |
 |---|---|---|
@@ -36,7 +43,7 @@ asset and saves the picture after every stroke.
 | host | `make`, `sh` and basic commands (`mkdir`, `rm`, `cp`) | everything |
 | host | `adb` (optional: an APK can also be copied to the phone and tapped to install) | install / run |
 | host | `cmp`, `grep`, `sed`; `gcc -aux-info`; the compiler's ASan/UBSan runtime | `make check` only |
-| phone | Android: `NativeActivity` (the OS's Java class that loads `libmain.so`), the system `libc` / `libandroid` / `liblog`, and the package installer (verifies the signature) | running apps |
+| phone | Android: `NativeActivity` (the OS's Java class that loads `libmain.so`), the system `libc` / `libandroid` / `liblog` (and `libaaudio` for sound), and the package installer (verifies the signature) | running apps |
 
 No NDK, SDK, Gradle, Java, Python or OpenSSL.
 
@@ -137,7 +144,14 @@ Create `apps/NAME/{Makefile,AndroidManifest.xml,main.c}` (copy hello), implement
 
 Files in the app's `assets/` directory go into the APK; `capk_asset(a, "name", &size)` reads
 one. `capk_load` and `capk_save` read and write files in the app's private data directory
-(the save is atomic). `apps/paint` uses all three. Ideas for what to add next are in `TODO.md`.
+(the save is atomic). `apps/paint` uses all three.
+
+`capk_audio_start(a, channels, fill, user)` opens a low-latency AAudio stream; `fill` writes
+float samples on AAudio's own thread. The runtime stops the stream on pause, starts it on
+resume, and reopens it when the output device changes. `apps/keys` shows how to share state
+with the audio thread. An app that never calls it does not link `libaaudio`.
+
+Ideas for what to add next are in `TODO.md`.
 
 See `bench/RESULTS.md` for resource measurements.
 
