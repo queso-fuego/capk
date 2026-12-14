@@ -14,6 +14,10 @@ enum { AMOTION_EVENT_ACTION_MASK = 0xff, AMOTION_EVENT_ACTION_POINTER_INDEX_MASK
        AMOTION_EVENT_ACTION_POINTER_DOWN = 5, AMOTION_EVENT_ACTION_POINTER_UP = 6,
        AMOTION_EVENT_ACTION_HOVER_MOVE = 7, AMOTION_EVENT_ACTION_SCROLL = 8 };
 #define AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT 8
+/* AMotionEvent_getAxisValue: a mouse wheel (ACTION_SCROLL) gives VSCROLL, +1 a notch away
+   from the user */
+enum { AMOTION_EVENT_AXIS_X = 0, AMOTION_EVENT_AXIS_Y = 1, AMOTION_EVENT_AXIS_VSCROLL = 9,
+       AMOTION_EVENT_AXIS_HSCROLL = 10 };
 /* AKeyEvent_getMetaState: the modifier keys held */
 enum { AMETA_NONE = 0, AMETA_SHIFT_ON = 0x01, AMETA_ALT_ON = 0x02, AMETA_CTRL_ON = 0x1000,
        AMETA_META_ON = 0x10000 };
@@ -32,6 +36,7 @@ size_t AMotionEvent_getPointerCount(const AInputEvent *e);
 int32_t AMotionEvent_getPointerId(const AInputEvent *e, size_t i);
 float AMotionEvent_getX(const AInputEvent *e, size_t i);
 float AMotionEvent_getY(const AInputEvent *e, size_t i);
+float AMotionEvent_getAxisValue(const AInputEvent *e, int32_t axis, size_t i);
 float AMotionEvent_getRawX(const AInputEvent *e, size_t i);
 float AMotionEvent_getRawY(const AInputEvent *e, size_t i);
 float AMotionEvent_getPressure(const AInputEvent *e, size_t i);

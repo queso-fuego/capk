@@ -54,8 +54,8 @@ text as a web address, or buzz. Each of those is a Java API, called from C throu
 ![pad](docs/pad.png)
 
 `apps/fetch` fetches an `http://` address on a worker thread and shows the body or the headers,
-scrolled by dragging. It follows redirects to other `http://` addresses; capk has no TLS, so
-for `https://` OPEN hands the address to the browser.
+scrolled by dragging; an image body shows as the picture. It follows redirects to other
+`http://` addresses; capk has no TLS, so for `https://` OPEN hands the address to the browser.
 
 ![fetch](docs/fetch.png)
 
@@ -104,6 +104,14 @@ silence. The first start asks for the microphone; if refused, it says so and sho
 
 ![tuner](docs/tuner.png)
 
+`apps/view` is an image viewer. Its four pictures, a JPEG, a PNG, a WebP and a GIF, are
+assets that Android's own decoder reads (`capk_image_decode`), and the app draws them scaled
+and blended over a checkerboard that shows through where they are see-through. An image
+starts fitted to the screen. Two fingers, a double tap, a mouse wheel or + and - zoom it, and
+a drag moves it. PREV and NEXT, or a swipe while it fits, go to the others.
+
+![view](docs/view.png)
+
 Each app draws its own launcher icon in C (`icon.c`), at build time:
 
 ![the launcher icons](docs/icons.png)
@@ -122,7 +130,7 @@ match the wallpaper (here in Waydroid's colors):
 | host | `adb` (optional: an APK can also be copied to the phone and tapped to install) | install / run |
 | host | `pulseaudio` (optional; run only for Waydroid by `scripts/waydroid.sh`) | sound under Waydroid |
 | host | `cmp`, `grep`, `sed`; `gcc -aux-info`; the compiler's ASan/UBSan runtime | `make check` only |
-| phone | Android: `NativeActivity` (the OS's Java class that loads `libmain.so`), the system `libc` / `libandroid` / `liblog` (and `libaaudio` for sound), and the package installer (verifies the signature) | running apps |
+| phone | Android: `NativeActivity` (the OS's Java class that loads `libmain.so`), the system `libc` / `libandroid` / `liblog` (and `libaaudio` for sound, `libjnigraphics` for images), and the package installer (verifies the signature) | running apps |
 
 No NDK, SDK, Gradle, Java, Python or OpenSSL.
 
@@ -226,7 +234,7 @@ it, and delete the two overlay files.
   tests (`checkapk -k`, vectors from openssl).
 - clean rebuilds must be byte-identical; GCC also builds valid APKs when clang is the default
 - `tests/gfx_test.c` runs `runtime/gfx.c` and `runtime/ui.c` on the host under ASan/UBSan
-  (off-canvas drawing, UTF-8, cells, text wrapping)
+  (off-canvas drawing, UTF-8, cells, text wrapping, images scaled, blended and clipped)
 - `tests/net_test.c` runs `runtime/net.c` on the host against a server in the test, on
   127.0.0.1: headers, bodies with 0 bytes, 1 MiB in pieces, bad addresses, failures
 - `tests/png_test.c` decodes what `tools/png.c` writes, with its own inflate, and compares
@@ -281,6 +289,19 @@ What the runtime offers, and an app that shows each:
   `capk_load_into(a, "name", &st, sizeof st)` reads it back, if the file is that size: start
   the struct with a magic number that changes with its layout, and check it and the values
   after loading. `apps/timer`, `apps/calc` and `apps/snake` keep their state this way.
+- **Images**: `capk_image_decode(data, size, max_w, max_h, &img)` decodes PNG, JPEG, WebP,
+  GIF (its first frame), HEIF and whatever else the device can, through Android's
+  `AImageDecoder`. The bytes can come from `capk_asset`, `capk_load` or an http body.
+  - The image is a `capk_canvas` with premultiplied alpha in sRGB, turned upright by its EXIF
+    orientation. `capk_image_free` frees it.
+  - A bigger image than `max_w` x `max_h` is decoded smaller, keeping its shape. That is
+    sharper and takes less memory than drawing it small.
+  - `capk_image_draw(c, &img, x, y, w, h)` stretches it over that box (bilinear) and blends
+    it by its alpha. Only what lands on the canvas costs time: about 6 ns a pixel on a
+    Pixel 8.
+  - Decoding runs on the main thread: a phone photo takes a moment. `apps/view` shows it
+    all, and `apps/fetch` shows an image response. An app that never decodes does not link
+    `libjnigraphics`.
 - **Surviving a restart**: Android stops apps in the background, process and all, and starts
   them again when the user comes back, expecting them to look as they did.
   - Put the state in one struct with no pointers in it, and call

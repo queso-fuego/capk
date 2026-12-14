@@ -166,6 +166,11 @@ static int button(const screen *s, const char *label, box *b)
     return 0;
 }
 
+static int button_now(const char *label)
+{
+    screen s;
+    return !list(&s) && button(&s, label, &(box){0});
+}
 static int dp(const screen *s, int v) { return v * s->dpi / 160; }
 
 static void tap(int x, int y) { sh("shell input tap %d %d", x, y); }
@@ -654,7 +659,8 @@ static void check_buttons(const screen *s, const char *how)
 static void test_rotation(void)
 {
     static const char *const apps[] = { "hello", "bounce", "paint", "tilt", "keys", "pad",
-                                         "fetch", "devinfo", "timer", "calc", "snake", "tuner" };
+                                         "fetch", "devinfo", "timer", "calc", "snake", "tuner",
+                                         "view" };
     char *was = out(NULL, "shell wm user-rotation");               /* "lock 0" or "free" */
     was[strcspn(was, "\r\n")] = 0;
     sh("shell wm user-rotation lock 0");
@@ -895,6 +901,55 @@ static void test_tuner(void)
     finish();
 }
 
+/* view: each sample decodes and shows; the GIF's colors come through exactly; 1:1 zooms in, a
+   drag moves the picture, and the image and zoom survive a restart */
+static void test_view(void)
+{
+    static const char *const decoded[] = { "view: mandelbrot.jpg JPEG 1024x768",
+        "view: bubbles.png PNG 640x640", "view: aurora.webp WEBP 1200x800",
+        "view: tiles.gif GIF 480x480" };
+    screen s;
+    if (start("view", &s)) return;
+    CHECK(log_has(decoded[0]), "the JPEG does not decode");
+    box pic = { 0, s.top + dp(&s, 64), s.w, s.h - s.top - s.bottom - dp(&s, 128) };
+    shot prev = take();
+    for (int i = 1; i < 4; i++) {
+        CHECK(press("NEXT"), "no NEXT button");
+        CHECK(wait_log(decoded[i], 3000), "no \"%s\"", decoded[i]);
+        msleep(400);
+        shot cur = take();
+        CHECK(changed(&prev, &cur, pic) > 0, "image %d does not show", i + 1);
+        free(prev.px);
+        prev = cur;
+    }
+    /* the GIF's background, RGB(238, 232, 213), fills much of the middle */
+    int cream = 0, n = 0;
+    for (int y = pic.y + pic.h / 3; y < pic.y + pic.h * 2 / 3; y += 7)
+        for (int x = s.w / 4; x < s.w * 3 / 4; x += 7, n++) cream += at(&prev, x, y) == 0xeee8d5;
+    CHECK(cream * 5 > n, "the GIF's colors: %d of %d points cream", cream, n);
+    /* a swipe at fit goes on to the next, the first again */
+    sh("logcat -c");
+    sh("shell input swipe %d %d %d %d 300", s.w * 4 / 5, s.h / 2, s.w / 5, s.h / 2);
+    CHECK(wait_log(decoded[0], 3000), "a swipe does not go on to the next image");
+    msleep(400);
+    shot fit = take();
+    CHECK(press("1:1") && button_now("FIT"), "1:1 does not zoom in");
+    shot zoomed = take();
+    CHECK(changed(&fit, &zoomed, pic) > pic.w * pic.h / 4, "1:1 does not zoom in the picture");
+    sh("shell input swipe %d %d %d %d 300", s.w * 3 / 4, s.h / 2, s.w / 4, s.h / 2 - dp(&s, 40));
+    msleep(500);
+    shot moved = take();
+    CHECK(changed(&zoomed, &moved, pic) > 0, "a drag does not move the zoomed picture");
+    restart(&s);
+    CHECK(log_has(decoded[0]) && button(&s, "FIT", &(box){0}), "the image and zoom are not kept");
+    shot back = take();
+    CHECK(changed(&moved, &back, pic) == 0, "the view is not where it was: %ld pixels differ",
+          changed(&moved, &back, pic));
+    CHECK(press("FIT") && button_now("1:1"), "FIT does not zoom out");
+    free(prev.px); free(fit.px); free(zoomed.px); free(moved.px); free(back.px);
+    finish();
+}
+
 static void test_pad(void)
 {
     screen s;
@@ -932,6 +987,17 @@ static void test_pad(void)
 static int requests;
 static char request[1024];
 static const char page[] = "capk device test\nline two\nline three\n";
+/* /capk-test.png: a 48x48 PNG of one color, RGB(200, 30, 150), so scaling cannot change it */
+static const unsigned char picture[] = {
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x30, 0x00, 0x00, 0x00, 0x30, 0x08, 0x02, 0x00, 0x00, 0x00, 0xd8, 0x60, 0x6e,
+    0xd0, 0x00, 0x00, 0x00, 0x3c, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0xed, 0xce, 0x01, 0x0d, 0x00,
+    0x30, 0x08, 0x00, 0x20, 0x7d, 0x10, 0x63, 0x9b, 0xc9, 0x58, 0xaf, 0xe1, 0x1c, 0x24, 0x20, 0xa7,
+    0x3a, 0x36, 0x79, 0xb1, 0x8c, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+    0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0xd0, 0xe5, 0xd0,
+    0x07, 0x8f, 0x4d, 0x01, 0xdc, 0x94, 0xbe, 0x22, 0x83, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
+    0x44, 0xae, 0x42, 0x60, 0x82,
+};
 
 static void *server(void *arg)
 {
@@ -950,9 +1016,13 @@ static void *server(void *arg)
         buf[n] = 0;
         memcpy(request, buf, n + 1);
         char resp[512];
-        int len = snprintf(resp, sizeof resp, "HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n"
-                           "Content-Length: %zu\r\n\r\n%s", sizeof page - 1, page);
+        int png = strstr(buf, ".png HTTP/") != NULL;
+        int len = snprintf(resp, sizeof resp, "HTTP/1.0 200 OK\r\nContent-Type: %s\r\n"
+                           "Content-Length: %zu\r\n\r\n", png ? "image/png" : "text/plain",
+                           png ? sizeof picture : sizeof page - 1);
         send(fd, resp, (size_t)len, MSG_NOSIGNAL);
+        if (png) send(fd, picture, sizeof picture, MSG_NOSIGNAL);
+        else send(fd, page, sizeof page - 1, MSG_NOSIGNAL);
         close(fd);
         __atomic_add_fetch(&requests, 1, __ATOMIC_SEQ_CST);
     }
@@ -1019,7 +1089,19 @@ static void test_fetch(void)
     restart(&s);
     CHECK(wait_requests(2), "no new request after the restart");
     CHECK(list(&s) == 0 && button(&s, "BODY", &(box){0}), "the headers view is restored");
-    free(a.px); free(b.px); free(c.px);
+    /* an image: decoded and drawn in the middle of the page, its color exact */
+    CHECK(press("BODY"), "no BODY button");
+    sh("logcat -c");
+    sh("shell input keyevent %s", keys);
+    sh("shell input text http://127.0.0.1:%d/capk-test.png", port);
+    sh("shell input keyevent ENTER");
+    CHECK(wait_log("fetch: image 48x48", 5000), "the PNG is not decoded");
+    msleep(600);
+    shot d = take();
+    int page_top = go.y + go.h + dp(&s, 66), page_bottom = s.h - s.bottom - dp(&s, 8);
+    uint32_t mid = at(&d, s.w / 2, (page_top + page_bottom) / 2);
+    CHECK(mid == 0xc81e96, "the picture shows, in its color: %06x", (unsigned)mid);
+    free(a.px); free(b.px); free(c.px); free(d.px);
     finish();
 done:
     sh("reverse --remove tcp:%d", port);
@@ -1055,7 +1137,7 @@ int main(int argc, char **argv)
         { "hello", test_hello }, { "bounce", test_bounce }, { "paint", test_paint },
         { "tilt", test_tilt }, { "keys", test_keys }, { "pad", test_pad }, { "fetch", test_fetch },
         { "devinfo", test_devinfo }, { "timer", test_timer }, { "calc", test_calc },
-        { "snake", test_snake }, { "tuner", test_tuner }, { "sound", test_sound },
+        { "snake", test_snake }, { "tuner", test_tuner }, { "view", test_view }, { "sound", test_sound },
         { "rotation", test_rotation },
     };
     for (size_t i = 0; i < sizeof tests / sizeof *tests; i++) {

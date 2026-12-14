@@ -1,4 +1,4 @@
-/* capk software drawing: rectangles, circles, lines, 5x7 bitmap text. */
+/* capk software drawing: rectangles, circles, lines, 5x7 bitmap text, images. */
 #include "capk.h"
 #include <stdlib.h>
 #include <string.h>
@@ -122,4 +122,83 @@ int capk_text(capk_canvas *c, int x, int y, int scale, uint32_t color, const cha
         x += 6 * scale;
     }
     return x - x0;
+}
+
+/* Images: four 8-bit channels in a uint32_t, worked on two at a time (bytes 0 and 2, then 1
+   and 3) in 16-bit lanes, so a product of a byte and a weight of at most 256 cannot spill into
+   the next lane. */
+#define LANES 0x00ff00ffu
+
+/* a + (b - a) * f / 256 in each channel, f in 0..256 */
+static uint32_t mix(uint32_t a, uint32_t b, uint32_t f)
+{
+    uint32_t lo = ((a & LANES) * (256 - f) + (b & LANES) * f) >> 8 & LANES;
+    uint32_t hi = ((a >> 8 & LANES) * (256 - f) + (b >> 8 & LANES) * f) >> 8 & LANES;
+    return lo | hi << 8;
+}
+
+/* x * k / 255 in each lane, rounded: t = x * k + 128, then (t + t / 256) / 256 */
+static uint32_t scale255(uint32_t x, uint32_t k)
+{
+    uint32_t t = x * k + 0x00800080u;
+    return (t + (t >> 8 & LANES)) >> 8 & LANES;
+}
+
+/* premultiplied s over d: s + d * (255 - alpha) / 255. Each color of s is at most its alpha,
+   so no channel passes 255. */
+static uint32_t over(uint32_t s, uint32_t d)
+{
+    uint32_t a = s >> 24;
+    if (a == 255) return s;
+    if (a == 0) return d;
+    return s + scale255(d & LANES, 255 - a) + (scale255(d >> 8 & LANES, 255 - a) << 8);
+}
+
+/* Where destination pixel i of n falls in a source n_src wide, sampling at pixel centers:
+   the source pixel at or left of it, the next one (both clamped to the image) and the weight
+   of the next one, 0..255. */
+static void sample(int64_t i, int64_t n, int64_t n_src, int *at, int *next, uint32_t *f)
+{
+    int64_t u = ((2 * i + 1) * n_src << 16) / (2 * n) - 32768;    /* 16.16 */
+    if (u < 0) u = 0;
+    *at = (int)(u >> 16);
+    *f = (uint32_t)(u >> 8 & 0xff);
+    if (*at >= n_src - 1) { *at = (int)n_src - 1; *f = 0; }
+    *next = *at + (*at < n_src - 1);
+}
+
+void capk_image_draw(capk_canvas *c, const capk_canvas *img, int x, int y, int w, int h)
+{
+    if (!img->px || img->w <= 0 || img->h <= 0 || w <= 0 || h <= 0) return;
+    int x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y;
+    int x1 = (int64_t)x + w > c->w ? c->w : x + w, y1 = (int64_t)y + h > c->h ? c->h : y + h;
+    if (x0 >= x1 || y0 >= y1) return;
+    int n = x1 - x0;
+
+    if (w == img->w && h == img->h) {                    /* same size: no filtering */
+        for (int py = y0; py < y1; py++) {
+            const uint32_t *src = img->px + (size_t)(py - y) * img->stride + (x0 - x);
+            uint32_t *dst = c->px + (size_t)py * c->stride + x0;
+            for (int i = 0; i < n; i++) dst[i] = over(src[i], dst[i]);
+        }
+        return;
+    }
+    int *col = malloc((size_t)n * 2 * sizeof *col);
+    uint32_t *fx = malloc((size_t)n * sizeof *fx);
+    if (!col || !fx) { free(col); free(fx); return; }
+    for (int i = 0; i < n; i++) sample(x0 - x + i, w, img->w, &col[2 * i], &col[2 * i + 1], &fx[i]);
+    for (int py = y0; py < y1; py++) {
+        int r0, r1;
+        uint32_t fy;
+        sample(py - y, h, img->h, &r0, &r1, &fy);
+        const uint32_t *top = img->px + (size_t)r0 * img->stride, *bot = img->px + (size_t)r1 * img->stride;
+        uint32_t *dst = c->px + (size_t)py * c->stride + x0;
+        for (int i = 0; i < n; i++) {
+            int a = col[2 * i], b = col[2 * i + 1];
+            uint32_t s = mix(mix(top[a], top[b], fx[i]), mix(bot[a], bot[b], fx[i]), fy);
+            dst[i] = over(s, dst[i]);
+        }
+    }
+    free(col);
+    free(fx);
 }

@@ -1,7 +1,9 @@
 /* fetch: type an http:// address, GO fetches it with capk_http_get and shows the response,
- * the body or the headers, scrolled by dragging. Redirects to http:// are followed; https://
- * is not (capk has no TLS), but OPEN hands the address to the browser. */
+ * the body or the headers, scrolled by dragging. A body whose Content-Type is an image is
+ * decoded (capk_image_decode) and shown as the picture. Redirects to http:// are followed;
+ * https:// is not (capk has no TLS), but OPEN hands the address to the browser. */
 #include "capk.h"
+#include <ctype.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,6 +12,7 @@
 #define MAX_URL 1024
 #define MAX_SHOWN (256 << 10)           /* bytes of a body to show */
 #define MAX_REDIRECTS 5
+#define MAX_PICTURE 2048                /* a bigger image is decoded smaller */
 
 static struct {                        /* survives a restart: see capk_keep */
     char url[MAX_URL];
@@ -22,6 +25,7 @@ static unsigned gen;                    /* the request whose response is wanted 
 static int loading, redirects;
 static char status[200] = "TAP GO TO FETCH THE ADDRESS";
 static char *body, *headers;            /* what is shown, cleaned up for the 5x7 font */
+static capk_canvas picture;             /* the body, if it is an image (px NULL if not) */
 static int restored_scroll;             /* where to scroll when the page comes back */
 static int total_lines, lines_width = -1;
 static float drag_y;
@@ -97,6 +101,7 @@ static void on_response(capk_app *a, void *user, const capk_http_response *r)
     }
     loading = 0;
     free(body); free(headers);
+    capk_image_free(&picture);
     body = clean(r->body, r->size);
     headers = clean(r->headers, strlen(r->headers));
     kept.scroll = restored_scroll;      /* 0 but on a restart */
@@ -112,6 +117,14 @@ static void on_response(capk_app *a, void *user, const capk_http_response *r)
         int rn = reason ? (int)strcspn(reason + 1, "\r\n") : 0;
         snprintf(status, sizeof status, "%d %.*s  %zu BYTES  %d MS\n%s", r->status, rn,
                  reason ? reason + 1 : "", r->size, r->ms, type);
+        static const char image[] = "image/";
+        int is_image = 1;
+        for (int i = 0; image[i]; i++) is_image &= tolower((unsigned char)type[i]) == image[i];
+        if (is_image && !capk_image_decode(r->body, r->size, MAX_PICTURE, MAX_PICTURE, &picture)) {
+            LOGI("fetch: image %dx%d", picture.w, picture.h);
+            size_t n = strlen(status);
+            snprintf(status + n, sizeof status - n, "  %dx%d", picture.w, picture.h);
+        }
         if (r->status >= 300 && r->status < 400 && where[0] && !strncmp(where, "https://", 8))
             snprintf(status, sizeof status, "%d: MOVED TO HTTPS, WHICH CAPK CANNOT FETCH.\n"
                      "OPEN SHOWS IT IN THE BROWSER", r->status);
@@ -251,6 +264,14 @@ void app_draw(capk_app *a, capk_canvas *c)
     const char *text = kept.show_headers ? headers : body;
     if (!text) return;
     capk_box tin = capk_inset(t, capk_dp(a, 4));
+    if (!kept.show_headers && picture.px) {        /* the picture: smaller to fit, never above its size in dp */
+        float k = a->dpi / 160.0f, kx = (float)tin.w / picture.w, ky = (float)tin.h / picture.h;
+        if (kx < k) k = kx;
+        if (ky < k) k = ky;
+        int w = (int)(picture.w * k + 0.5f), h = (int)(picture.h * k + 0.5f);
+        capk_image_draw(c, &picture, tin.x + (tin.w - w) / 2, tin.y + (tin.h - h) / 2, w, h);
+        return;
+    }
     if (lines_width != tin.w) {                    /* count the lines once per text and width */
         int cy;
         capk_box all = { tin.x, 0, tin.w, 1 << 30 };
@@ -311,7 +332,7 @@ int app_input(capk_app *a, const AInputEvent *e)
         }
         for (int i = 0; i < 3; i++)
             if (capk_inside(button(a, i), x, y)) { press(a, i); return 1; }
-        if (capk_inside(text_box(a), x, y)) { dragging = 1; drag_y = y; drag_lines = kept.scroll; }
+        if (capk_inside(text_box(a), x, y) && (kept.show_headers || !picture.px)) { dragging = 1; drag_y = y; drag_lines = kept.scroll; }
         return 1;
     }
     if (action == AMOTION_EVENT_ACTION_MOVE && dragging) {

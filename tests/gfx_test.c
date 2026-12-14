@@ -141,6 +141,41 @@ int main(void)
     capk_button(&cv, off, 3, R, 0, "BUTTON");
     CHECK(guards_intact(), "wrapped text or button wrote outside canvas");
 
+    /* images: an exact copy at their own size, blending by premultiplied alpha, bilinear
+       scaling, and clipping */
+    static uint32_t ipx[4 * 3];
+    capk_canvas img = { ipx, 4, 3, 4 };
+    for (int i = 0; i < 12; i++) ipx[i] = RGB(i * 20, 255 - i * 20, i);
+    reset(); capk_image_draw(&cv, &img, 10, 5, 4, 3);
+    int same = 1;
+    for (int i = 0; i < 12; i++) same &= px(10 + i % 4, 5 + i / 4) == ipx[i];
+    CHECK(same && px(9, 5) == 0 && px(14, 5) == 0 && px(10, 8) == 0, "image copied 1:1");
+    capk_clear(&img, 0x80000080u);                       /* red at half alpha, premultiplied */
+    reset(); capk_clear(&cv, RGB(255, 255, 255)); capk_image_draw(&cv, &img, 0, 0, 4, 3);
+    uint32_t p = px(1, 1);
+    CHECK((p & 0xff) >= 254 && (p >> 8 & 0xff) >= 126 && (p >> 8 & 0xff) <= 128
+          && (p >> 16 & 0xff) == (p >> 8 & 0xff) && p >> 24 == 255, "half red over white: %08x", (unsigned)p);
+    capk_clear(&img, 0);
+    capk_image_draw(&cv, &img, 0, 0, 4, 3);
+    CHECK(px(1, 1) == p, "a clear image leaves the canvas alone");
+    capk_canvas two = { ipx, 2, 1, 2 };
+    ipx[0] = RGB(0, 0, 0); ipx[1] = RGB(255, 255, 255);
+    reset(); capk_image_draw(&cv, &two, 0, 0, 4, 1);
+    CHECK((px(0, 0) & 0xff) == 0 && (px(1, 0) & 0xff) == 63 && (px(2, 0) & 0xff) == 191
+          && (px(3, 0) & 0xff) == 255, "2x wider, bilinear: %d %d %d %d", (int)(px(0, 0) & 0xff),
+          (int)(px(1, 0) & 0xff), (int)(px(2, 0) & 0xff), (int)(px(3, 0) & 0xff));
+    capk_clear(&img, RGB(10, 200, 30));
+    reset(); capk_image_draw(&cv, &img, 3, 3, 2, 7);
+    CHECK(count(RGB(10, 200, 30)) == 14, "one color stays exact when scaled");
+    reset(); capk_image_draw(&cv, &img, -5000, -7000, 10000, 14000);
+    CHECK(count(RGB(10, 200, 30)) == W * H && guards_intact(), "zoomed far in: fills, clipped");
+    static const int boxes[][4] = { {-3, -2, 4, 3}, {W - 2, H - 1, 4, 3}, {-50, 0, 40, 9},
+                                    {W, H, 4, 3}, {5, 5, 0, 3}, {5, 5, 4, -3}, {-9, -9, W * 3, 2} };
+    for (size_t i = 0; i < sizeof boxes / sizeof *boxes; i++) {
+        reset(); capk_image_draw(&cv, &img, boxes[i][0], boxes[i][1], boxes[i][2], boxes[i][3]);
+        CHECK(guards_intact(), "image %zu wrote outside canvas", i);
+    }
+
     if (fails) { printf("%d gfx check(s) failed\n", fails); return 1; }
     printf("gfx: all checks passed\n");
     return 0;

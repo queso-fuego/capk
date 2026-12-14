@@ -1,0 +1,21 @@
+# libjnigraphics.so: AImageDecoder, as capk's platform headers declare it (all present at
+# API 30). One per line; data objects: NAME object SIZE
+AImageDecoderHeaderInfo_getAlphaFlags
+AImageDecoderHeaderInfo_getAndroidBitmapFormat
+AImageDecoderHeaderInfo_getDataSpace
+AImageDecoderHeaderInfo_getHeight
+AImageDecoderHeaderInfo_getMimeType
+AImageDecoderHeaderInfo_getWidth
+AImageDecoder_computeSampledSize
+AImageDecoder_createFromAAsset
+AImageDecoder_createFromBuffer
+AImageDecoder_createFromFd
+AImageDecoder_decodeImage
+AImageDecoder_delete
+AImageDecoder_getHeaderInfo
+AImageDecoder_getMinimumStride
+AImageDecoder_setAndroidBitmapFormat
+AImageDecoder_setCrop
+AImageDecoder_setDataSpace
+AImageDecoder_setTargetSize
+AImageDecoder_setUnpremultipliedRequired

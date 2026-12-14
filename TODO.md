@@ -63,8 +63,11 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
 - [ ] **EGL/GLES**, maybe: GPU drawing for apps the software canvas is too slow for.
 - [ ] **The camera**, maybe (`libcamera2ndk`).
 - [ ] **TrueType text**, maybe, beside the 5x7 font.
-- [ ] **Image decoding**, maybe, with `AImageDecoder` (API 30): PNG, JPEG, WebP or GIF from an
-      asset, a file or the network, and a canvas call to draw the pixels, scaled and blended.
+- [x] **Image decoding** with `AImageDecoder` (API 30): `capk_image_decode` from bytes (an
+      asset, a file or an http body) into a canvas, and `capk_image_draw`, scaled (bilinear)
+      and blended. `apps/view` shows four samples; fetch shows image responses.
+- [ ] **Animated GIF and WebP**, maybe: AImageDecoder_advanceFrame is API 31, above the
+      minimum; it could be looked up at run time with dlsym.
 
 ## Example apps
 - [x] **paint**: finger painting with several fingers, smooth strokes from historical points,

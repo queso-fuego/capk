@@ -140,6 +140,21 @@ int   capk_save(capk_app *a, const char *name, const void *data, size_t size);
    struct with a number that changes with its layout, and check it. */
 int   capk_load_into(capk_app *a, const char *name, void *state, size_t size);
 
+/* images (runtime/image.c, Android's AImageDecoder): PNG, JPEG, WebP, GIF (its first frame),
+   HEIF, BMP and whatever else the device decodes, from the encoded bytes: a file from
+   capk_asset or capk_load, or an http body. The image is a canvas of its own, which the
+   drawing helpers can draw on too. Its top byte is alpha, premultiplied (each color already
+   scaled by it), and its colors are sRGB. A bigger image than max_w x max_h (0: no limit) is
+   shrunk to fit, keeping its shape: the decoder does that better, and in less memory, than
+   drawing it smaller. 0, or -1 (img->px NULL) if the bytes are not an image the device can
+   decode. */
+int  capk_image_decode(const void *data, size_t size, int max_w, int max_h, capk_canvas *img);
+void capk_image_free(capk_canvas *img);               /* and img->px back to NULL */
+/* gfx.c: img stretched over the box x, y, w, h (bilinear), blended over the canvas by its
+   alpha. Only the part on the canvas is drawn, so a zoomed-in image costs what shows. Shrinking
+   it to less than half its size skips pixels: decode it smaller instead. */
+void capk_image_draw(capk_canvas *c, const capk_canvas *img, int x, int y, int w, int h);
+
 /* state kept across a restart (runtime/capk.c). Android may stop an app in the background,
    process and all, and start it again when the user comes back, expecting it to look as it
    did; it also recreates the activity on some changes (dark mode, language). Put what should
