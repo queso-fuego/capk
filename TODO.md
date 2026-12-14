@@ -57,7 +57,9 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       from the width and drew its theme button off the screen in landscape.
 - [x] **Device tests for sound**: keys' lowest white key recorded from a null sink in
       Waydroid's PulseAudio daemon; the pitch must be a C.
-- [ ] **A monochrome icon layer**, maybe, for Android 13's themed icons.
+- [x] **A monochrome icon layer** for Android 13's themed icons: `app_icon_mono()` beside
+      `app_icon()`, or `icon_mono.png`, and every app has one. Checked on Waydroid's
+      Launcher3, which themes home screen icons but not the app list.
 - [ ] **EGL/GLES**, maybe: GPU drawing for apps the software canvas is too slow for.
 - [ ] **The camera**, maybe (`libcamera2ndk`).
 - [ ] **TrueType text**, maybe, beside the 5x7 font.

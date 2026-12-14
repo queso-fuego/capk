@@ -151,9 +151,10 @@ static int paeth(int a, int b, int c)
     return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
 }
 
-int png_write(const char *path, const uint32_t *px, int w, int h, int stride)
+int png_write(const char *path, const uint32_t *px, int w, int h, int stride, int alpha)
 {
-    size_t row = (size_t)w * 3;
+    int bpp = alpha ? 4 : 3;
+    size_t row = (size_t)w * bpp;
     uint8_t *raw = malloc((row + 1) * (size_t)h), *cur = malloc(row), *up = calloc(row, 1),
             *try = malloc(row);
     buf z = { 0 }, out = { 0 };
@@ -165,7 +166,7 @@ int png_write(const char *path, const uint32_t *px, int w, int h, int stride)
     for (int y = 0; y < h; y++) {
         for (int x = 0; x < w; x++) {
             uint32_t p = px[(size_t)y * stride + x];
-            cur[x * 3] = (uint8_t)p; cur[x * 3 + 1] = (uint8_t)(p >> 8); cur[x * 3 + 2] = (uint8_t)(p >> 16);
+            for (int k = 0; k < bpp; k++) cur[x * bpp + k] = (uint8_t)(p >> 8 * k);
         }
         uint8_t *dst = raw + (size_t)y * (row + 1);
         long best = -1;
@@ -173,7 +174,8 @@ int png_write(const char *path, const uint32_t *px, int w, int h, int stride)
             if (f == 3) continue;                       /* average: rarely wins on drawings */
             long sum = 0;
             for (size_t i = 0; i < row; i++) {
-                int a = i >= 3 ? cur[i - 3] : 0, b = up[i], c = i >= 3 ? up[i - 3] : 0;
+                int a = i >= (size_t)bpp ? cur[i - bpp] : 0, b = up[i];
+                int c = i >= (size_t)bpp ? up[i - bpp] : 0;
                 int pred = f == 0 ? 0 : f == 1 ? a : f == 2 ? b : paeth(a, b, c);
                 try[i] = (uint8_t)(cur[i] - pred);
                 sum += try[i] < 128 ? try[i] : 256 - try[i];
@@ -192,7 +194,7 @@ int png_write(const char *path, const uint32_t *px, int w, int h, int stride)
 
     uint8_t ihdr[13] = { (uint8_t)(w >> 24), (uint8_t)(w >> 16), (uint8_t)(w >> 8), (uint8_t)w,
                          (uint8_t)(h >> 24), (uint8_t)(h >> 16), (uint8_t)(h >> 8), (uint8_t)h,
-                         8, 2, 0, 0, 0 };                /* 8 bits, RGB, deflate, no interlace */
+                         8, alpha ? 6 : 2, 0, 0, 0 };    /* 8 bits, RGB(A), deflate, no interlace */
     static const uint8_t sig[8] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
     if (put(&out, sig, 8) || chunk(&out, "IHDR", ihdr, 13) || chunk(&out, "IDAT", z.p, z.n)
         || chunk(&out, "IEND", NULL, 0))

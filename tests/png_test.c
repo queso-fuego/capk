@@ -94,9 +94,10 @@ static int paeth(int a, int b, int c)
     return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
 }
 
-static void roundtrip(const char *name, const char *path, const uint32_t *px, int w, int h, int stride)
+static void roundtrip(const char *name, const char *path, const uint32_t *px, int w, int h, int stride,
+                      int alpha)
 {
-    if (png_write(path, px, w, h, stride)) { printf("FAIL %s: png_write\n", name); fails++; return; }
+    if (png_write(path, px, w, h, stride, alpha)) { printf("FAIL %s: png_write\n", name); fails++; return; }
     FILE *f = fopen(path, "rb");
     CHECK(f, "%s: cannot reopen", name);
     static uint8_t file[1 << 22], idat[1 << 22], raw[1 << 22];
@@ -111,7 +112,8 @@ static void roundtrip(const char *name, const char *path, const uint32_t *px, in
         CHECK(crc32(file + at + 4, len + 4) == be32(file + at + 8 + len), "%s: bad CRC", name);
         const uint8_t *type = file + at + 4, *d = file + at + 8;
         if (!memcmp(type, "IHDR", 4)) {
-            CHECK(len == 13 && (int)be32(d) == w && (int)be32(d + 4) == h && d[8] == 8 && d[9] == 2
+            CHECK(len == 13 && (int)be32(d) == w && (int)be32(d + 4) == h && d[8] == 8
+                  && d[9] == (alpha ? 6 : 2)
                   && !d[10] && !d[11] && !d[12], "%s: IHDR", name);
             got_ihdr = 1;
         } else if (!memcmp(type, "IDAT", 4)) {
@@ -123,7 +125,8 @@ static void roundtrip(const char *name, const char *path, const uint32_t *px, in
     }
     CHECK(got_ihdr && got_iend && at == n, "%s: chunks", name);
     CHECK(nidat >= 6 && idat[0] == 0x78 && (idat[0] * 256 + idat[1]) % 31 == 0, "%s: zlib header", name);
-    size_t row = (size_t)w * 3;
+    int bpp = alpha ? 4 : 3;
+    size_t row = (size_t)w * bpp;
     long got = inflate_fixed(idat + 2, nidat - 6, raw, sizeof raw);
     CHECK(got == (long)((row + 1) * (size_t)h), "%s: inflated %ld bytes, want %zu", name, got,
           (row + 1) * (size_t)h);
@@ -136,14 +139,15 @@ static void roundtrip(const char *name, const char *path, const uint32_t *px, in
         uint8_t *r = raw + (size_t)y * (row + 1), *cur = r + 1, *up = y ? r - row : NULL; /* row above, unfiltered */
         CHECK(r[0] <= 4, "%s: row %d filter %d", name, y, r[0]);
         for (size_t i = 0; i < row; i++) {
-            int a = i >= 3 ? cur[i - 3] : 0, b = up ? up[i] : 0, c = up && i >= 3 ? up[i - 3] : 0;
+            int a = i >= (size_t)bpp ? cur[i - bpp] : 0, b = up ? up[i] : 0;
+            int c = up && i >= (size_t)bpp ? up[i - bpp] : 0;
             int pred = r[0] == 0 ? 0 : r[0] == 1 ? a : r[0] == 2 ? b : r[0] == 3 ? (a + b) / 2 : paeth(a, b, c);
             cur[i] = (uint8_t)(cur[i] + pred);
         }
         for (int x = 0; x < w; x++) {
             uint32_t p = px[(size_t)y * stride + x];
-            CHECK(cur[x * 3] == (p & 0xff) && cur[x * 3 + 1] == (p >> 8 & 0xff)
-                  && cur[x * 3 + 2] == (p >> 16 & 0xff), "%s: pixel %d,%d", name, x, y);
+            for (int k = 0; k < bpp; k++)
+                CHECK(cur[x * bpp + k] == (p >> 8 * k & 0xff), "%s: pixel %d,%d", name, x, y);
         }
     }
 }
@@ -163,12 +167,18 @@ int main(int argc, char **argv)
                        : rng >> 8;
             img[y * 300 + x] = v | 0xff000000u;
         }
-    roundtrip("mixed", path, img, 290, 250, 300);
-    roundtrip("one pixel", path, img + 150, 1, 1, 300);
+    roundtrip("mixed", path, img, 290, 250, 300, 0);
+    roundtrip("one pixel", path, img + 150, 1, 1, 300, 0);
+    for (int y = 0; y < 250; y++)                         /* alpha: opaque, a ramp, and noise */
+        for (int x = 100; x < 300; x++)
+            img[y * 300 + x] = (img[y * 300 + x] & 0xffffff)
+                             | (x < 200 ? (uint32_t)(x + y) & 0xff : img[y * 300 + x - 1] & 0xff) << 24;
+    roundtrip("mixed, RGBA", path, img, 290, 250, 300, 1);
     for (int i = 0; i < 300 * 260; i++) img[i] = 0xff000000u;    /* long runs: max-length matches */
-    roundtrip("black", path, img, 300, 260, 300);
+    roundtrip("black", path, img, 300, 260, 300, 0);
+    roundtrip("black, RGBA", path, img, 300, 260, 300, 1);
     remove(path);
     if (fails) return 1;
-    printf("ok   png: written images decode to the same pixels (CRCs, zlib, filters)\n");
+    printf("ok   png: written RGB and RGBA images decode to the same pixels (CRCs, zlib, filters)\n");
     return 0;
 }

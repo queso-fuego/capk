@@ -23,11 +23,16 @@ endif
 # (app_icon(), see capk.h) at build time, or icon.png, a square image of the whole 108dp
 # adaptive icon with the color ICON_BG (hex RRGGBB, no '#': it starts a make comment) behind
 # it. Without either, Android shows its default icon.
+# The themed icon of Android 13+ is drawn by app_icon_mono() in icon.c, or is icon_mono.png,
+# white with an alpha channel. Without either, Android themes the colored icon its own way.
 ICON     := $(firstword $(wildcard icon.c icon.png))
 ICON_BG  ?= 000000
 HOSTCC   ?= cc
+MONO     := $(strip $(if $(filter icon.c,$(ICON)),$(shell grep -l '^void app_icon_mono' icon.c),\
+                 $(if $(ICON),$(wildcard icon_mono.png))))
 ARSC     := $(if $(ICON),$(OUT)/resources.arsc)
-RES      := $(if $(ICON),res/mipmap-anydpi-v26/icon.xml res/mipmap-xxxhdpi/icon_fg.png)
+RES      := $(if $(ICON),res/mipmap-anydpi-v26/icon.xml res/mipmap-xxxhdpi/icon_fg.png) \
+            $(if $(MONO),res/mipmap-xxxhdpi/icon_mono.png)
 
 KEY      ?= $(TOP)/keys/debug.key
 CERT     ?= $(TOP)/keys/debug.crt
@@ -52,24 +57,31 @@ $(OUT)/AndroidManifest.bin: AndroidManifest.xml $(T)/axml $(ARSC) | $(OUT)
 # icon: 432 px is 108dp at xxxhdpi, the largest density; Android scales it down
 $(OUT)/mkicon: icon.c $(TOP)/tools/mkicon.c $(TOP)/tools/png.c $(TOP)/tools/png.h \
     $(TOP)/runtime/gfx.c $(TOP)/runtime/capk.h | $(OUT)
-	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -Wpedantic -I$(TOP)/runtime -I$(TOP)/tools \
-	    -idirafter $(TOP)/platform/include -o $@ $(filter %.c,$^) -lm
+	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -Wpedantic $(if $(MONO),-DICON_MONO) \
+	    -I$(TOP)/runtime -I$(TOP)/tools -idirafter $(TOP)/platform/include -o $@ $(filter %.c,$^) -lm
 ifeq ($(ICON),icon.c)
 $(OUT)/res/mipmap-xxxhdpi/icon_fg.png: $(OUT)/mkicon
 	mkdir -p $(@D)
-	$< 432 $@ > $(OUT)/icon_bg.txt
+	$< 432 $@ $(if $(MONO),$(@D)/icon_mono.png) > $(OUT)/icon_bg.txt
+$(OUT)/res/mipmap-xxxhdpi/icon_mono.png: $(OUT)/res/mipmap-xxxhdpi/icon_fg.png ;
 else
 $(OUT)/res/mipmap-xxxhdpi/icon_fg.png: icon.png
 	mkdir -p $(@D)
 	cp $< $@
 	echo '#$(ICON_BG)' > $(OUT)/icon_bg.txt
+$(OUT)/res/mipmap-xxxhdpi/icon_mono.png: icon_mono.png
+	mkdir -p $(@D)
+	cp $< $@
 endif
-$(OUT)/resources.arsc: $(OUT)/res/mipmap-xxxhdpi/icon_fg.png $(T)/arsc
+$(OUT)/resources.arsc: $(OUT)/res/mipmap-xxxhdpi/icon_fg.png $(MONO:%=$(OUT)/res/mipmap-xxxhdpi/icon_mono.png) \
+    $(T)/arsc
 	$(T)/arsc -p $(PKG) -o $@ -i $(OUT)/res.ids \
 	    mipmap/icon@anydpi-v26=res/mipmap-anydpi-v26/icon.xml \
 	    mipmap/icon_fg@xxxhdpi=res/mipmap-xxxhdpi/icon_fg.png \
+	    $(if $(MONO),mipmap/icon_mono@xxxhdpi=res/mipmap-xxxhdpi/icon_mono.png) \
 	    color/icon_bg=$$(cat $(OUT)/icon_bg.txt)
-$(OUT)/res/mipmap-anydpi-v26/icon.xml: $(TOP)/mk/icon.xml $(OUT)/resources.arsc $(T)/axml
+ICON_XML := $(TOP)/mk/$(if $(MONO),icon_mono.xml,icon.xml)
+$(OUT)/res/mipmap-anydpi-v26/icon.xml: $(ICON_XML) $(OUT)/resources.arsc $(T)/axml
 	mkdir -p $(@D)
 	$(T)/axml -r $(OUT)/res.ids $< $@
 

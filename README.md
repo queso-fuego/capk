@@ -35,7 +35,7 @@ asset and saves the picture after every stroke.
 ![paint](docs/paint.png)
 
 `apps/keys` is a polyphonic synthesizer with an on-screen piano: four waves, several
-fingers at once, and slide a finger to change its note. A hardware keyboard plays it too
+fingers at once, and sliding a finger changes its note. A hardware keyboard plays it too
 (A W S E D F T G Y H U J K O L P; Z and X change the octave). Under Waydroid it needs a sound
 server on the host (see "Sound" below).
 
@@ -48,8 +48,8 @@ away from the middle of the screen tilts the board.
 ![tilt](docs/tilt.png)
 
 `apps/pad` is a scratch pad for text: tap it to type on the on-screen keyboard (accents and
-emoji arrive too, though the 5x7 font shows them as hollow boxes), copy and paste, open the text as a
-web address, or buzz. Each of those is a Java API, called from C through JNI.
+emoji arrive too, though the 5x7 font shows them as hollow boxes), copy and paste, open the
+text as a web address, or buzz. Each of those is a Java API, called from C through JNI.
 
 ![pad](docs/pad.png)
 
@@ -70,9 +70,9 @@ mode and it updates at once; drag to scroll.
 when it runs out. The countdown's end is a `timerfd` on the main thread's `ALooper`, so it
 fires whether or not anything is drawing. Times are `CLOCK_BOOTTIME` instants saved to a file
 at each change: a running stopwatch or timer keeps going while the app is closed or killed,
-and through the phone's sleep. Away from the app, what runs shows as a notification with a
-clock the system keeps going, a status bar chip on Android 16+. When the countdown ends in
-the background, an alert notification rings, and on the lock screen opens the app.
+and through the phone's sleep. Away from the app, a running clock shows as a notification
+whose clock the system keeps going, as a status bar chip on Android 16+. When the countdown
+ends in the background, an alert notification rings; on the lock screen it opens the app.
 
 ![timer](docs/timer.png)
 
@@ -88,7 +88,7 @@ forms; tap one to copy it. A hardware keyboard works too, with Ctrl+C and Ctrl+V
 ![calc](docs/calc.png)
 
 `apps/snake` is a snake game on a 17x17 board. The snake grows with each bite and speeds up,
-and every fifth bite brings a gold bonus for a few seconds, worth 5. A wall or the snake's own
+and every fifth bite brings a gold bonus, worth 5, for a few seconds. A wall or the snake's own
 body ends the game. Swipe anywhere to turn, or use the pad under the board, the arrow keys or
 WASD; a tap pauses. The snake moves smoothly between cells, drawn fresh at each frame by
 `capk_animate`, which runs only while a game does. The game in progress and the best score
@@ -100,13 +100,18 @@ are kept in a file.
 how many cents sharp or flat it is, the level and the waveform. It finds the pitch, 50 to 1400
 Hz, with the normalized square difference function (McLeod's method), each frame on the newest
 2048 samples; `tests/tuner_test.c` checks it with sines, sawtooth and square waves, noise and
-silence. The first start asks for the microphone; refused, it says so and has an ALLOW button.
+silence. The first start asks for the microphone; if refused, it says so and shows an ALLOW button.
 
 ![tuner](docs/tuner.png)
 
 Each app draws its own launcher icon in C (`icon.c`), at build time:
 
 ![the launcher icons](docs/icons.png)
+
+It also draws a one-color version for Android 13's themed icons, which the launcher tints to
+match the wallpaper (here in Waydroid's colors):
+
+![the themed launcher icons](docs/icons-themed.png)
 
 ## What capk still depends on
 | | what | needed for |
@@ -145,7 +150,7 @@ the matching `platform/lib/*.syms`; `make check` fails if a declaration has no s
     make                        # -> build/hello.apk
     make install run log        # needs adb paired to the phone (scripts/adb-pair.sh)
 
-Install from the VM needs `adb` (`sudo apt install adb`). Pair once via
+Installing from the VM needs `adb` (`sudo apt install adb`). Pair once via
 Settings > Developer options > Wireless debugging:
 
     scripts/adb-pair.sh pair HOST:PAIRPORT CODE
@@ -160,8 +165,8 @@ under "Faster boot" below, asking for the doas/sudo password once:
 
     make waydroid-setup
 
-On the first start, approve adb in `waydroid show-full-ui`. Per boot, as root, start the
-system D-Bus and the `waydroid-container` service. Then:
+On the first start, approve adb in `waydroid show-full-ui`. After each boot, start the
+system D-Bus and the `waydroid-container` service as root. Then:
 
     scripts/waydroid.sh start   # waits for Android, connects adb, prints ANDROID_SERIAL
     export ANDROID_SERIAL=...   # as printed (needed only if a phone is connected too)
@@ -179,8 +184,8 @@ Android's lmkd needs PSI: on kernels built with `CONFIG_PSI_DEFAULT_DISABLED`, b
 
 Sound: Android in Waydroid plays through a PulseAudio socket that Waydroid bind-mounts from
 the host. With `pulseaudio` installed, `scripts/waydroid.sh start` runs a daemon just for
-Waydroid: on its own socket (`$XDG_RUNTIME_DIR/waydroid-pulse/`), with only an ALSA output
-and the socket loaded, and `stop` ends it. Desktop programs keep using ALSA directly, and the
+Waydroid, on its own socket (`$XDG_RUNTIME_DIR/waydroid-pulse/`) and with only an ALSA output
+and the socket loaded; `stop` ends it. Desktop programs keep using ALSA directly, and the
 ALSA `default` device is shared through dmix. `WAYDROID_SOUND` picks the mode:
 `alsa` (the default with pulseaudio; `WAYDROID_ALSA_DEVICE` picks another ALSA device), `null`
 (a null sink: nothing plays, but `parec` can record what Android sent), or `none` (the default
@@ -191,9 +196,9 @@ makes PulseAudio ALSA's default device; to keep plain ALSA, block it with
 so programs that try PulseAudio first fall back to ALSA instead of starting a daemon.
 
 Waydroid's microphone is that daemon's default source, at 16 kHz. With only the output loaded,
-that is its monitor, what Android itself plays; the tuner's device test loads a
-`module-sine-source` there and sets it as the default, so Waydroid hears a known tone. The
-host's own microphone could be loaded the same way (`module-alsa-source`).
+that is the output's monitor, which carries what Android itself plays; the tuner's device test
+loads a `module-sine-source` there and sets it as the default, so Waydroid hears a known tone.
+The host's own microphone could be loaded the same way (`module-alsa-source`).
 
 Faster boot (`scripts/waydroid-setup.sh` does all of this; `-n` shows what it would change):
 `scripts/waydroid.sh start` went from 12.6 s to ~3.5 s (Android 13 image, x86_64 desktop).
@@ -245,10 +250,10 @@ quarter size, in `tests/build/shots/`. To find buttons it sets `debug.capk.test=
 the runtime answers F12 by logging the screen size, the insets and each button the last frame
 drew.
 
-Two tests are not about one app. `rotation` turns each app to landscape and back
+Two tests check a feature, not one app. `rotation` turns each app to landscape and back
 (`wm user-rotation`). Each app must redraw at the new size in the same process, with every
 button inside the safe area and none on another, and its theme button must work while turned.
-`sound`, on Waydroid only, holds a key in keys and records it from a null sink loaded into
+`sound`, on Waydroid only, holds a key in `apps/keys` and records it from a null sink loaded into
 Waydroid's PulseAudio daemon, so nothing plays aloud; the pitch must be a C within 5 cents. On
 Waydroid the tuner's test also plays it tones through a sine source in the same daemon.
 
@@ -264,12 +269,11 @@ What the runtime offers, and an app that shows each:
 - **UI helpers** (`runtime/ui.c`): `capk_dp` (dp to pixels), a `capk_box` type with
   `capk_inside` for hit-testing, `capk_safe` (the screen inside the system bars and the camera
   cutout) and `capk_inset` (a box with a margin taken off), `capk_cell` (the i-th of n cells
-  across a row), `capk_button`,
-  `capk_text_center` and `capk_text_right`, `capk_text_fit` (the largest scale at which text
-  fits a width), and `capk_text_wrap` (word-wrapped text in a box, which reports where a cursor
-  goes). They keep no state: work out the boxes from the screen size when drawing, and again
-  when a touch comes in. `capk_text` takes UTF-8 and draws a hollow box for what the 5x7 font
-  lacks. `apps/pad` and `apps/keys` show the pattern.
+  across a row), `capk_button`, `capk_text_center` and `capk_text_right`, `capk_text_fit`
+  (the largest scale at which text fits a width), and `capk_text_wrap` (word-wrapped text in a
+  box, which reports where a cursor goes). They keep no state: work out the boxes from the
+  screen size when drawing, and again when a touch comes in. `capk_text` takes UTF-8 and draws
+  a hollow box for what the 5x7 font lacks. `apps/pad` and `apps/keys` show the pattern.
 - **Assets and files**: files in the app's `assets/` directory go into the APK, and
   `capk_asset(a, "name", &size)` reads one. `capk_load` and `capk_save` read and write files
   in the app's private data directory (the save is atomic). `apps/paint` uses all three.
@@ -312,9 +316,9 @@ What the runtime offers, and an app that shows each:
   not restart the activity.
 - **The configuration**: `a->config` is an `AConfiguration` (`<android/configuration.h>`) of
   the configuration as it is now: orientation, size in dp, locale, dark mode. The runtime
-  updates it when the configuration changes. `activity->assetManager`'s keeps the one of the
-  start: an app that handles the change itself, as the manifests do, gets new resources, and
-  the first asset manager is not told. `apps/devinfo` shows it all.
+  updates it when the configuration changes. `activity->assetManager` keeps the configuration
+  from the start: an app that handles the change itself, as these manifests ask, gets new
+  resources, and the first asset manager is not told. `apps/devinfo` shows it all.
 - **Coming and going**: `capk_on_lifecycle(fn)` calls `fn(1)` at each resume and `fn(0)` at
   each pause. The process can also outlive its activity (Back closes it): then `a->activity`
   is NULL, files still work, and so do notifications.
@@ -344,6 +348,13 @@ What the runtime offers, and an app that shows each:
     the middle circle (see `runtime/capk.h`).
   - An image works too: `icon.png`, square, with `ICON_BG := RRGGBB` in the Makefile for the
     color behind it.
+  - `app_icon_mono(c)`, also in `icon.c`, draws the themed icon of Android 13+, which the
+    launcher colors to suit the wallpaper. It starts black: draw the shape in white, and leave
+    holes in black where the color icon has details. mkicon turns brightness into the alpha
+    of `icon_mono.png`, the adaptive icon's `<monochrome>` layer. Without it, a themed home
+    screen shows the color icon as it is. With an `icon.png`, an `icon_mono.png` (white, with
+    alpha) does the same. Every example app has one; sharing a `draw` function with the color
+    icon, as `apps/timer` does, keeps the two in step.
 - **Java APIs through JNI** (`runtime/jni.c`, `<jni.h>`), with no Java code in the APK:
   - `capk_toast`, `capk_vibrate` (needs the `VIBRATE` permission), `capk_clipboard_set` /
     `capk_clipboard_get`, `capk_open_url`, and `capk_key_char` (the character a key event

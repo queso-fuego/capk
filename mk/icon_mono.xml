@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- mk/icon.xml plus a monochrome layer, for an app with app_icon_mono() or icon_mono.png
+     (mk/app.mk). Android 13+ tints it for themed icons; older versions skip the element. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/icon_bg"/>
+    <foreground android:drawable="@mipmap/icon_fg"/>
+    <monochrome android:drawable="@mipmap/icon_mono"/>
+</adaptive-icon>

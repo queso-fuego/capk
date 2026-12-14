@@ -1,6 +1,14 @@
-/* tilt's launcher icon (drawn at build time, see app_icon in capk.h): marbles piled up in the
- * low corner of a tilted board */
+/* tilt's launcher icon and its themed version (drawn at build time, see app_icon in capk.h):
+ * marbles piled up in the low corner of a tilted board */
 #include "capk.h"
+
+static const struct { float x, y, r; unsigned red, green, blue; } marbles[5] = {
+    { 0.385f, 0.615f, 0.095f, 230, 70, 60 },
+    { 0.575f, 0.630f, 0.080f, 60, 150, 230 },
+    { 0.420f, 0.430f, 0.085f, 250, 170, 40 },
+    { 0.590f, 0.465f, 0.060f, 80, 190, 90 },
+    { 0.700f, 0.600f, 0.050f, 240, 220, 70 },
+};
 
 static void marble(capk_canvas *c, float fx, float fy, float fr, unsigned r, unsigned g, unsigned b)
 {
@@ -14,9 +22,18 @@ static void marble(capk_canvas *c, float fx, float fy, float fr, unsigned r, uns
 void app_icon(capk_canvas *c)
 {
     capk_clear(c, RGB(46, 84, 64));
-    marble(c, 0.385f, 0.615f, 0.095f, 230, 70, 60);
-    marble(c, 0.575f, 0.630f, 0.080f, 60, 150, 230);
-    marble(c, 0.420f, 0.430f, 0.085f, 250, 170, 40);
-    marble(c, 0.590f, 0.465f, 0.060f, 80, 190, 90);
-    marble(c, 0.700f, 0.600f, 0.050f, 240, 220, 70);
+    for (int i = 0; i < 5; i++)
+        marble(c, marbles[i].x, marbles[i].y, marbles[i].r, marbles[i].red, marbles[i].green,
+               marbles[i].blue);
+}
+
+/* white marbles, each cut out of the ones drawn before it by a black rim */
+void app_icon_mono(capk_canvas *c)
+{
+    int w = c->w, rim = w / 60;
+    for (int i = 0; i < 5; i++) {
+        int x = (int)(marbles[i].x * w), y = (int)(marbles[i].y * w), rad = (int)(marbles[i].r * w);
+        capk_circle(c, x, y, rad + rim, RGB(0, 0, 0));
+        capk_circle(c, x, y, rad, RGB(255, 255, 255));
+    }
 }

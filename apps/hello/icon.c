@@ -9,3 +9,9 @@ void app_icon(capk_canvas *c)
               RGB(30, 45, 120), "HI");                 /* shadow */
     capk_text(c, (w - capk_text_width(s, "HI")) / 2, (w - 7 * s) / 2, s, RGB(255, 255, 255), "HI");
 }
+
+void app_icon_mono(capk_canvas *c)
+{
+    int w = c->w, s = w * 9 / 200;
+    capk_text(c, (w - capk_text_width(s, "HI")) / 2, (w - 7 * s) / 2, s, RGB(255, 255, 255), "HI");
+}

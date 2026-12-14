@@ -284,5 +284,10 @@ int  app_input(capk_app *a, const AInputEvent *e);
    adaptive icon's 108dp square at any size: draw all of it, opaque, but keep what matters inside
    the middle 66dp circle (radius 0.305 * c->w), since launchers crop the rest to their shape. */
 void app_icon(capk_canvas *c);
+/* optional, beside app_icon: the themed icon of Android 13+, which the launcher colors to suit
+   the wallpaper. The same square, cleared to black: draw the shape in white, keeping it inside
+   the same circle. Only brightness counts: white is solid, gray partly see-through, black
+   clear. Outlines and holes read better than shading, since the theme gives it one color. */
+void app_icon_mono(capk_canvas *c);
 
 #endif
