@@ -121,8 +121,7 @@ takes one; the button beside it goes between the cameras (BACK, FRONT), and the 
 small on the other side, a tap on it showing it whole. The front camera's picture is mirrored,
 as a mirror would show it, and its photos are not. The first start asks for the camera; if
 refused, an ALLOW button. Waydroid passes a desktop webcam through, but its camera HAL cannot
-fill the frames an app reads, so there the app says the camera failed. Here it shows a photo
-it took, whole, on a Pixel 8:
+fill the frames an app reads, so there the app says the camera failed. Here on a Pixel 8:
 
 ![camera](docs/camera.png)
 
