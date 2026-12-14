@@ -304,9 +304,32 @@ static void finish(void)
     printf("done\n");
 }
 
+/* the sum of a pixel's red, green and blue: 0 black to 765 white */
+static int brightness(uint32_t px) { return (int)((px >> 16 & 255) + (px >> 8 & 255) + (px & 255)); }
+
+/* the theme button goes AUTO, LIGHT, DARK, AUTO; the page (at x, y) turns light, then dark */
+static void check_theme(screen *s, int x, int y)
+{
+    CHECK(press("AUTO"), "no theme button");
+    CHECK(wait_log("theme: LIGHT, light", 3000), "AUTO does not go to LIGHT");
+    msleep(400);
+    shot l = take();
+    CHECK(brightness(at(&l, x, y)) > 600, "LIGHT is not light: %06x", (unsigned)at(&l, x, y));
+    restart(s);
+    CHECK(log_has("theme: LIGHT, light"), "the theme is not kept");
+    CHECK(press("LIGHT") && wait_log("theme: DARK, dark", 3000), "LIGHT does not go to DARK");
+    msleep(400);
+    shot d = take();
+    CHECK(brightness(at(&d, x, y)) < 150, "DARK is not dark: %06x", (unsigned)at(&d, x, y));
+    CHECK(press("DARK") && wait_log("theme: AUTO", 3000), "DARK does not go back to AUTO");
+    free(l.px);
+    free(d.px);
+}
+
 static void test_hello(void)
 {
     screen s;
+    sh("shell pm clear org.capk.hello");          /* the theme from before: AUTO */
     if (start("hello", &s)) return;
     shot a = take();
     int x = s.w / 2, y = s.h * 3 / 4;
@@ -317,6 +340,7 @@ static void test_hello(void)
     restart(&s);
     CHECK(log_has("hello from C! (restarted)"), "the tap count is restored");
     free(a.px); free(b.px);
+    check_theme(&s, dp(&s, 4), s.h * 3 / 4);
     finish();
 }
 
@@ -416,7 +440,8 @@ static void test_devinfo(void)
     box body = { 0, s.top + dp(&s, 60), s.w, s.h - s.top - s.bottom - dp(&s, 60) };
     shot a = take();
     uint32_t bar = at(&a, s.w / 2, s.top + dp(&s, 4));
-    CHECK(bar == 0x5a46a0, "the title bar is drawn: %06x", (unsigned)bar);   /* RGB(90, 70, 160) */
+    /* RGB(90, 70, 160) light, RGB(62, 48, 120) dark */
+    CHECK(bar == 0x5a46a0 || bar == 0x3e3078, "the title bar is drawn: %06x", (unsigned)bar);
     int x = s.w / 2, y0 = s.h * 3 / 4, y1 = s.h / 3;
     sh("shell input swipe %d %d %d %d 400", x, y0, x, y1);
     msleep(500);

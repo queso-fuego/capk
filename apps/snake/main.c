@@ -197,21 +197,35 @@ static void step(void)
 
 /* ------------------------------------------------------------------ layout */
 
-#define BG RGB(18, 22, 30)
-#define TILE1 RGB(30, 36, 46)
-#define TILE2 RGB(35, 42, 53)
-#define HEAD RGB(160, 235, 100)
-#define TAIL RGB(40, 140, 100)
-#define DEAD RGB(235, 100, 80)
+/* the colors, light and dark */
+typedef struct { uint32_t bg, tile1, tile2, head, tail, dead, gold, ink, dim, key; } palette;
+static const palette light = {
+    RGB(238, 240, 232), RGB(222, 228, 214), RGB(214, 222, 205), RGB(90, 180, 60),
+    RGB(30, 110, 80), RGB(215, 80, 60), RGB(225, 160, 20), RGB(30, 34, 40), RGB(110, 118, 130),
+    RGB(214, 220, 206),
+};
+static const palette dark = {
+    RGB(18, 22, 30), RGB(30, 36, 46), RGB(35, 42, 53), RGB(160, 235, 100),
+    RGB(40, 140, 100), RGB(235, 100, 80), RGB(245, 195, 60), RGB(235, 238, 242),
+    RGB(120, 130, 145), RGB(40, 48, 60),
+};
+static const palette *pal = &dark;
+#define BG (pal->bg)
+#define TILE1 (pal->tile1)
+#define TILE2 (pal->tile2)
+#define HEAD (pal->head)
+#define TAIL (pal->tail)
+#define DEAD (pal->dead)
 #define FOOD RGB(235, 75, 60)
 #define LEAF RGB(90, 185, 70)
-#define GOLD RGB(245, 195, 60)
-#define INK RGB(235, 238, 242)
-#define DIM RGB(120, 130, 145)
-#define KEY RGB(40, 48, 60)
+#define GOLD (pal->gold)
+#define INK (pal->ink)
+#define DIM (pal->dim)
+#define KEY (pal->key)
+#define EYE RGB(18, 22, 30)
 
 typedef struct {
-    capk_box bar, board, pad;      /* pad: 3 x 3 keys, of which 5 are used */
+    capk_box bar, theme, board, pad;   /* pad: 3 x 3 keys, of which 5 are used */
     int cell;
 } layout;
 
@@ -221,6 +235,8 @@ static layout lay(capk_app *a)
     int m = capk_dp(a, 12), bar = capk_dp(a, 32), small = capk_dp(a, 44), big = capk_dp(a, 80);
     capk_box s = capk_safe(a), A = { s.x + m, s.y + m / 2, s.w - 2 * m, s.h - m };
     L.bar = (capk_box){ A.x, A.y, A.w, bar };
+    int tw = CAPK_THEME_W * capk_dp(a, 2);                /* the theme button: mid-bar */
+    L.theme = (capk_box){ A.x + (A.w - tw) / 2, A.y, tw, bar };
     capk_box R = { A.x, A.y + bar + m / 2, A.w, A.h - bar - m / 2 };  /* board and pad */
     int tall = R.h - R.w >= 3 * small + m, side, key;
     if (tall) {                                        /* the pad below the board */
@@ -331,8 +347,8 @@ static void draw_snake(capk_canvas *c, const layout *L)
     /* eyes, looking the way it goes */
     int dx = h0.x - h1.x, dy = h0.y - h1.y, fwd = L->cell / 8, out = L->cell / 5;
     int er = L->cell / 11 > 1 ? L->cell / 11 : 1;
-    capk_circle(c, px[0] + dx * fwd - dy * out, py[0] + dy * fwd + dx * out, er, BG);
-    capk_circle(c, px[0] + dx * fwd + dy * out, py[0] + dy * fwd - dx * out, er, BG);
+    capk_circle(c, px[0] + dx * fwd - dy * out, py[0] + dy * fwd + dx * out, er, EYE);
+    capk_circle(c, px[0] + dx * fwd + dy * out, py[0] + dy * fwd - dx * out, er, EYE);
 }
 
 static void draw_board(capk_canvas *c, const layout *L)
@@ -383,8 +399,10 @@ void app_draw(capk_app *a, capk_canvas *c)
             step();
         }
     }
+    pal = a->dark ? &dark : &light;
     layout L = lay(a);
     capk_clear(c, BG);
+    capk_theme_button(c, a, L.theme, capk_dp(a, 2), KEY, INK);
     char t[32];
     int s = capk_dp(a, 2.5f);
     snprintf(t, sizeof t, "SCORE %d", (int)g.score);
@@ -436,6 +454,10 @@ int app_input(capk_app *a, const AInputEvent *e)
         swiped = 0;
         sx = x;
         sy = y;
+        if (capk_inside(L.theme, x, y)) {
+            swiping = 0;
+            capk_set_theme(a, a->theme + 1);
+        }
         for (int k = 0; k < NKEYS; k++)                /* the pad acts on the touch */
             if (capk_inside(key_box(a, &L, k), x, y)) {
                 swiping = 0;

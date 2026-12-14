@@ -81,6 +81,33 @@ void capk_button(capk_canvas *c, capk_box b, int scale, uint32_t bg, uint32_t fg
     capk_text_center(c, b, scale, fg, label);
 }
 
+const char *capk_theme_name(const capk_app *a)
+{
+    static const char *const names[] = { "AUTO", "LIGHT", "DARK" };
+    return names[a->theme >= CAPK_AUTO && a->theme <= CAPK_DARK ? a->theme : CAPK_AUTO];
+}
+
+void capk_theme_button(capk_canvas *c, const capk_app *a, capk_box b, int scale, uint32_t bg,
+                       uint32_t fg)
+{
+    const char *name = capk_theme_name(a);
+    capk_button(c, b, scale, bg, bg, name);           /* the label is drawn below */
+    /* the circle, a gap and the name, with room around them: smaller if the box is narrow */
+    while (scale > 1 && 7 * scale + 3 * scale + capk_text_width(scale, name) + 2 * scale > b.w)
+        scale--;
+    int r = 7 * scale / 2, ring = scale * 2 / 3 > 1 ? scale * 2 / 3 : 1;
+    int w = 2 * r + 3 * scale + capk_text_width(scale, name);
+    int cx = b.x + (b.w - w) / 2 + r, cy = b.y + b.h / 2;
+    capk_circle(c, cx, cy, r, fg);                    /* a ring, its left half filled */
+    capk_circle(c, cx, cy, r - ring, bg);
+    for (int dy = -r; dy <= r; dy++) {
+        int dx = 0;
+        while ((dx + 1) * (dx + 1) + dy * dy <= r * r) dx++;
+        capk_rect(c, cx - dx, cy + dy, dx, 1, fg);
+    }
+    capk_text(c, cx + r + 3 * scale, cy - 7 * scale / 2, scale, fg, name);
+}
+
 /* one character (the bytes from s to e) at x, y */
 static void draw_char(capk_canvas *c, int x, int y, int scale, uint32_t color, const char *s,
                       const char *e)

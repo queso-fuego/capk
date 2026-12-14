@@ -293,9 +293,18 @@ static int margin(capk_app *a) { return capk_dp(a, 16); }
 static int gap(capk_app *a) { return capk_dp(a, 8); }
 static int button_h(capk_app *a) { return capk_dp(a, 56); }
 static capk_box area(capk_app *a) { return capk_inset(capk_safe(a), margin(a)); }
+/* the top row: the two tabs, then the theme button */
+static capk_box theme_box(capk_app *a)
+{
+    capk_box r = area(a);
+    int w = CAPK_THEME_W * scale(a) * 3 / 4;
+    capk_box b = { r.x + r.w - w, r.y, w, capk_dp(a, 48) };
+    return b;
+}
 static capk_box tab(capk_app *a, int i)
 {
     capk_box r = area(a);
+    r.w -= theme_box(a).w + gap(a);
     r.h = capk_dp(a, 48);
     return capk_cell(r, i, 2, gap(a));
 }
@@ -340,10 +349,20 @@ static void fmt(char *out, size_t size, int64_t ns, int cs)
     else snprintf(out, size, "%02d:%02d", (int)m, (int)s);
 }
 
-#define BG     RGB(246, 244, 238)
-#define INK    RGB(30, 32, 40)
-#define ACCENT RGB(200, 80, 40)
-#define BTN    RGB(220, 216, 206)
+/* the colors, light and dark; INK is also the background of a dark button, with BG on it */
+typedef struct { uint32_t bg, ink, accent, btn, dim; } palette;
+static const palette light = {
+    RGB(246, 244, 238), RGB(30, 32, 40), RGB(200, 80, 40), RGB(220, 216, 206), RGB(110, 110, 120),
+};
+static const palette dark = {
+    RGB(24, 24, 28), RGB(236, 234, 228), RGB(220, 96, 56), RGB(54, 54, 60), RGB(130, 130, 140),
+};
+static const palette *pal = &light;
+#define BG     (pal->bg)
+#define INK    (pal->ink)
+#define ACCENT (pal->accent)
+#define BTN    (pal->btn)
+#define DIM    (pal->dim)
 
 static void big(capk_canvas *c, capk_app *a, const char *text, uint32_t color)
 {
@@ -361,7 +380,7 @@ static void draw_stopwatch(capk_app *a, capk_canvas *c, int64_t t)
     big(c, a, line, INK);
     capk_box r = row(a, 0);
     capk_button(c, capk_cell(r, 0, 2, gap(a)), s, st.sw_running ? INK : ACCENT,
-                RGB(255, 255, 255), st.sw_running ? "STOP" : "START");
+                st.sw_running ? BG : RGB(255, 255, 255), st.sw_running ? "STOP" : "START");
     capk_button(c, capk_cell(r, 1, 2, gap(a)), s, BTN, INK, st.sw_running ? "LAP" : "RESET");
 
     /* the laps, newest first: number, the lap's own time, the total */
@@ -371,7 +390,7 @@ static void draw_stopwatch(capk_app *a, capk_canvas *c, int64_t t)
         fmt(split, sizeof split, st.laps[i] - (i ? st.laps[i - 1] : 0), 1);
         fmt(total, sizeof total, st.laps[i], 1);
         snprintf(line, sizeof line, "LAP %-2d  %s  %s", i + 1, split, total);
-        capk_text(c, r.x, y, s, i == st.nlaps - 1 ? INK : RGB(110, 110, 120), line);
+        capk_text(c, r.x, y, s, i == st.nlaps - 1 ? INK : DIM, line);
     }
 }
 
@@ -399,7 +418,7 @@ static void draw_timer(capk_app *a, capk_canvas *c, int64_t t)
                  : st.t_state == T_PAUSED ? st.t_left : st.t_set;
     /* show whole seconds rounded up: the timer ends as it shows 00:00 */
     fmt(line, sizeof line, left > 0 ? (left + SEC - 1) / SEC * SEC : 0, 0);
-    big(c, a, line, st.t_state == T_PAUSED ? RGB(110, 110, 120) : INK);
+    big(c, a, line, st.t_state == T_PAUSED ? DIM : INK);
 
     if (st.t_state != T_IDLE && st.t_set > 0) {        /* how much is left */
         capk_box d = digits(a);
@@ -421,7 +440,7 @@ static void draw_timer(capk_app *a, capk_canvas *c, int64_t t)
     const char *go = st.t_state == T_RUNNING ? "PAUSE"
                    : st.t_state == T_PAUSED ? "RESUME" : "START";
     capk_button(c, capk_cell(r, 0, 2, gap(a)), s, st.t_state == T_RUNNING ? INK : ACCENT,
-                RGB(255, 255, 255), go);
+                st.t_state == T_RUNNING ? BG : RGB(255, 255, 255), go);
     capk_button(c, capk_cell(r, 1, 2, gap(a)), s, BTN, INK, "RESET");
 }
 
@@ -429,13 +448,14 @@ void app_draw(capk_app *a, capk_canvas *c)
 {
     int64_t t = now();
     int s = scale(a);
+    pal = a->dark ? &dark : &light;
     capk_clear(c, BG);
-    capk_rect(c, 0, 0, c->w, a->safe_top, INK);    /* dark under the status bar's light icons */
     for (int i = 0; i < 2; i++) {
         int on = st.tab == i;
-        capk_button(c, tab(a, i), s, on ? INK : BTN, on ? RGB(255, 255, 255) : INK,
+        capk_button(c, tab(a, i), s, on ? INK : BTN, on ? BG : INK,
                     i == TAB_STOPWATCH ? "STOPWATCH" : "TIMER");
     }
+    capk_theme_button(c, a, theme_box(a), s, BTN, INK);
     if (st.tab == TAB_STOPWATCH) draw_stopwatch(a, c, t);
     else draw_timer(a, c, t);
     /* redraw every frame only while something on screen moves */
@@ -449,6 +469,7 @@ static int hit(capk_box b, float x, float y) { return capk_inside(b, x, y); }
 
 static void tap(capk_app *a, float x, float y)
 {
+    if (hit(theme_box(a), x, y)) { capk_set_theme(a, a->theme + 1); return; }
     for (int i = 0; i < 2; i++)
         if (hit(tab(a, i), x, y)) { st.tab = i; save(); return; }
     if (st.tab == TAB_STOPWATCH) {

@@ -9,7 +9,7 @@
                  android:extractNativeLibs="false">
         <activity android:name="android.app.NativeActivity"
                   android:exported="true"
-                  android:configChanges="orientation|keyboardHidden|screenSize|screenLayout">
+                  android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|uiMode">
             <meta-data android:name="android.app.lib_name" android:value="main"/>
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>

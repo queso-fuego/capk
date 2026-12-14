@@ -314,9 +314,51 @@ static void onInputQueueDestroyed(ANativeActivity *a, AInputQueue *q)
     if (q == app.input) app.input = NULL;
 }
 
+/* ------------------------------------------------------------------ light and dark */
+
+/* a->dark from the override and the system's setting, and the bars' icons to suit */
+static void apply_theme(void)
+{
+    if (!app.activity) return;
+    int night = capk__night(&app);
+    if (night < 0) {                                /* no JNI: the asset manager's, at start */
+        AConfiguration *cfg = AConfiguration_new();
+        AConfiguration_fromAssetManager(cfg, app.activity->assetManager);
+        night = AConfiguration_getUiModeNight(cfg) == ACONFIGURATION_UI_MODE_NIGHT_YES;
+        AConfiguration_delete(cfg);
+    }
+    int dark = app.theme == CAPK_DARK || (app.theme == CAPK_AUTO && night);
+    if (dark != app.dark) {
+        app.dark = dark;
+        capk_redraw(&app);
+    }
+    LOGI("theme: %s, %s", capk_theme_name(&app), dark ? "dark" : "light");
+    capk__light_bars(&app, !dark);
+}
+
+/* the override saved by capk_set_theme */
+static void load_theme(void)
+{
+    char *s = capk_load(&app, "capk.theme", NULL);
+    app.theme = CAPK_DARK;                        /* down to the name in the file, or AUTO */
+    while (s && app.theme > CAPK_AUTO && strcmp(s, capk_theme_name(&app))) app.theme--;
+    if (!s) app.theme = CAPK_AUTO;
+    free(s);
+}
+
+void capk_set_theme(capk_app *a, int theme)
+{
+    a->theme = theme >= CAPK_AUTO && theme <= CAPK_DARK ? theme : CAPK_AUTO;
+    const char *name = capk_theme_name(a);
+    if (capk_save(a, "capk.theme", name, strlen(name))) LOGE("theme: cannot save");
+    apply_theme();
+    capk_redraw(a);
+}
+
 static void onConfigurationChanged(ANativeActivity *a)
 {
     if (a != app.activity) return;
+    apply_theme();                /* the system's dark mode may have changed */
     update_insets();
     capk_redraw(&app);
 }
@@ -375,6 +417,8 @@ void ANativeActivity_onCreate(ANativeActivity *activity, void *saved, size_t sav
     AConfiguration_delete(cfg);
     if (app.dpi <= 0 || app.dpi == ACONFIGURATION_DENSITY_NONE) app.dpi = 160;
     app.safe_top = app.safe_bottom = 48 * app.dpi / 160;
+    load_theme();
+    apply_theme();
     app_init(&app);
     free(saved_copy);             /* not taken by capk_keep */
     saved_copy = NULL;

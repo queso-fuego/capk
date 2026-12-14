@@ -192,36 +192,62 @@ static const char *skip_lines(capk_box t, int s, const char *text, int n)
 
 static int visible_lines(capk_app *a) { return (text_box(a).h - 7 * scale(a)) / (CAPK_LINE * scale(a)) + 1; }
 
+static capk_box theme_box(capk_app *a)          /* in the bar, on the right */
+{
+    capk_box s = capk_safe(a);
+    int m = capk_dp(a, 6), w = CAPK_THEME_W * scale(a);
+    capk_box b = { s.x + s.w - w - margin(a), s.y + m, w, bar_h(a) - 2 * m };
+    return b;
+}
+
+/* the colors, light and dark */
+typedef struct {
+    uint32_t bg, bar, bar_key, field, field_on, line, ink, key, status, page, empty, thumb;
+} palette;
+static const palette light = {
+    RGB(236, 239, 244), RGB(50, 90, 170), RGB(76, 114, 190), RGB(250, 251, 253),
+    RGB(255, 255, 255), RGB(190, 196, 206), RGB(30, 30, 30), RGB(205, 210, 220),
+    RGB(70, 76, 90), RGB(255, 255, 255), RGB(150, 150, 155), RGB(160, 166, 178),
+};
+static const palette dark = {
+    RGB(20, 23, 30), RGB(36, 64, 124), RGB(56, 86, 150), RGB(34, 38, 48),
+    RGB(42, 47, 60), RGB(70, 76, 90), RGB(225, 230, 240), RGB(48, 54, 68),
+    RGB(150, 158, 175), RGB(28, 32, 40), RGB(110, 114, 124), RGB(90, 96, 110),
+};
+
 void app_draw(capk_app *a, capk_canvas *c)
 {
+    const palette *p = a->dark ? &dark : &light;
     int s = scale(a), m = margin(a);
-    capk_clear(c, RGB(236, 239, 244));
-    capk_rect(c, 0, 0, c->w, a->safe_top + bar_h(a), RGB(50, 90, 170));
+    capk_clear(c, p->bg);
+    int under = a->dark ? 0 : a->safe_top;    /* light: the status bar's dark icons on bg */
+    capk_rect(c, 0, under, c->w, a->safe_top + bar_h(a) - under, p->bar);
     capk_text(c, a->safe_left + m, a->safe_top + (bar_h(a) - 7 * s) / 2, s, RGB(255, 255, 255),
               loading ? "FETCH ..." : "FETCH");
+    capk_theme_button(c, a, theme_box(a), s, p->bar_key, RGB(255, 255, 255));
 
     /* the address, its end in view, with a cursor while the keyboard is up */
     capk_box u = url_box(a), in = capk_inset(u, m);
-    capk_rect(c, u.x, u.y, u.w, u.h, a->keyboard_up ? RGB(255, 255, 255) : RGB(250, 251, 253));
+    capk_rect(c, u.x, u.y, u.w, u.h, a->keyboard_up ? p->field_on : p->field);
     capk_rect(c, u.x, u.y + u.h - capk_dp(a, 2), u.w, capk_dp(a, 2),
-              a->keyboard_up ? RGB(50, 90, 170) : RGB(190, 196, 206));
+              a->keyboard_up ? light.bar : p->line);
     int fit = in.w / (6 * s) - 1, n = capk_text_width(1, kept.url) / 6;
     const char *shown = kept.url;
     for (; n > fit; n--) capk_utf8_next(&shown);
     int ty = u.y + (u.h - 7 * s) / 2;
-    capk_text(c, in.x, ty, s, RGB(30, 30, 30), shown);
+    capk_text(c, in.x, ty, s, p->ink, shown);
     if (a->keyboard_up)
-        capk_rect(c, in.x + capk_text_width(s, shown) + s, ty - s, capk_dp(a, 2), 9 * s, RGB(220, 60, 60));
+        capk_rect(c, in.x + capk_text_width(s, shown) + s, ty - s, capk_dp(a, 2), 9 * s,
+                  RGB(220, 60, 60));
 
-    uint32_t bg = RGB(205, 210, 220), fg = RGB(30, 30, 30);
-    capk_button(c, button(a, 0), s, RGB(50, 90, 170), RGB(255, 255, 255), "GO");
-    capk_button(c, button(a, 1), s, bg, fg, kept.show_headers ? "BODY" : "HEADERS");
-    capk_button(c, button(a, 2), s, bg, fg, "OPEN");
-    capk_text_wrap(c, status_box(a), s, RGB(70, 76, 90), status, NULL, NULL);
+    capk_button(c, button(a, 0), s, light.bar, RGB(255, 255, 255), "GO");
+    capk_button(c, button(a, 1), s, p->key, p->ink, kept.show_headers ? "BODY" : "HEADERS");
+    capk_button(c, button(a, 2), s, p->key, p->ink, "OPEN");
+    capk_text_wrap(c, status_box(a), s, p->status, status, NULL, NULL);
 
     /* the response, scrolled */
     capk_box t = text_box(a);
-    capk_rect(c, t.x, t.y, t.w, t.h, RGB(255, 255, 255));
+    capk_rect(c, t.x, t.y, t.w, t.h, p->page);
     const char *text = kept.show_headers ? headers : body;
     if (!text) return;
     capk_box tin = capk_inset(t, capk_dp(a, 4));
@@ -235,13 +261,13 @@ void app_draw(capk_app *a, capk_canvas *c)
     int max_scroll = total_lines - visible_lines(a) + 1;
     if (kept.scroll > max_scroll) kept.scroll = max_scroll;
     if (kept.scroll < 0) kept.scroll = 0;
-    if (!*text) { capk_text(c, tin.x, tin.y, s, RGB(150, 150, 155), "(EMPTY)"); return; }
-    capk_text_wrap(c, tin, s, RGB(30, 30, 30), skip_lines(tin, s, text, kept.scroll), NULL, NULL);
+    if (!*text) { capk_text(c, tin.x, tin.y, s, p->empty, "(EMPTY)"); return; }
+    capk_text_wrap(c, tin, s, p->ink, skip_lines(tin, s, text, kept.scroll), NULL, NULL);
     if (total_lines > visible_lines(a)) {          /* a scroll bar */
         int h = t.h * visible_lines(a) / total_lines, w = capk_dp(a, 3);
         if (h < capk_dp(a, 16)) h = capk_dp(a, 16);
         int y = t.y + (t.h - h) * kept.scroll / (max_scroll > 0 ? max_scroll : 1);
-        capk_rect(c, t.x + t.w - w, y, w, h, RGB(160, 166, 178));
+        capk_rect(c, t.x + t.w - w, y, w, h, p->thumb);
     }
 }
 
@@ -277,6 +303,7 @@ int app_input(capk_app *a, const AInputEvent *e)
     float x = AMotionEvent_getX(e, 0), y = AMotionEvent_getY(e, 0);
     if (action == AMOTION_EVENT_ACTION_DOWN) {
         dragging = 0;
+        if (capk_inside(theme_box(a), x, y)) { capk_set_theme(a, a->theme + 1); return 1; }
         if (capk_inside(url_box(a), x, y)) {
             capk_keyboard(a, !a->keyboard_up, on_text);
             capk_redraw(a);

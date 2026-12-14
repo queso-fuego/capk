@@ -732,14 +732,26 @@ static void type_char(int ch)
 
 /* ------------------------------------------------------------------ layout */
 
-#define BG RGB(246, 244, 238)
-#define INK RGB(30, 32, 40)
-#define DIM RGB(130, 128, 122)
-#define KEY RGB(221, 217, 206)
-#define DIGIT RGB(255, 255, 255)
-#define OFF RGB(196, 192, 182)
-#define ACCENT RGB(50, 100, 170)
-#define RED RGB(200, 60, 40)
+/* the colors, light and dark; INK is also the selected tab's, with BG on it */
+typedef struct { uint32_t bg, ink, dim, key, digit, off, accent, red; } palette;
+static const palette light = {
+    RGB(246, 244, 238), RGB(30, 32, 40), RGB(130, 128, 122), RGB(221, 217, 206),
+    RGB(255, 255, 255), RGB(196, 192, 182), RGB(50, 100, 170), RGB(200, 60, 40),
+};
+static const palette dark = {
+    RGB(22, 22, 26), RGB(236, 234, 228), RGB(140, 138, 132), RGB(50, 50, 56),
+    RGB(70, 70, 78), RGB(84, 84, 90), RGB(64, 116, 196), RGB(206, 70, 50),
+};
+static const palette *pal = &light;
+#define BG (pal->bg)
+#define INK (pal->ink)
+#define DIM (pal->dim)
+#define KEY (pal->key)
+#define DIGIT (pal->digit)
+#define OFF (pal->off)
+#define ACCENT (pal->accent)
+#define RED (pal->red)
+#define WHITE RGB(255, 255, 255)
 
 static int small(capk_app *a) { return capk_dp(a, 2.0f); }
 static int mid(capk_app *a) { return capk_dp(a, 3.0f); }
@@ -747,7 +759,7 @@ static int big(capk_app *a) { return capk_dp(a, 4.5f); }
 static int gap(capk_app *a) { return capk_dp(a, 6); }
 static int line(int scale) { return CAPK_LINE * scale; }
 
-typedef struct { capk_box tabs, hist, expr, preview, conv, keys; } layout;
+typedef struct { capk_box tabs, theme, hist, expr, preview, conv, keys; } layout;
 
 static layout lay(capk_app *a)
 {
@@ -766,7 +778,9 @@ static layout lay(capk_app *a)
         L.keys = (capk_box){ ar.x, ar.y + ar.h - kh, ar.w, kh };
         disp.h = ar.h - kh - g;
     }
-    L.tabs = (capk_box){ disp.x, disp.y, disp.w, tab_h };
+    int tw = CAPK_THEME_W * capk_dp(a, 2.5f) * 3 / 4;     /* the theme button, after the tabs */
+    L.tabs = (capk_box){ disp.x, disp.y, disp.w - tw - g, tab_h };
+    L.theme = (capk_box){ disp.x + disp.w - tw, disp.y, tw, tab_h };
     int conv_h = 4 * line(small(a)) + line(small(a)) / 2;
     int bottom = disp.y + disp.h;
     L.conv = (capk_box){ disp.x, bottom - conv_h, disp.w, conv_h };
@@ -900,14 +914,15 @@ static int plain(val v)
 
 void app_draw(capk_app *a, capk_canvas *c)
 {
+    pal = a->dark ? &dark : &light;
     layout L = lay(a);
     capk_clear(c, BG);
-    capk_rect(c, 0, 0, c->w, a->safe_top, INK);          /* under the status bar's light icons */
     int g = gap(a), ks = capk_dp(a, 2.5f);
 
     for (int i = 0; i < 3; i++)
         capk_button(c, capk_cell(L.tabs, i, 3, g), ks, i == st.base ? INK : KEY,
-                    i == st.base ? DIGIT : INK, base_name[i]);
+                    i == st.base ? BG : INK, base_name[i]);
+    capk_theme_button(c, a, L.theme, ks, KEY, INK);
 
     for (int k = 0; k < st.nhist; k++) {
         capk_box b;
@@ -951,7 +966,7 @@ void app_draw(capk_app *a, capk_canvas *c)
             if (!l) continue;
             int digit = !l[1] && digit_value(l[0]) >= 0;
             uint32_t bg = !strcmp(l, "=") ? ACCENT : !strcmp(l, "AC") ? RED : digit ? DIGIT : KEY;
-            uint32_t fg = !strcmp(l, "=") || !strcmp(l, "AC") ? DIGIT : key_off(l) ? OFF : INK;
+            uint32_t fg = !strcmp(l, "=") || !strcmp(l, "AC") ? WHITE : key_off(l) ? OFF : INK;
             capk_button(c, key_box(a, &L, r, col), ks, bg, fg, l);
         }
 }
@@ -990,6 +1005,7 @@ static void copy_value(capk_app *a, int i)
 static void tap(capk_app *a, float x, float y)
 {
     layout L = lay(a);
+    if (capk_inside(L.theme, x, y)) { capk_set_theme(a, a->theme + 1); return; }
     for (int i = 0; i < 3; i++)
         if (capk_inside(capk_cell(L.tabs, i, 3, gap(a)), x, y)) {
             if (i != st.base) rebase(i, st.bits);

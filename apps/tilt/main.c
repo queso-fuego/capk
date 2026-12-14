@@ -29,18 +29,32 @@ static unsigned rnd(void) { kept.rng = kept.rng * 1103515245u + 12345u; return k
 
 /* ------------------------------------------------------------------ layout */
 
-static int bar_h(capk_app *a) { return capk_dp(a, 52); }
+static int bar_h(capk_app *a) { return capk_dp(a, 96); }     /* the readings; the buttons */
 static int top(capk_app *a) { return a->safe_top + bar_h(a); }
 static int bottom(capk_app *a) { return a->height - a->safe_bottom; }
 static int scale(capk_app *a) { return capk_dp(a, 2.5f); }
 
-static capk_box clear_box(capk_app *a)
+/* the bar's second row: CLEAR, then the theme button */
+static capk_box bar_button(capk_app *a, int i)
 {
     capk_box s = capk_safe(a);
-    int m8 = capk_dp(a, 8), w = capk_text_width(scale(a), "CLEAR") + 2 * m8;
-    capk_box b = { s.x + s.w - w - m8, s.y + m8, w, bar_h(a) - 2 * m8 };
-    return b;
+    int m8 = capk_dp(a, 8), h = capk_dp(a, 40);
+    capk_box row = { s.x + m8, s.y + bar_h(a) - h - m8, s.w - 2 * m8, h };
+    return capk_cell(row, i, 2, m8);
 }
+static capk_box clear_box(capk_app *a) { return bar_button(a, 0); }
+static capk_box theme_box(capk_app *a) { return bar_button(a, 1); }
+
+/* the colors, light and dark */
+typedef struct { uint32_t board, bar, text, key, key_text, drag, hint; } palette;
+static const palette light = {
+    RGB(214, 232, 220), RGB(236, 244, 238), RGB(40, 80, 60), RGB(196, 216, 204),
+    RGB(30, 60, 45), RGB(160, 190, 170), RGB(90, 120, 100),
+};
+static const palette dark = {
+    RGB(34, 52, 44), RGB(22, 30, 26), RGB(170, 200, 180), RGB(60, 80, 70),
+    RGB(230, 240, 235), RGB(70, 100, 85), RGB(120, 150, 130),
+};
 
 /* ------------------------------------------------------------------ marbles */
 
@@ -143,27 +157,30 @@ void app_draw(capk_app *a, capk_canvas *c)
     float dt = a->dt;
     for (int s = 0; s < 4; s++) step(a, dt / 4);      /* substeps keep fast marbles stable */
 
-    capk_clear(c, RGB(34, 52, 44));
+    const palette *p = a->dark ? &dark : &light;
+    capk_clear(c, p->board);
     int s = scale(a), m8 = capk_dp(a, 8);
-    capk_rect(c, 0, 0, c->w, top(a), RGB(22, 30, 26));
+    capk_rect(c, 0, 0, c->w, top(a), p->bar);
     char line[96];
     if (have_sensor)
         snprintf(line, sizeof line, "X %5.1f  Y %5.1f  Z %5.1f", raw_x, raw_y, raw_z);
     else
         snprintf(line, sizeof line, "NO SENSOR: DRAG TO TILT");
-    capk_text(c, a->safe_left + m8, a->safe_top + (bar_h(a) - 7 * s) / 2, s, RGB(170, 200, 180), line);
-    capk_button(c, clear_box(a), s, RGB(60, 80, 70), RGB(230, 240, 235), "CLEAR");
+    capk_box row = { a->safe_left + m8, a->safe_top + m8, clear_box(a).w * 2 + m8, 7 * s };
+    capk_text(c, row.x, row.y, capk_text_fit(s, 1, row.w, line), p->text, line);
+    capk_button(c, clear_box(a), s, p->key, p->key_text, "CLEAR");
+    capk_theme_button(c, a, theme_box(a), s, p->key, p->key_text);
 
     if (!have_sensor && dragging) {                    /* show the drag that tilts the board */
         int cx = c->w / 2, cy = (top(a) + bottom(a)) / 2, th = capk_dp(a, 3);
-        capk_line(c, cx, cy, (int)touch_x, (int)touch_y, th, RGB(70, 100, 85));
-        capk_circle(c, cx, cy, capk_dp(a, 6), RGB(70, 100, 85));
+        capk_line(c, cx, cy, (int)touch_x, (int)touch_y, th, p->drag);
+        capk_circle(c, cx, cy, capk_dp(a, 6), p->drag);
     }
     for (int i = 0; i < kept.count; i++) draw_marble(c, &kept.marbles[i]);
     if (!kept.count) {
         const char *hint = "TAP TO ADD A MARBLE";
         capk_text(c, (c->w - capk_text_width(s, hint)) / 2, (top(a) + bottom(a)) / 2, s,
-                  RGB(120, 150, 130), hint);
+                  p->hint, hint);
     }
 }
 
@@ -189,6 +206,7 @@ int app_input(capk_app *a, const AInputEvent *e)
     switch (action & AMOTION_EVENT_ACTION_MASK) {
     case AMOTION_EVENT_ACTION_DOWN: {
         if (capk_inside(clear_box(a), x, y)) { kept.count = 0; break; }
+        if (capk_inside(theme_box(a), x, y)) { capk_set_theme(a, a->theme + 1); break; }
         if (y < top(a)) break;
         if (have_sensor) { add(a, x, y); break; }
         touching = 1; dragging = 0;

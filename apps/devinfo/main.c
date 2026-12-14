@@ -235,6 +235,25 @@ void app_init(capk_app *a)
     read_device();
 }
 
+static capk_box theme_box(capk_app *a)          /* in the bar, on the right */
+{
+    capk_box s = capk_safe(a);
+    int m = capk_dp(a, 6), w = CAPK_THEME_W * scale(a);
+    capk_box b = { s.x + s.w - w - capk_dp(a, 12), s.y + m, w, capk_dp(a, 48) - 2 * m };
+    return b;
+}
+
+/* the colors, light and dark */
+typedef struct { uint32_t bg, bar, bar_key, rule, section, label, value; } palette;
+static const palette light = {
+    RGB(236, 234, 244), RGB(90, 70, 160), RGB(114, 94, 184), RGB(150, 130, 200),
+    RGB(90, 70, 160), RGB(110, 110, 125), RGB(30, 30, 40),
+};
+static const palette dark = {
+    RGB(22, 20, 30), RGB(62, 48, 120), RGB(84, 68, 146), RGB(96, 80, 150),
+    RGB(170, 150, 230), RGB(140, 138, 156), RGB(228, 226, 238),
+};
+
 void app_draw(capk_app *a, capk_canvas *c)
 {
     int s = scale(a), m = capk_dp(a, 12), lh = CAPK_LINE * s;
@@ -262,30 +281,34 @@ void app_draw(capk_app *a, capk_canvas *c)
     if (scroll > max) scroll = max;
     if (scroll < 0) scroll = 0;
 
-    capk_clear(c, RGB(236, 234, 244));
+    const palette *p = a->dark ? &dark : &light;
+    capk_clear(c, p->bg);
     int y = bar_h(a) + m - scroll;
     for (int i = 0; i < nrows; i++) {
         row *r = &rows[i];
         if (r->kind == SECTION) {
             if (i) y += lh;
-            capk_rect(c, left, y + lh - s, right - left, s, RGB(150, 130, 200));
-            capk_text(c, left, y, s, RGB(90, 70, 160), r->label);
+            capk_rect(c, left, y + lh - s, right - left, s, p->rule);
+            capk_text(c, left, y, s, p->section, r->label);
             y += lh * 3 / 2;
             continue;
         }
         capk_box v = { left + label_w, y, right - left - label_w, 1 << 28 };
         int cy;
-        capk_text(c, left, y, s, RGB(110, 110, 125), r->label);
-        capk_text_wrap(c, v, s, RGB(30, 30, 40), r->value, NULL, &cy);
+        capk_text(c, left, y, s, p->label, r->label);
+        capk_text_wrap(c, v, s, p->value, r->value, NULL, &cy);
         y = cy + lh;
     }
 
     /* the title bar last, over the rows scrolled under it */
-    capk_rect(c, 0, 0, c->w, bar_h(a), RGB(90, 70, 160));
+    int under = a->dark ? 0 : a->safe_top;    /* light: the status bar's dark icons on bg */
+    capk_rect(c, 0, 0, c->w, under, p->bg);
+    capk_rect(c, 0, under, c->w, bar_h(a) - under, p->bar);
     capk_text(c, left, a->safe_top + (capk_dp(a, 48) - 7 * s) / 2, s, RGB(255, 255, 255),
               "DEVICE INFO");
+    capk_theme_button(c, a, theme_box(a), s, p->bar_key, RGB(255, 255, 255));
     if (a->safe_bottom)        /* and the strip under the navigation bar */
-        capk_rect(c, 0, a->height - a->safe_bottom, c->w, a->safe_bottom, RGB(236, 234, 244));
+        capk_rect(c, 0, a->height - a->safe_bottom, c->w, a->safe_bottom, p->bg);
 }
 
 int app_input(capk_app *a, const AInputEvent *e)
@@ -307,9 +330,14 @@ int app_input(capk_app *a, const AInputEvent *e)
     }
     if (AInputEvent_getType(e) != AINPUT_EVENT_TYPE_MOTION) return 0;
     int action = AMotionEvent_getAction(e) & AMOTION_EVENT_ACTION_MASK;
-    float y = AMotionEvent_getY(e, 0);
+    float x = AMotionEvent_getX(e, 0), y = AMotionEvent_getY(e, 0);
+    if (action == AMOTION_EVENT_ACTION_DOWN && capk_inside(theme_box(a), x, y)) {
+        capk_set_theme(a, a->theme + 1);
+        drag_y = -1;                                /* no drag from the button */
+        return 1;
+    }
     if (action == AMOTION_EVENT_ACTION_DOWN) { drag_y = y; drag_scroll = scroll; }
-    else if (action == AMOTION_EVENT_ACTION_MOVE) {
+    else if (action == AMOTION_EVENT_ACTION_MOVE && drag_y >= 0) {
         scroll = drag_scroll + (int)(drag_y - y);
         capk_redraw(a);
     }

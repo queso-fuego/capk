@@ -31,12 +31,12 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       apps use them instead of their own copies.
 - [x] **Testing on a device**: `make -C tests device` installs and uses each app on Waydroid
       (or a phone), checking screenshots and logs, restarts included.
-- [ ] **Light and dark mode**: a theme the runtime knows, light or dark, following the
-      system's dark mode (`AConfiguration_getUiModeNight`, which devinfo already shows) with a
-      toggle in each app to override it. The runtime sets the status and navigation bar icons to
-      match (`WindowInsetsController.setSystemBarsAppearance` on API 30+,
-      `setSystemUiVisibility` before), and apps draw with the theme's colors. Today the bar
-      icons are always light, so timer and calc paint a dark strip under the status bar.
+- [x] **Light and dark mode**: `a->dark` follows the system's dark mode, unless the app's
+      override (`capk_set_theme`, kept in a file) says LIGHT or DARK; every app has a light and
+      a dark palette and a theme button (`capk_theme_button`: AUTO, LIGHT, DARK). The runtime
+      gives the status and navigation bars dark icons over a light theme
+      (`WindowInsetsController.setSystemBarsAppearance`), and `uiMode` in the manifests lets a
+      change of the system's setting arrive without restarting the activity.
 - [x] **The safe area as a box**: `capk_safe(a)`, the screen inside the insets, with
       `capk_inset` for a margin. timer, pad, fetch, devinfo, calc and snake use it in place of
       the same four sums; paint, keys, hello and bounce now keep their buttons and text out of

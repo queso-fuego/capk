@@ -184,6 +184,56 @@ static jobject decor_view(JNIEnv *env, capk_app *a)
     return !gd || threw(env, "getDecorView") ? NULL : v;
 }
 
+/* the activity's configuration: uiMode's night bits. AConfiguration lags behind it in
+   onConfigurationChanged (it still has the old value there). */
+int capk__night(capk_app *a)
+{
+    enum { UI_MODE_NIGHT_MASK = 0x30, UI_MODE_NIGHT_YES = 0x20 };   /* Configuration */
+    JNIEnv *env = begin(a);
+    if (!env) return -1;
+    jobject act = a->activity->clazz;
+    jmethodID gr = method_of(env, act, "getResources", "()Landroid/content/res/Resources;");
+    jobject res = gr ? J(CallObjectMethod, act, gr) : NULL;
+    if (gr && threw(env, "getResources")) res = NULL;
+    jmethodID gc = res ? method_of(env, res, "getConfiguration",
+                                   "()Landroid/content/res/Configuration;") : NULL;
+    jobject cfg = gc ? J(CallObjectMethod, res, gc) : NULL;
+    if (gc && threw(env, "getConfiguration")) cfg = NULL;
+    int night = -1;
+    if (cfg) {
+        jfieldID f = J(GetFieldID, J(GetObjectClass, cfg), "uiMode", "I");
+        if (!threw(env, "uiMode"))
+            night = (J(GetIntField, cfg, f) & UI_MODE_NIGHT_MASK) == UI_MODE_NIGHT_YES;
+    }
+    end(env);
+    return night;
+}
+
+/* the status and navigation bars' icons: dark (light 1, for a light app) or light */
+int capk__light_bars(capk_app *a, int light)
+{
+    enum { LIGHT_STATUS_BARS = 8, LIGHT_NAVIGATION_BARS = 16 };   /* WindowInsetsController */
+    JNIEnv *env = begin(a);
+    if (!env) return -1;
+    jobject act = a->activity->clazz;
+    jmethodID gw = method_of(env, act, "getWindow", "()Landroid/view/Window;");
+    jobject w = gw ? J(CallObjectMethod, act, gw) : NULL;
+    if (gw && threw(env, "getWindow")) w = NULL;
+    jmethodID gc = w ? method_of(env, w, "getInsetsController",
+                                 "()Landroid/view/WindowInsetsController;") : NULL;
+    jobject ic = gc ? J(CallObjectMethod, w, gc) : NULL;
+    if (gc && threw(env, "getInsetsController")) ic = NULL;
+    jmethodID set = ic ? method_of(env, ic, "setSystemBarsAppearance", "(II)V") : NULL;
+    int ret = -1;
+    if (set) {
+        jint mask = LIGHT_STATUS_BARS | LIGHT_NAVIGATION_BARS;
+        J(CallVoidMethod, ic, set, light ? mask : 0, mask);
+        ret = threw(env, "setSystemBarsAppearance") ? -1 : 0;
+    }
+    end(env);
+    return ret;
+}
+
 /* ------------------------------------------------------------------ the helpers */
 
 void capk_toast(capk_app *a, const char *text)

@@ -20,6 +20,16 @@ static float fx0, fy0, fx1, fy1;   /* current fling gesture */
 static int dragging;
 static int64_t fps_t0; static int fps_frames; static float fps; static float draw_ms;
 
+/* under the bar, on the right */
+static capk_box theme_box(capk_app *a)
+{
+    int s = a->width / 120 > 2 ? a->width / 120 : 2, ts = s * 2 / 3 > 2 ? s * 2 / 3 : 2;
+    capk_box safe = capk_safe(a);
+    capk_box b = { safe.x + safe.w - CAPK_THEME_W * ts - 4 * s, a->safe_top + 22 * s,
+                   CAPK_THEME_W * ts, 12 * ts };
+    return b;
+}
+
 static unsigned rnd(void) { kept.rng = kept.rng * 1103515245u + 12345u; return kept.rng >> 16; }
 
 static int64_t now_ns(void)
@@ -82,16 +92,23 @@ void app_draw(capk_app *a, capk_canvas *c)
             spawn(a, c->w * (i + 1) / 7.0f, c->h / 3.0f, (float)((int)(rnd() % 800) - 400), 0);
     if (a->animating) step(a, a->dt, c->w, c->h);
 
-    capk_clear(c, RGB(12, 14, 24));
-    capk_rect(c, 0, c->h - a->safe_bottom, c->w, 2, RGB(60, 70, 100));
+    uint32_t ink = a->dark ? RGB(255, 255, 255) : RGB(30, 34, 50);
+    capk_clear(c, a->dark ? RGB(12, 14, 24) : RGB(240, 242, 248));
+    uint32_t floor = a->dark ? RGB(60, 70, 100) : RGB(170, 178, 200);
+    capk_rect(c, 0, c->h - a->safe_bottom, c->w, 2, floor);
     for (int i = 0; i < kept.nballs; i++) {
         const ball *b = &kept.balls[i];
-        capk_circle(c, (int)b->x, (int)b->y, (int)b->r, b->color);
+        uint32_t k = b->color;                 /* on light, a quarter darker: pale balls show */
+        if (!a->dark) k = RGB((k & 255) * 3 / 4, (k >> 8 & 255) * 3 / 4, (k >> 16 & 255) * 3 / 4);
+        capk_circle(c, (int)b->x, (int)b->y, (int)b->r, k);
     }
     if (dragging)
-        capk_line(c, (int)fx0, (int)fy0, (int)fx1, (int)fy1, s, RGB(255, 255, 255));
+        capk_line(c, (int)fx0, (int)fy0, (int)fx1, (int)fy1, s, ink);
+    capk_theme_button(c, a, theme_box(a), theme_box(a).h / 12,
+                      a->dark ? RGB(40, 46, 70) : RGB(214, 220, 236), ink);
 
-    capk_rect(c, 0, 0, c->w, bar, a->animating ? RGB(40, 130, 90) : RGB(130, 60, 40));
+    int under = a->dark ? 0 : a->safe_top;    /* light: the status bar's dark icons on bg */
+    capk_rect(c, 0, under, c->w, bar - under, a->animating ? RGB(40, 130, 90) : RGB(130, 60, 40));
     snprintf(line, sizeof line, "%s %2.0f FPS  DRAW %.1f MS  BALLS %d",
              a->animating ? "RUN" : "PAUSED", fps, draw_ms, kept.nballs);
     capk_box safe = capk_safe(a);
@@ -119,6 +136,10 @@ int app_input(capk_app *a, const AInputEvent *e)
     int bar = a->safe_top + 18 * s;
 
     if (action == AMOTION_EVENT_ACTION_DOWN) {
+        if (capk_inside(theme_box(a), x, y)) {
+            capk_set_theme(a, a->theme + 1);
+            return 1;
+        }
         if (y < bar) {                     /* tap the bar: toggle the loop */
             capk_animate(a, !a->animating);
             fps = 0; fps_frames = 0; fps_t0 = 0;

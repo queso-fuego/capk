@@ -50,6 +50,9 @@ typedef struct capk_app {
        closes it (BACK or the keyboard's own button, which the app does not see as keys).
        keyboard_height is how far up from the bottom it covers the window, 0 while hidden. */
     int keyboard_up, keyboard_height;
+    /* light or dark (see capk_set_theme): draw dark while dark is 1 */
+    int dark;
+    int theme;               /* the app's override: CAPK_AUTO (the system's), LIGHT or DARK */
     /* animation (see capk_animate) */
     int animating;
     int64_t frame_ns;        /* CLOCK_MONOTONIC time of the frame being drawn */
@@ -58,6 +61,15 @@ typedef struct capk_app {
 } capk_app;
 
 void capk_redraw(capk_app *a);
+
+/* light and dark (runtime/capk.c). a->dark says how to draw: it follows the system's dark mode
+   setting, unless a->theme, the app's override, is CAPK_LIGHT or CAPK_DARK. capk_set_theme
+   changes the override, keeps it in the file "capk.theme" and redraws. The runtime gives the
+   status and navigation bars dark icons over a light theme and light icons over a dark one,
+   and redraws when the system's setting changes. A button that goes AUTO, LIGHT, DARK:
+   capk_theme_button (runtime/ui.c) draws it, and on a tap call capk_set_theme(a, a->theme + 1). */
+enum { CAPK_AUTO, CAPK_LIGHT, CAPK_DARK };
+void        capk_set_theme(capk_app *a, int theme);   /* past DARK: AUTO again */
 /* on=1: call app_draw once per vsync (via AChoreographer) while resumed with a window.
    on=0: back to on-demand drawing. Safe to call from app_draw. */
 void capk_animate(capk_app *a, int on);
@@ -94,6 +106,13 @@ int      capk_text_fit(int max, int min, int w, const char *s);
 /* a filled box with its label centered */
 void     capk_button(capk_canvas *c, capk_box b, int scale, uint32_t bg, uint32_t fg,
                      const char *label);
+/* the theme button (see capk_set_theme): a half-filled circle and AUTO, LIGHT or DARK, its
+   label for tests too. At scale it needs CAPK_THEME_W * scale pixels across; in a narrower box
+   it draws smaller. */
+#define CAPK_THEME_W 43
+void     capk_theme_button(capk_canvas *c, const capk_app *a, capk_box b, int scale, uint32_t bg,
+                           uint32_t fg);
+const char *capk_theme_name(const capk_app *a);       /* "AUTO", "LIGHT" or "DARK" */
 /* UTF-8 text inside b, wrapped at spaces (a word wider than b breaks anywhere), CAPK_LINE font
    pixels from line to line; '\n' starts a new line. Stops at the bottom of b and returns
    where it stopped (the terminating 0 if all of s fit). *cx, *cy (if not NULL) get the place
@@ -235,6 +254,8 @@ void capk_on_lifecycle(void (*fn)(int resumed));
 /* internal */
 const char *capk__data_dir(void);                         /* internalDataPath, kept */
 int  capk__read_insets(capk_app *a);
+int  capk__light_bars(capk_app *a, int light);           /* jni.c: dark icons on the bars */
+int  capk__night(capk_app *a);       /* jni.c: the system's dark mode is on (1), off, or -1 */
 void capk__ui_frame(void);                                /* ui.c: a frame starts */
 int  capk__ui_drawn(int i, capk_box *b, const char **label);  /* its i-th button, if any */
 

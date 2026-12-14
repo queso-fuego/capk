@@ -279,6 +279,14 @@ What the runtime offers, and an app that shows each:
     user opens the app again.
   - An alarm cannot open the app either: Android 13+ blocks activity starts from the
     background, except a notification's full-screen intent, which the system sends.
+- **Light and dark**: `a->dark` says whether to draw dark. It follows the system's dark mode
+  setting, and changes while the app runs, unless the app's override says otherwise:
+  `capk_set_theme(a, a->theme + 1)` goes AUTO, LIGHT, DARK and keeps the choice in a file.
+  `capk_theme_button` draws the button for it. The runtime turns the status and navigation
+  bars' icons dark over a light theme and light over a dark one. Each app keeps two palettes
+  and picks one at the start of `app_draw`; `apps/hello` is the smallest example. Add `uiMode`
+  to the manifest's `configChanges`, as the apps do, so a change of the system's setting does
+  not restart the activity.
 - **Coming and going**: `capk_on_lifecycle(fn)` calls `fn(1)` at each resume and `fn(0)` at
   each pause. The process can also outlive its activity (Back closes it): then `a->activity`
   is NULL, files still work, and so do notifications.
