@@ -32,5 +32,17 @@ int *__errno(void);
 #define EDOM 33
 #define ERANGE 34
 #define ENOSYS 38
+#define EWOULDBLOCK EAGAIN
+#define EADDRINUSE 98
+#define EADDRNOTAVAIL 99
+#define ENETDOWN 100
+#define ENETUNREACH 101
+#define ECONNABORTED 103
+#define ECONNRESET 104
+#define ENOTCONN 107
 #define ETIMEDOUT 110
+#define ECONNREFUSED 111
+#define EHOSTUNREACH 113
+#define EALREADY 114
+#define EINPROGRESS 115
 #endif

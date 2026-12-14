@@ -20,8 +20,9 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
 - [x] **JNI helpers with no Java code** (`<jni.h>`, `runtime/jni.c`): toasts, vibration, the
       clipboard, opening a URL, the real window insets, the character a key types, and the
       on-screen keyboard with full Unicode text (through a hidden `EditText`).
-- [ ] **Networking**: sockets and `getaddrinfo` in `libc.syms`, plus the INTERNET permission;
-      plain HTTP only (no TLS).
+- [x] **Networking**: sockets, `getaddrinfo`, `poll` and threads in the platform headers, and
+      `capk_http_get` (`runtime/net.c`): plain HTTP on a worker thread, answered on the main
+      thread. Later: TLS for https (a large job without a TLS library).
 - [x] **UI helpers** (`runtime/ui.c`): boxes, rows of cells, buttons, wrapped UTF-8 text; the
       apps use them instead of their own copies.
 - [ ] **Testing on a device**: `make -C tests device` installs each app under Waydroid, takes a
@@ -36,6 +37,7 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       tilt without one)
 - [x] **keys**: on-screen piano and synthesizer (AAudio, multi-touch, hardware keyboard)
 - [x] **pad**: a scratch pad for text, showing the JNI helpers
+- [x] **fetch**: fetches an http:// address and shows the response
 - [ ] **devinfo**: screen density, SDK version, orientation, screen size, ABI (`AConfiguration`)
 - [ ] **stopwatch/timer**: lifecycle, larger text, timers with `ALooper_addFd` and timerfd
 - [ ] **a small original game** (snake-style or a tile puzzle) with a saved high score

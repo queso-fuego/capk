@@ -44,14 +44,20 @@ away from the middle of the screen tilts the board.
 ![tilt](docs/tilt.png)
 
 `apps/pad` is a scratch pad for text: tap it to type on the on-screen keyboard (accents and
-emoji arrive too, though the 5x7 font shows them as `?`), copy and paste, open the text as a
+emoji arrive too, though the 5x7 font shows them as hollow boxes), copy and paste, open the text as a
 web address, or buzz. Each of those is a Java API, called from C through JNI.
 
 ![pad](docs/pad.png)
 
+`apps/fetch` fetches an `http://` address on a worker thread and shows the body or the headers,
+scrolled by dragging. It follows redirects to other `http://` addresses; capk has no TLS, so
+for `https://` OPEN hands the address to the browser.
+
+![fetch](docs/fetch.png)
+
 Each app draws its own launcher icon in C (`icon.c`), at build time:
 
-![the five launcher icons](docs/icons.png)
+![the launcher icons](docs/icons.png)
 
 ## What capk still depends on
 | | what | needed for |
@@ -162,6 +168,8 @@ it, and delete the two overlay files.
 - clean rebuilds must be byte-identical; GCC also builds valid APKs when clang is the default
 - `tests/gfx_test.c` runs `runtime/gfx.c` and `runtime/ui.c` on the host under ASan/UBSan
   (off-canvas drawing, UTF-8, cells, text wrapping)
+- `tests/net_test.c` runs `runtime/net.c` on the host against a server in the test, on
+  127.0.0.1: headers, bodies with 0 bytes, 1 MiB in pieces, bad addresses, failures
 - `tests/png_test.c` decodes what `tools/png.c` writes, with its own inflate, and compares
   every pixel
 - `checkapk -t` corrupts hello.apk in memory 8 ways; each must be rejected for the right reason
@@ -212,6 +220,12 @@ Java code in the APK: `capk_toast`, `capk_vibrate` (needs the `VIBRATE` permissi
 key event types) and `capk_keyboard`, whose text arrives as UTF-8. The runtime also asks the
 window for its real insets, so `a->safe_top`, `safe_bottom`, `safe_left` and `safe_right` fit
 the status bar, navigation bar and camera cutout. `apps/pad` uses them all.
+
+For the network, add `<uses-permission android:name="android.permission.INTERNET"/>` to the
+manifest. `capk_http_get(a, "http://...", fn, user)` does the request on a worker thread and
+calls `fn` on the main thread with the status, headers and body; `capk_http_header` finds one
+header. Only plain HTTP: there is no TLS. The BSD socket API (`<sys/socket.h>`, `<netdb.h>`,
+`<poll.h>`, `<pthread.h>`) is there too, for anything else.
 
 Ideas for what to add next are in `TODO.md`.
 

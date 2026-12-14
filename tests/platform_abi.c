@@ -7,6 +7,10 @@
 #include <android/native_activity.h>
 #include <android/sensor.h>
 #include <jni.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <pthread.h>
 
 /* C99 has no _Static_assert or _Generic. SAME: an array of size -1 does not compile.
  * TYPE: a `want **` converts to a `t **` without a cast only if t and want are the same
@@ -99,5 +103,22 @@ SAME(offsetof(ANativeActivity, vm), 8);
 SAME(offsetof(ANativeActivity, clazz), 24);
 SAME(offsetof(ANativeActivity, sdkVersion), 48);
 SAME(offsetof(ANativeActivity, assetManager), 64);
+
+/* sockets: the kernel's layouts, and bionic's addrinfo (BSD order: ai_canonname before ai_addr) */
+SAME(sizeof(socklen_t), 4);
+SAME(sizeof(struct sockaddr), 16);
+SAME(sizeof(struct sockaddr_in), 16);
+SAME(offsetof(struct sockaddr_in, sin_addr), 4);
+SAME(sizeof(struct sockaddr_in6), 28);
+SAME(offsetof(struct sockaddr_in6, sin6_addr), 8);
+SAME(sizeof(struct sockaddr_storage), 128);
+SAME(sizeof(struct addrinfo), 48);
+SAME(offsetof(struct addrinfo, ai_addrlen), 16);
+SAME(offsetof(struct addrinfo, ai_canonname), 24);
+SAME(offsetof(struct addrinfo, ai_addr), 32);
+SAME(offsetof(struct addrinfo, ai_next), 40);
+SAME(sizeof(struct pollfd), 8);
+SAME(sizeof(pthread_t), 8);
+SAME(sizeof(pthread_attr_t), 56);
 
 int capk_probe;

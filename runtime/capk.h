@@ -140,6 +140,26 @@ int   capk_key_char(capk_app *a, const AInputEvent *e);
 typedef void capk_text_fn(capk_app *a, const char *utf8);
 void  capk_keyboard(capk_app *a, int show, capk_text_fn *fn);
 
+/* HTTP (runtime/net.c): capk_http_get fetches a plain http:// URL (no https: capk has no TLS)
+   on a worker thread, and calls fn on the main thread with the response, which is valid until
+   fn returns. Returns 0, or -1 if it could not start (fn is then not called); a bad URL or a
+   failed request still calls fn, with status 0 and an error. The app needs
+   <uses-permission android:name="android.permission.INTERNET"/>. Redirects are not followed:
+   look at the Location header. */
+typedef struct {
+    const char *url;
+    int status;              /* 200, 404, ...; 0 if there was no response */
+    const char *error;       /* why there was no response, or NULL */
+    const char *headers;     /* the status line and the header lines, "\r\n" between them */
+    const char *body;        /* 0-terminated, though it may also contain 0 bytes: see size */
+    size_t size;
+    int ms;                  /* from the request to the end of the response */
+} capk_http_response;
+typedef void capk_http_fn(capk_app *a, void *user, const capk_http_response *r);
+int capk_http_get(capk_app *a, const char *url, capk_http_fn *fn, void *user);
+/* header NAME's value (any case) copied into buf (n bytes), or NULL if there is none */
+const char *capk_http_header(const capk_http_response *r, const char *name, char *buf, size_t n);
+
 /* internal: runtime modules (audio.c, sensor.c) follow pause/resume by registering here, so
    capk.c refers to none of their libraries (an app that does not call capk_audio_start does
    not link libaaudio). Registering the same function twice is harmless. */

@@ -2,6 +2,7 @@
 #
 #   kat       known-answer tests for the SHA-256 / RSA code (checkapk -k)
 #   gfx       runtime/gfx.c on the host under ASan + UBSan
+#   net       runtime/net.c on the host against a server on 127.0.0.1
 #   files     runtime/files.c on the host under ASan + UBSan (assets faked from a directory)
 #   platform  for both toolchains and each ABI they build: each platform/include header
 #             compiles on its own (C99, -Wpedantic -Werror), its limits and types match the target
@@ -25,7 +26,7 @@ CHECK := $(B)/checkapk
 HAVE_CLANG := $(shell command -v clang)
 HAVE_GCC   := $(shell command -v gcc)
 
-check: kat gfx files png platform $(APPS:%=app-%) tamper keygen
+check: kat gfx files net png platform $(APPS:%=app-%) tamper keygen
 	@echo "all tests passed"
 
 keygen: $(CHECK) $(TOP)/bin/mkkey
@@ -68,6 +69,13 @@ $(B)/files_test: files_test.c $(TOP)/runtime/files.c $(TOP)/runtime/capk.h | $(B
 files: $(B)/files_test
 	@rm -rf $(B)/files && mkdir -p $(B)/files
 	@$< $(B)/files
+
+$(B)/net_test: net_test.c $(TOP)/runtime/net.c $(TOP)/runtime/capk.h | $(B)
+	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
+	    -fno-sanitize-recover=all -D_GNU_SOURCE -I$(TOP)/runtime -idirafter $(PLATFORM)/include \
+	    -o $@ $(filter %.c,$^) -lpthread
+net: $(B)/net_test
+	@$<
 
 $(B)/png_test: png_test.c $(TOP)/tools/png.c $(TOP)/tools/png.h | $(B)
 	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
@@ -148,4 +156,4 @@ tamper: app-hello
 clean:
 	rm -rf $(B)
 
-.PHONY: check kat gfx files png platform platform-tc platform-abi device-syms tamper keygen clean
+.PHONY: check kat gfx files net png platform platform-tc platform-abi device-syms tamper keygen clean
