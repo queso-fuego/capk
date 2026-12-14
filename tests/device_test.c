@@ -435,6 +435,7 @@ static void test_timer(void)
 {
     screen s;
     sh("shell pm clear org.capk.timer");          /* its state is in a file: start afresh */
+    sh("shell pm grant org.capk.timer android.permission.POST_NOTIFICATIONS");  /* no prompt */
     if (start("timer", &s)) return;
     box digits = { 0, s.top + dp(&s, 80), s.w, dp(&s, 100) };
 
@@ -465,6 +466,26 @@ static void test_timer(void)
     screen after;
     box start_b;
     CHECK(!list(&after) && button(&after, "START", &start_b), "STOP sets it back");
+
+    /* away: a running countdown is a notification, and its end, in the background, an alert
+       that rings; back in the app, the app rings instead and the notifications go */
+    CHECK(press("START"), "no START button for the background countdown");
+    sh("logcat -c");
+    sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.HOME");
+    msleep(1500);
+    char *notes = out(NULL, "shell dumpsys notification --noredact");
+    CHECK(strstr(notes, "android.title=String (Timer)") != NULL, "no notification while it runs");
+    free(notes);
+    CHECK(wait_log("timer: alert posted", 15000), "no alert at the end in the background");
+    sh("logcat -c");
+    sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
+       "-n org.capk.timer/android.app.NativeActivity");
+    CHECK(wait_log("timer: ringing", 5000), "back in the app, it does not ring");
+    msleep(800);
+    CHECK(press("STOP"), "no STOP button after coming back");
+    notes = out(NULL, "shell dumpsys notification");
+    CHECK(strstr(notes, "pkg=org.capk.timer") == NULL, "its notifications are still there");
+    free(notes);
     free(a.px); free(b.px); free(c.px); free(d.px);
     finish();
 }

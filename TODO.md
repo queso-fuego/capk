@@ -48,6 +48,8 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
 - [x] **devinfo**: the device, screen and configuration (`AConfiguration`), ABI, CPUs, memory,
       kernel and sensors
 - [x] **timer**: a stopwatch and a countdown; timerfd on the looper, state in a file.
-      Later: ring when the app is closed (`AlarmManager` through JNI)
+      Done since: notifications with a running clock (a status bar chip on Android 16+), and
+      a ring in the background, by an alarm that thaws the frozen app and an alert
+      notification. Not possible without Java code: ringing once Android killed the app
 - [ ] **a small original game** (snake-style or a tile puzzle) with a saved high score
 - [ ] **calc**: UI helpers, key events

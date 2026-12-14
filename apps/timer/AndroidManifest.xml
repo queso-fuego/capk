@@ -6,6 +6,10 @@
           android:versionName="1.0">
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/>
     <uses-permission android:name="android.permission.VIBRATE"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM"/>
     <application android:label="C Timer" android:icon="@mipmap/icon" android:hasCode="false" android:debuggable="true"
                  android:extractNativeLibs="false">
         <activity android:name="android.app.NativeActivity"
@@ -17,5 +21,7 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- a framework receiver that ignores what it gets: a broadcast to it wakes the app -->
+        <receiver android:name="android.appwidget.AppWidgetProvider" android:exported="false"/>
     </application>
 </manifest>

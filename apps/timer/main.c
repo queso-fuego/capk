@@ -8,8 +8,12 @@
  * The countdown's end is a timerfd on the main thread's ALooper, armed at the end instant:
  * it fires whether or not anything is drawing. While the timer rings, a second timerfd ticks
  * once a second to vibrate; the beeps come from an AAudio stream that is open only then.
- * Android may freeze an app in the background, so the ring waits until the user is back;
- * an alarm for a closed app would need AlarmManager. */
+ *
+ * Away from the screen, notifications take over: a running stopwatch or timer shows as one,
+ * with a clock the system keeps going (a status bar chip on Android 16+). Android freezes an
+ * app in the background, so an alarm (capk_wake_at) thaws it when the countdown ends; the
+ * timerfd then fires, and an alert notification rings and opens the app on the lock screen.
+ * If Android killed the app meanwhile, it rings when the user next opens it. */
 #include "capk.h"
 #include <android/looper.h>
 #include <math.h>
@@ -47,6 +51,8 @@ static struct {
 static capk_app *app;
 static int end_fd = -1, ring_fd = -1;
 static int ringing;
+enum { N_TIMER = 1, N_STOPWATCH };       /* notification ids */
+static void fmt(char *out, size_t size, int64_t ns, int cs);
 
 static int64_t now(void)
 {
@@ -114,16 +120,27 @@ static void ring(int on)
     }
 }
 
+/* the countdown's end, or 0 for none: a timerfd, and an alarm to thaw the app for it */
+static void set_end(int64_t at)
+{
+    arm(end_fd, at, 0);
+    capk_wake_at(app, at);
+}
+
+static void notify_done(void);
+
 /* the countdown is over: show it, and ring unless that was long ago */
 static void expire(void)
 {
-    arm(end_fd, 0, 0);
+    set_end(0);
+    capk_lock_screen(app, 1);           /* the alert may open it on the lock screen: show there */
     if (st.t_state != T_DONE) {
         st.t_state = T_DONE;
         save();
         LOGI("timer: done");
     }
-    ring(now() < st.t_end + RING_FOR);
+    if (app->resumed) ring(now() < st.t_end + RING_FOR);
+    else notify_done();                 /* away: the system rings, and opens the app */
     capk_redraw(app);
 }
 
@@ -145,13 +162,83 @@ static int on_ring_tick(int fd, int events, void *data)
     return 1;
 }
 
+/* ------------------------------------------------------------------ away from the screen */
+
+/* the status bar icon: a stopwatch, white on clear */
+static const capk_canvas *notice_icon(void)
+{
+    static uint32_t px[48 * 48];
+    static capk_canvas c = { px, 48, 48, 48 };
+    if (!px[24 * 48 + 24]) {
+        uint32_t on = RGB(255, 255, 255);
+        capk_rect(&c, 21, 2, 6, 6, on);
+        capk_circle(&c, 24, 27, 19, on);
+        capk_circle(&c, 24, 27, 14, 0);
+        capk_line(&c, 24, 27, 24, 16, 4, on);
+        capk_circle(&c, 24, 27, 3, on);
+    }
+    return &c;
+}
+
+static void notify_done(void)
+{
+    char text[32];
+    int64_t left = st.t_end + RING_FOR - now();
+    fmt(text, sizeof text, st.t_set, 0);
+    strcat(text, " timer");             /* and a clock counting the time since it ended */
+    capk_notice n = { "Time's up", text, st.t_end, 0, 1, (int)(left / SEC), notice_icon() };
+    if (left > SEC && capk_notify(app, N_TIMER, &n) == 0) LOGI("timer: alert posted");
+}
+
+/* the app leaves the screen: what runs goes on as notifications; back: they go */
+static void on_life(int resumed)
+{
+    int64_t t = now();
+    if (resumed) {
+        capk_notify_cancel(app, N_TIMER);
+        capk_notify_cancel(app, N_STOPWATCH);
+        if (st.t_state == T_DONE) ring(t < st.t_end + RING_FOR);
+        return;
+    }
+    if (st.sw_running) {
+        capk_notice n = { "Stopwatch", NULL, st.sw_start, 0, 0, 0, notice_icon() };
+        capk_notify(app, N_STOPWATCH, &n);
+    }
+    char left[32];
+    if (st.t_state == T_RUNNING) {
+        strcpy(left, "of ");
+        fmt(left + 3, sizeof left - 3, st.t_set, 0);
+        capk_notice n = { "Timer", left, st.t_end, 1, 0, 0, notice_icon() };
+        capk_notify(app, N_TIMER, &n);
+    } else if (st.t_state == T_PAUSED) {
+        fmt(left, sizeof left, st.t_left, 0);
+        strcat(left, " left");
+        capk_notice n = { "Timer paused", left, 0, 0, 0, 0, notice_icon() };
+        capk_notify(app, N_TIMER, &n);
+    } else if (st.t_state == T_DONE && ringing) {
+        /* left while ringing: the ring stops, and a quiet notice stays. Not the alert, whose
+           full-screen intent would bring the app straight back */
+        ring(0);
+        fmt(left, sizeof left, st.t_set, 0);
+        strcat(left, " timer");
+        capk_notice n = { "Time's up", left, st.t_end, 0, 0, 0, notice_icon() };
+        capk_notify(app, N_TIMER, &n);
+    }
+}
+
+/* the first start of either: ask to show notifications (Android 13+) */
+static void ask_to_notify(void)
+{
+    capk_permission(app, "android.permission.POST_NOTIFICATIONS", 1);
+}
+
 /* ------------------------------------------------------------------ actions */
 
 static void sw_start_stop(void)
 {
     int64_t t = now();
     if (st.sw_running) { st.sw_stopped = t - st.sw_start; st.sw_running = 0; }
-    else { st.sw_start = t - st.sw_stopped; st.sw_running = 1; }
+    else { st.sw_start = t - st.sw_stopped; st.sw_running = 1; ask_to_notify(); }
     save();
 }
 
@@ -172,11 +259,12 @@ static void t_start_pause(void)
     if (st.t_state == T_RUNNING) {
         st.t_left = st.t_end - t;
         st.t_state = T_PAUSED;
-        arm(end_fd, 0, 0);
+        set_end(0);
     } else if (st.t_set > 0) {
         st.t_end = t + (st.t_state == T_PAUSED ? st.t_left : st.t_set);
         st.t_state = T_RUNNING;
-        arm(end_fd, st.t_end, 0);
+        set_end(st.t_end);
+        ask_to_notify();
     }
     save();
 }
@@ -184,8 +272,10 @@ static void t_start_pause(void)
 static void t_reset(void)
 {
     st.t_state = T_IDLE;
-    arm(end_fd, 0, 0);
+    set_end(0);
     ring(0);
+    capk_notify_cancel(app, N_TIMER);
+    capk_lock_screen(app, 0);
     save();
 }
 
@@ -439,6 +529,7 @@ static int timer_fd(ALooper_callbackFunc cb)
 void app_init(capk_app *a)
 {
     app = a;
+    capk_on_lifecycle(on_life);
     if (end_fd < 0) {                   /* once per process: app_init runs at each onCreate */
         end_fd = timer_fd(on_end);
         ring_fd = timer_fd(on_ring_tick);
@@ -468,8 +559,9 @@ void app_init(capk_app *a)
     free(saved);
     if (st.t_state == T_RUNNING) {
         if (t >= st.t_end) expire();    /* it ended while the app was not running */
-        else arm(end_fd, st.t_end, 0);
+        else set_end(st.t_end);
     } else if (st.t_state == T_DONE) {
+        capk_lock_screen(a, 1);         /* before the window: opened by the alert, show there */
         ring(t < st.t_end + RING_FOR);
     }
 }

@@ -66,7 +66,11 @@ mode and it updates at once; drag to scroll.
 when it runs out. The countdown's end is a `timerfd` on the main thread's `ALooper`, so it
 fires whether or not anything is drawing. Times are `CLOCK_BOOTTIME` instants saved to a file
 at each change: a running stopwatch or timer keeps going while the app is closed or killed,
-and through the phone's sleep.
+and through the phone's sleep. Away from the app, what runs shows as a notification with a
+clock the system keeps going, a status bar chip on Android 16+. When the countdown ends in
+the background, an alert notification rings, and on the lock screen opens the app.
+
+![the timer in the status bar](docs/timer-chip.png)
 
 ![timer](docs/timer.png)
 
@@ -237,6 +241,20 @@ To wake up later without drawing, add a file descriptor to the main thread's loo
 A `timerfd` (`<sys/timerfd.h>`) on `CLOCK_BOOTTIME` makes a timer that also counts while the
 phone sleeps; `apps/timer` uses one for its countdown and one for its ring.
 
+Once the app leaves the screen, Android freezes its process within a minute or so, and its
+looper waits too. `capk_wake_at(a, when)` sets an exact alarm that thaws the process at `when`,
+so a timerfd due then runs on time. With no Java code the app has no receiver of its own, so
+the alarm's broadcast goes to a framework class that ignores it,
+`android.appwidget.AppWidgetProvider`, declared as a `<receiver>` in the manifest: the
+broadcast is what wakes the app. A process that Android killed meanwhile stays down, and so
+does its native code, until the user opens the app again. An alarm cannot open the app
+either: Android 13+ blocks activity starts from the background, except a notification's
+full-screen intent, which the system sends.
+
+`capk_on_lifecycle(fn)` calls `fn(1)` at each resume and `fn(0)` at each pause, for work to do
+when the app comes and goes. The process can also outlive its activity (Back closes it): then
+`a->activity` is NULL, files still work, and so do notifications.
+
 `capk_audio_start(a, channels, fill, user)` opens a low-latency AAudio stream; `fill` writes
 float samples on AAudio's own thread. The runtime stops the stream on pause, starts it on
 resume, and reopens it when the output device changes. `apps/keys` shows how to share state
@@ -262,6 +280,14 @@ key event types) and `capk_keyboard`, whose text arrives as UTF-8; `a->keyboard_
 `a->keyboard_height` follow the keyboard, also when the user closes it. The runtime also asks the
 window for its real insets, so `a->safe_top`, `safe_bottom`, `safe_left` and `safe_right` fit
 the status bar, navigation bar and camera cutout. `apps/pad` uses them all.
+
+`capk_notify(a, id, &notice)` posts a notification: a title and text, a clock the system draws
+(counting up from a time, or down to one), and either quiet and ongoing (asking for a status
+bar chip on Android 16+) or an alert, which rings with the alarm sound until seen and opens
+the app over the lock screen (`capk_lock_screen` lets it show there). Its status bar icon is a
+canvas the app draws. `capk_permission` checks a runtime permission, and asks for it:
+notifications need `POST_NOTIFICATIONS` from Android 13. `apps/timer` uses them; see its
+manifest for the permissions.
 
 For the network, add `<uses-permission android:name="android.permission.INTERNET"/>` to the
 manifest. `capk_http_get(a, "http://...", fn, user)` does the request on a worker thread and
