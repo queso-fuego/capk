@@ -39,12 +39,20 @@ sound_start() {
     if [ -f "$PULSE_PID" ] && kill -0 "$(cat "$PULSE_PID")" 2>/dev/null; then
         return 0                        # already running (a second `start`)
     fi
-    rm -f "$sock" "$PULSE_PID"
+    rm -f "$sock" "$PULSE_PID" "$RT"/waydroid-pulse.log*     # newfile: would add .1, .2, ...
+    extra=
     case $mode in
-      # timer-based scheduling (the default; not tsched=0): it adapts the latency to each
+      # Timer-based scheduling (the default; not tsched=0): it adapts the latency to each
       # client, and Android asks for ~21 ms; fixed fragments underrun it, and the HAL then
-      # reopens its stream over and over and plays nothing
-      alsa) sink="module-alsa-sink device=${WAYDROID_ALSA_DEVICE:-default}" ;;
+      # reopens its stream over and over and plays nothing.
+      # No rewinds (a safeguard larger than any buffer): through dmix, whose buffer is 341 ms,
+      # a rewind could leave Android's sound playing a whole buffer late while PulseAudio
+      # reported 5 ms. Without rewinds a stream cannot skip the silence already queued, so
+      # suspend the idle sink: a new stream then starts on an empty buffer. Underruns at
+      # each resume would otherwise raise the sink's minimum latency for good.
+      alsa) sink="module-alsa-sink device=${WAYDROID_ALSA_DEVICE:-default}"
+            sink="$sink rewind_safeguard=4194304 fixed_latency_range=yes"
+            extra="module-suspend-on-idle timeout=1" ;;
       null) sink="module-null-sink" ;;
       none) python3 -I -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$sock"
             echo "no sound: placeholder socket $sock"
@@ -54,7 +62,7 @@ sound_start() {
     command -v pulseaudio >/dev/null || die "WAYDROID_SOUND=$mode needs pulseaudio"
     nohup pulseaudio -n --daemonize=no --use-pid-file=no --exit-idle-time=-1 \
         --log-target=newfile:"$RT/waydroid-pulse.log" \
-        -L "$sink sink_name=waydroid" \
+        -L "$sink sink_name=waydroid" ${extra:+-L "$extra"} \
         -L "module-native-protocol-unix socket=$sock auth-anonymous=1" >/dev/null 2>&1 &
     echo $! > "$PULSE_PID"
     i=0

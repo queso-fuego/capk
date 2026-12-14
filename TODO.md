@@ -13,8 +13,13 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       (recording); an automated test that records the null sink and checks the pitch.
 - [x] **Sensors**: `<android/sensor.h>` and `capk_sensor_start()`, events on the main
       thread's ALooper, off while paused. Waydroid has none.
-- [ ] **Waydroid sound delay**: the PulseAudio sink reports ~340 ms of latency through dmix;
-      try a smaller ALSA buffer (or `fragment_size`/`tsched_buffer_size` on the sink).
+- [x] **Waydroid sound delay**: touch to speaker was ~400 ms (timed with a microphone).
+      PulseAudio's rewinds into dmix (341 ms buffer) left Android's sound a whole buffer late
+      while it reported 5 ms; `scripts/waydroid.sh` now turns rewinds off and suspends the idle
+      sink. The AAudio buffer also starts at one burst and grows on underruns
+      (`runtime/audio.c`): 1080 frames here instead of 1920. Now ~60 ms. Most of the rest is
+      Waydroid's HAL (`audio.primary.waydroid.so`): a hardcoded 1024-frame period, so no fast
+      mixer. Later: check the AAudio tuner on the phone (MMAP).
 - [x] **Launcher icon**: `icon.c` draws it at build time (`tools/mkicon.c`, `tools/png.c`);
       `tools/arsc.c` writes the resource table for an adaptive icon. Later, maybe: a
       monochrome layer for Android 13's themed icons.
