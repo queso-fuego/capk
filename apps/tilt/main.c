@@ -111,6 +111,7 @@ static void on_accel(capk_app *a, const ASensorEvent *e)
 void app_init(capk_app *a)
 {
     have_sensor = capk_sensor_start(a, ASENSOR_TYPE_ACCELEROMETER, 1000000 / 60, on_accel) == 0;
+    LOGI("tilt: %s", have_sensor ? "accelerometer" : "no accelerometer, drag to tilt");
     tilt_x = tilt_y = 0;
     if (capk_keep(a, &kept, sizeof kept) && (kept.count < 0 || kept.count > MAX_MARBLES))
         kept.count = 0;

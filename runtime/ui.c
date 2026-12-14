@@ -2,6 +2,7 @@
  * an app works out its boxes from the screen size each time it draws and again when it
  * handles a touch, so nothing here keeps state. */
 #include "capk.h"
+#include <stdio.h>
 
 int capk_dp(const capk_app *a, float dp)
 {
@@ -37,8 +38,26 @@ void capk_text_center(capk_canvas *c, capk_box b, int scale, uint32_t color, con
               color, s);
 }
 
+/* the buttons the last frame drew, for the device tests (capk.c's test mode lists them) */
+#define MAX_DRAWN 64
+static struct { capk_box b; char label[32]; } drawn[MAX_DRAWN];
+static int ndrawn;
+void capk__ui_frame(void) { ndrawn = 0; }
+int capk__ui_drawn(int i, capk_box *b, const char **label)
+{
+    if (i < 0 || i >= ndrawn) return 0;
+    *b = drawn[i].b;
+    *label = drawn[i].label;
+    return 1;
+}
+
 void capk_button(capk_canvas *c, capk_box b, int scale, uint32_t bg, uint32_t fg, const char *label)
 {
+    if (ndrawn < MAX_DRAWN) {
+        drawn[ndrawn].b = b;
+        snprintf(drawn[ndrawn].label, sizeof drawn[ndrawn].label, "%s", label);
+        ndrawn++;
+    }
     capk_rect(c, b.x, b.y, b.w, b.h, bg);
     capk_text_center(c, b, scale, fg, label);
 }

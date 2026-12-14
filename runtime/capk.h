@@ -177,6 +177,8 @@ const char *capk_http_header(const capk_http_response *r, const char *name, char
    not link libaaudio). Registering the same function twice is harmless. */
 void capk__on_lifecycle(void (*fn)(int resumed));
 int  capk__read_insets(capk_app *a);
+void capk__ui_frame(void);                                /* ui.c: a frame starts */
+int  capk__ui_drawn(int i, capk_box *b, const char **label);  /* its i-th button, if any */
 
 /* supplied by the app */
 void app_init(capk_app *a);

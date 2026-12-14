@@ -179,6 +179,18 @@ it, and delete the two overlay files.
 - a fresh `mkkey` key signs hello.apk and checkapk verifies it (mkkey also self-checks the key
   with a sign/verify round trip before writing anything)
 
+On a device (Waydroid, or an unlocked phone), with `ANDROID_SERIAL` set:
+
+    make -C tests device                # every app; ONLY="pad fetch" for some
+
+`tests/device_test.c` installs each app and uses it through adb: taps, swipes and typing; a
+restart after its process is killed in the background (the state must come back); for fetch, a
+page from a server in the test, reached through `adb reverse`. It checks screenshots (did this
+part of the screen change, or stay the same) and the app's log, and keeps the screenshots, a
+quarter size, in `tests/build/shots/`. To find buttons it sets `debug.capk.test=1`, in which
+the runtime answers F12 by logging the screen size, the insets and each button the last frame
+drew. About 80 seconds on Waydroid.
+
 ## New app
 Create `apps/NAME/{Makefile,AndroidManifest.xml,main.c}` (copy hello), implement
 `app_init`, `app_draw`, `app_input` (see `runtime/capk.h`). Drawing is on demand

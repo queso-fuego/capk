@@ -4,6 +4,7 @@ _Exit
 __assert2
 __errno
 __stack_chk_fail
+__system_property_get
 abort
 abs
 accept

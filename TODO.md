@@ -26,8 +26,9 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       thread. Later: TLS for https (a large job without a TLS library).
 - [x] **UI helpers** (`runtime/ui.c`): boxes, rows of cells, buttons, wrapped UTF-8 text; the
       apps use them instead of their own copies.
-- [ ] **Testing on a device**: `make -C tests device` installs each app under Waydroid, takes a
-      screenshot with `adb exec-out screencap` and checks some pixels.
+- [x] **Testing on a device**: `make -C tests device` installs and uses each app on Waydroid
+      (or a phone), checking screenshots and logs, restarts included. Later: rotation, and
+      sound (record Waydroid's null sink).
 - Later, maybe: EGL/GLES, the camera (`libcamera2ndk`), TrueType text, image decoding with
   `AImageDecoder` (API 30, above the current minSdk of 29).
 
@@ -37,7 +38,9 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
 - [x] **tilt**: marbles that roll toward the low side of the phone (accelerometer; drag to
       tilt without one)
 - [x] **keys**: on-screen piano and synthesizer (AAudio, multi-touch, hardware keyboard)
-- [x] **pad**: a scratch pad for text, showing the JNI helpers
+- [x] **pad**: a scratch pad for text, showing the JNI helpers. Bug: a BACK that closes the
+      keyboard goes to the hidden `EditText`, so pad still thinks the keyboard is up (watch
+      the IME insets instead)
 - [x] **fetch**: fetches an http:// address and shows the response
 - [ ] **devinfo**: screen density, SDK version, orientation, screen size, ABI (`AConfiguration`)
 - [ ] **stopwatch/timer**: lifecycle, larger text, timers with `ALooper_addFd` and timerfd

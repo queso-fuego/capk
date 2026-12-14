@@ -4,6 +4,7 @@
 #include <android/looper.h>
 #include <android/configuration.h>
 #include <android/choreographer.h>
+#include <sys/system_properties.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -25,6 +26,8 @@ static int frame_posted;      /* a choreographer callback is outstanding */
 static int64_t last_frame_ns;
 static intptr_t frame_gen;    /* bumped per activity: stale callbacks are ignored */
 static void (*lifecycle_hooks[4])(int resumed);
+static int test_mode;         /* debug.capk.test=1: F12 lists the screen (tests/device_test.c) */
+static unsigned frames;       /* drawn by this process */
 static void *keep_ptr;        /* capk_keep's struct */
 static size_t keep_size;
 static void *saved_copy;      /* the state onCreate received, until capk_keep takes it */
@@ -75,7 +78,9 @@ static void draw_now(void)
     capk_canvas c = { b.bits, b.width, b.height, b.stride };
     app.width = b.width;
     app.height = b.height;
+    capk__ui_frame();
     app_draw(&app, &c);
+    frames++;
     ANativeWindow_unlockAndPost(app.window);
 }
 
@@ -138,6 +143,18 @@ static int on_redraw_fd(int fd, int events, void *data)
 
 /* ------------------------------------------------------------------ input */
 
+/* test mode: describe the screen in the log, for tests/device_test.c to read */
+static void list_screen(void)
+{
+    LOGI("test: screen %d %d dpi %d insets %d %d %d %d frames %u", app.width, app.height,
+         app.dpi, app.safe_top, app.safe_bottom, app.safe_left, app.safe_right, frames);
+    capk_box b;
+    const char *label;
+    for (int i = 0; capk__ui_drawn(i, &b, &label); i++)
+        LOGI("test: button %d %d %d %d %s", b.x, b.y, b.w, b.h, label);
+    LOGI("test: end");
+}
+
 /* data is the queue itself: each instance's queue is drained, whichever is current */
 static int on_input_fd(int fd, int events, void *data)
 {
@@ -146,6 +163,12 @@ static int on_input_fd(int fd, int events, void *data)
     AInputEvent *ev = NULL;
     while (AInputQueue_getEvent(q, &ev) >= 0) {
         if (AInputQueue_preDispatchEvent(q, ev)) continue;
+        if (test_mode && AInputEvent_getType(ev) == AINPUT_EVENT_TYPE_KEY
+            && AKeyEvent_getKeyCode(ev) == AKEYCODE_F12) {
+            if (AKeyEvent_getAction(ev) == AKEY_EVENT_ACTION_DOWN) list_screen();
+            AInputQueue_finishEvent(q, ev, 1);
+            continue;
+        }
         int handled = app_input(&app, ev);
         AInputQueue_finishEvent(q, ev, handled);
     }
@@ -179,7 +202,8 @@ static void onPause(ANativeActivity *a)
 static void *onSaveInstanceState(ANativeActivity *a, size_t *out_size)
 {
     *out_size = 0;
-    if (a != app.activity || !keep_ptr) return NULL;
+    if (a != app.activity) return NULL;
+    if (!keep_ptr) { LOGI("onSaveInstanceState: nothing kept"); return NULL; }
     keep_header h = { KEEP_MAGIC, (uint32_t)keep_size };
     unsigned char *d = malloc(sizeof h + keep_size);
     if (!d) { LOGE("no memory to save the state"); return NULL; }
@@ -297,6 +321,9 @@ void ANativeActivity_onCreate(ANativeActivity *activity, void *saved, size_t sav
     last_frame_ns = 0;
     redraw_pending = 0;
     app.activity = activity;
+    char prop[PROP_VALUE_MAX] = "";
+    test_mode = __system_property_get("debug.capk.test", prop) > 0 && prop[0] == '1';
+    if (test_mode) LOGI("test mode: F12 lists the screen");
     keep_ptr = NULL;              /* app_init calls capk_keep again */
     keep_size = 0;
     free(saved_copy);             /* the saved state is only valid during this call: copy it */

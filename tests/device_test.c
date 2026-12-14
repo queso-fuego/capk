@@ -1,0 +1,609 @@
+/* The apps on a device, through adb: Waydroid (or a phone, unlocked). Each app is installed,
+ * started and used with `input tap` / `input swipe` / `input text`, and checked with
+ * screenshots, compared before and after, and with its log. Nothing here knows an app's
+ * colors: a check is "this part of the screen changed" or "did not change".
+ *
+ * The runtime's test mode (setprop debug.capk.test 1) makes F12 log the screen size, insets
+ * and each button the last frame drew, with its label, so buttons are found by name.
+ *
+ *   device_test TOP [APP...]   TOP: the capk directory (apps/NAME/build/NAME.apk); the
+ *                              apps named, or all of them. The screenshots are kept, a
+ *                              quarter size, in TOP/tests/build/shots/NN-APP.ppm
+ * Environment: ADB (default adb), ANDROID_SERIAL as for adb. */
+#include <arpa/inet.h>
+#include <errno.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+static const char *adb = "adb", *top, *shots_dir;  /* every screenshot, a quarter size */
+static int failures, checks;
+static const char *app_name = "";
+
+#define CHECK(cond, ...) do { checks++; if (!(cond)) { failures++; \
+    printf("FAIL %s: ", app_name); printf(__VA_ARGS__); printf("  (%s:%d)\n", __FILE__, __LINE__); } } while (0)
+
+static void msleep(int ms)
+{
+    struct timespec t = { ms / 1000, (long)(ms % 1000) * 1000000 };
+    nanosleep(&t, NULL);
+}
+
+/* ------------------------------------------------------------------ adb */
+
+static void vcommand(char *cmd, size_t n, const char *fmt, va_list ap)
+{
+    int k = snprintf(cmd, n, "%s ", adb);
+    vsnprintf(cmd + k, n - (size_t)k, fmt, ap);
+}
+
+/* run adb with these arguments, output thrown away; its exit status */
+static int sh(const char *fmt, ...)
+{
+    char cmd[4096];
+    va_list ap;
+    va_start(ap, fmt);
+    vcommand(cmd, sizeof cmd - 32, fmt, ap);
+    va_end(ap);
+    strcat(cmd, " >/dev/null 2>&1");
+    int r = system(cmd);
+    return WIFEXITED(r) ? WEXITSTATUS(r) : -1;
+}
+
+/* run adb, return its output (malloc'd, 0-terminated, size in *size) */
+static char *out(size_t *size, const char *fmt, ...)
+{
+    char cmd[4096];
+    va_list ap;
+    va_start(ap, fmt);
+    vcommand(cmd, sizeof cmd - 16, fmt, ap);
+    va_end(ap);
+    strcat(cmd, " 2>/dev/null");
+    FILE *p = popen(cmd, "r");
+    size_t n = 0, cap = 1 << 16;
+    char *d = malloc(cap);
+    if (p && d) {
+        size_t k;
+        while ((k = fread(d + n, 1, cap - n - 1, p)) > 0) {
+            n += k;
+            if (cap - n < 2) {
+                char *e = realloc(d, cap *= 2);
+                if (!e) break;
+                d = e;
+            }
+        }
+    }
+    if (p) pclose(p);
+    if (!d) { fprintf(stderr, "out of memory\n"); exit(2); }
+    d[n] = 0;
+    if (size) *size = n;
+    return d;
+}
+
+static int log_has(const char *text)
+{
+    char *log = out(NULL, "logcat -d -s capk:I");
+    int r = strstr(log, text) != NULL;
+    free(log);
+    return r;
+}
+
+static int wait_log(const char *text, int ms)
+{
+    for (int t = 0; t < ms; t += 200) {
+        if (log_has(text)) return 1;
+        msleep(200);
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ the screen */
+
+typedef struct { int x, y, w, h; } box;
+typedef struct {
+    int w, h, dpi, top, bottom, left, right;
+    unsigned frames;
+    int n;
+    box b[64];
+    char label[64][32];
+} screen;
+
+static int count(const char *s, const char *what)
+{
+    int n = 0;
+    for (; (s = strstr(s, what)); s++) n++;
+    return n;
+}
+
+/* F12 in test mode: the app lists its screen in the log (which is left as it is: other
+   checks read it). The new list is the one after those already there. */
+static int list(screen *s)
+{
+    memset(s, 0, sizeof *s);
+    char *log = out(NULL, "logcat -d -s capk:I");
+    int before = count(log, "test: end");
+    free(log);
+    sh("shell input keyevent F12");
+    for (int t = 0; t < 5000; t += 200) {
+        log = out(NULL, "logcat -d -s capk:I");
+        char *p = log;
+        for (int i = 0; i < before && p; i++) if ((p = strstr(p, "test: end"))) p++;
+        p = p ? strstr(p, "test: screen ") : NULL;
+        if (p && strstr(p, "test: end")) {
+            sscanf(p, "test: screen %d %d dpi %d insets %d %d %d %d frames %u", &s->w, &s->h,
+                   &s->dpi, &s->top, &s->bottom, &s->left, &s->right, &s->frames);
+            for (char *q = p; (q = strstr(q, "test: button ")) && s->n < 64; q++) {
+                box *b = &s->b[s->n];
+                int used = 0;
+                if (sscanf(q, "test: button %d %d %d %d %n", &b->x, &b->y, &b->w, &b->h, &used) == 4) {
+                    size_t k = strcspn(q + used, "\r\n");
+                    snprintf(s->label[s->n], sizeof s->label[0], "%.*s", (int)k, q + used);
+                    s->n++;
+                }
+            }
+            free(log);
+            return 0;
+        }
+        free(log);
+        msleep(200);
+    }
+    return -1;
+}
+
+static int button(const screen *s, const char *label, box *b)
+{
+    for (int i = 0; i < s->n; i++)
+        if (!strcmp(s->label[i], label)) { *b = s->b[i]; return 1; }
+    return 0;
+}
+
+static int dp(const screen *s, int v) { return v * s->dpi / 160; }
+
+static void tap(int x, int y) { sh("shell input tap %d %d", x, y); }
+static void tap_box(box b) { tap(b.x + b.w / 2, b.y + b.h / 2); }
+
+/* tap the button with this label; 0 if there is none */
+static int press(const char *label)
+{
+    screen s;
+    box b;
+    if (list(&s) || !button(&s, label, &b)) return 0;
+    tap_box(b);
+    msleep(400);
+    return 1;
+}
+
+typedef struct { int w, h; uint32_t *px; } shot;  /* 0xRRGGBB */
+
+/* a screenshot. screencap writes a file: on Waydroid it also prints a driver warning on
+   stdout, which would mix with the image if it went there */
+static shot take(void)
+{
+    shot s = { 0, 0, NULL };
+    sh("shell screencap /data/local/tmp/capk-test.raw");
+    size_t n;
+    unsigned char *d = (unsigned char *)out(&n, "exec-out cat /data/local/tmp/capk-test.raw");
+    if (n >= 16) {
+        uint32_t w = d[0] | d[1] << 8 | d[2] << 16 | (uint32_t)d[3] << 24;
+        uint32_t h = d[4] | d[5] << 8 | d[6] << 16 | (uint32_t)d[7] << 24;
+        size_t header = n - (size_t)w * h * 4;
+        if (w && h && w < 10000 && h < 10000 && (header == 12 || header == 16)) {
+            s.px = malloc((size_t)w * h * sizeof *s.px);
+            for (size_t i = 0; s.px && i < (size_t)w * h; i++) {
+                const unsigned char *p = d + header + 4 * i;       /* R, G, B, A */
+                s.px[i] = (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
+            }
+            if (s.px) { s.w = (int)w; s.h = (int)h; }
+        }
+    }
+    free(d);
+    if (!s.px) { printf("FAIL: no screenshot\n"); failures++; return s; }
+    static int taken;
+    char path[512];
+    snprintf(path, sizeof path, "%s/%02d-%s.ppm", shots_dir, ++taken, app_name);
+    FILE *f = fopen(path, "wb");
+    if (f) {
+        fprintf(f, "P6\n%d %d\n255\n", s.w / 4, s.h / 4);
+        for (int y = 0; y < s.h / 4 * 4; y += 4)
+            for (int x = 0; x < s.w / 4 * 4; x += 4) {
+                uint32_t c = s.px[(size_t)y * s.w + x];
+                unsigned char rgb[3] = { (unsigned char)(c >> 16), (unsigned char)(c >> 8), (unsigned char)c };
+                fwrite(rgb, 1, 3, f);
+            }
+        fclose(f);
+    }
+    return s;
+}
+
+static uint32_t at(const shot *s, int x, int y)
+{
+    if (!s->px || x < 0 || y < 0 || x >= s->w || y >= s->h) return 0xff000000u;
+    return s->px[(size_t)y * s->w + x];
+}
+
+/* how many pixels of r differ between a and b */
+static long changed(const shot *a, const shot *b, box r)
+{
+    long n = 0;
+    for (int y = r.y; y < r.y + r.h; y++)
+        for (int x = r.x; x < r.x + r.w; x++)
+            n += at(a, x, y) != at(b, x, y);
+    return n;
+}
+
+static box around(int x, int y, int r) { box b = { x - r, y - r, 2 * r, 2 * r }; return b; }
+
+/* ------------------------------------------------------------------ apps */
+
+static char pkg[64];
+
+/* install and start an app afresh; its screen once it has drawn */
+static int start(const char *name, screen *s)
+{
+    app_name = name;
+    snprintf(pkg, sizeof pkg, "org.capk.%s", name);
+    printf("%-7s ", name);
+    fflush(stdout);
+    if (sh("install -r %s/apps/%s/build/%s.apk", top, name, name)) {
+        printf("\nFAIL %s: cannot install\n", name);
+        failures++;
+        return -1;
+    }
+    sh("shell am force-stop %s", pkg);
+    sh("logcat -b all -c");
+    sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
+       "-n %s/android.app.NativeActivity", pkg);
+    for (int t = 0; t < 10000; t += 500) {
+        if (!list(s) && s->w > 0 && s->frames > 0) { msleep(500); return 0; }
+        msleep(500);
+    }
+    printf("\nFAIL %s: no frame drawn (is test mode on, the screen awake?)\n", name);
+    failures++;
+    return -1;
+}
+
+/* Home, the process killed in the background, then started again from the launcher:
+   Android restarts it with its saved state */
+static int restart(screen *s)
+{
+    sh("logcat -c");
+    sh("shell input keyevent HOME");
+    int saved = wait_log("onSaveInstanceState", 5000);
+    sh("shell am kill %s", pkg);
+    msleep(500);
+    char *pid = out(NULL, "shell pidof %s", pkg);
+    int killed = !*pid;
+    free(pid);
+    sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
+       "-n %s/android.app.NativeActivity", pkg);
+    int restarted = wait_log("onCreate", 10000);
+    CHECK(saved && killed && restarted, "restart: saved %d, killed %d, restarted %d", saved,
+          killed, restarted);
+    msleep(800);
+    return list(s);
+}
+
+/* the app is still running and nothing crashed */
+static void finish(void)
+{
+    char *pid = out(NULL, "shell pidof %s", pkg);
+    CHECK(*pid, "the process is gone");
+    free(pid);
+    char *crash = out(NULL, "logcat -d -b crash");
+    CHECK(!strstr(crash, pkg) && !strstr(crash, "Fatal signal"), "crash log:\n%.600s", crash);
+    free(crash);
+    sh("shell am force-stop %s", pkg);
+    printf("done\n");
+}
+
+static void test_hello(void)
+{
+    screen s;
+    if (start("hello", &s)) return;
+    shot a = take();
+    int x = s.w / 2, y = s.h * 3 / 4;
+    tap(x, y);
+    msleep(500);
+    shot b = take();
+    CHECK(changed(&a, &b, around(x, y, dp(&s, 10))) > dp(&s, 10) * dp(&s, 10), "a tap draws a circle");
+    restart(&s);
+    CHECK(log_has("hello from C! (restarted)"), "the tap count is restored");
+    free(a.px); free(b.px);
+    finish();
+}
+
+static void test_bounce(void)
+{
+    screen s;
+    if (start("bounce", &s)) return;
+    box below = { 0, s.h / 3, s.w, s.h * 2 / 3 - s.bottom };     /* the balls' part */
+    box all = { 0, s.top, s.w, s.h - s.top - s.bottom };         /* all but the status bar */
+    shot a = take();
+    msleep(150);
+    shot b = take();
+    CHECK(changed(&a, &b, below) > 0, "the balls move");
+    tap(s.w / 2, s.top + dp(&s, 4));                             /* the bar: pause */
+    msleep(500);
+    shot c = take();
+    msleep(300);
+    shot d = take();
+    CHECK(changed(&c, &d, all) == 0, "paused: %ld pixels changed", changed(&c, &d, all));
+    tap(s.w / 2, s.top + dp(&s, 4));
+    restart(&s);
+    CHECK(log_has("bounce: init, restarted"), "the balls are restored");
+    free(a.px); free(b.px); free(c.px); free(d.px);
+    finish();
+}
+
+static void test_paint(void)
+{
+    screen s;
+    box clear;
+    if (start("paint", &s)) return;
+    if (!button(&s, "CLEAR", &clear) || !button(&s, "UNDO", &(box){0})) {
+        CHECK(0, "no CLEAR and UNDO buttons");
+        finish();
+        return;
+    }
+    tap_box(clear);                       /* a picture from before, if any */
+    msleep(400);
+    int y0 = clear.y + clear.h + dp(&s, 8);
+    box canvas = { 0, y0, s.w, s.h - s.bottom - y0 };
+    int cy = y0 + canvas.h / 2;
+    shot a = take();
+    sh("shell input swipe %d %d %d %d 300", s.w / 4, cy, s.w * 3 / 4, cy);
+    msleep(500);
+    shot b = take();
+    box line = { s.w / 4 + dp(&s, 10), cy - 1, s.w / 2 - dp(&s, 20), 3 };
+    CHECK(changed(&a, &b, line) > line.w * line.h * 9 / 10, "a swipe draws a line: %ld of %d",
+          changed(&a, &b, line), line.w * line.h);
+    restart(&s);
+    shot c = take();
+    CHECK(changed(&b, &c, canvas) == 0, "the picture is loaded again: %ld pixels differ",
+          changed(&b, &c, canvas));
+    CHECK(press("CLEAR"), "no CLEAR button after the restart");
+    shot d = take();
+    CHECK(changed(&a, &d, canvas) == 0, "CLEAR empties the canvas: %ld pixels differ",
+          changed(&a, &d, canvas));
+    free(a.px); free(b.px); free(c.px); free(d.px);
+    finish();
+}
+
+static void test_tilt(void)
+{
+    screen s;
+    if (start("tilt", &s)) return;
+    int still = log_has("no accelerometer");     /* marbles roll only with a sensor */
+    CHECK(press("CLEAR"), "no CLEAR button");
+    box board = { 0, s.top + dp(&s, 60), s.w, s.h - s.top - s.bottom - dp(&s, 60) };
+    shot a = take();
+    int xs[3] = { s.w / 4, s.w * 3 / 4, s.w / 2 }, ys[3] = { s.h / 3, s.h / 2, s.h * 3 / 4 };
+    for (int i = 0; i < 3; i++) tap(xs[i], ys[i]);
+    msleep(500);
+    shot b = take();
+    if (still)
+        for (int i = 0; i < 3; i++)
+            CHECK(changed(&a, &b, around(xs[i], ys[i], dp(&s, 4))) > 0, "no marble at tap %d", i + 1);
+    else
+        CHECK(changed(&a, &b, board) > 0, "no marbles");
+    restart(&s);
+    shot c = take();
+    if (still)
+        CHECK(changed(&b, &c, board) == 0, "the marbles are restored: %ld pixels differ",
+              changed(&b, &c, board));
+    CHECK(press("CLEAR"), "no CLEAR button after the restart");
+    shot d = take();
+    CHECK(changed(&a, &d, board) == 0, "CLEAR empties the board: %ld pixels differ",
+          changed(&a, &d, board));
+    free(a.px); free(b.px); free(c.px); free(d.px);
+    finish();
+}
+
+static void test_keys(void)
+{
+    screen s;
+    box sine, saw;
+    if (start("keys", &s)) return;
+    if (!button(&s, "SINE", &sine) || !button(&s, "SAW", &saw)) {
+        CHECK(0, "no SINE and SAW buttons");
+        finish();
+        return;
+    }
+    tap_box(sine);
+    msleep(400);
+    shot a = take();
+    uint32_t on = at(&a, sine.x + 2, sine.y + 2), off = at(&a, saw.x + 2, saw.y + 2);
+    CHECK(on != off, "the selected wave looks different");
+    tap_box(saw);
+    msleep(400);
+    shot b = take();
+    CHECK(at(&b, saw.x + 2, saw.y + 2) == on && at(&b, sine.x + 2, sine.y + 2) == off,
+          "tapping SAW selects it");
+    restart(&s);
+    shot c = take();
+    CHECK(at(&c, saw.x + 2, saw.y + 2) == on, "SAW is still selected after the restart");
+    free(a.px); free(b.px); free(c.px);
+    finish();
+}
+
+static void test_pad(void)
+{
+    screen s;
+    box kb;
+    if (start("pad", &s)) return;
+    if (!button(&s, "KEYBOARD", &kb)) { CHECK(0, "no KEYBOARD button"); finish(); return; }
+    CHECK(press("CLEAR"), "no CLEAR button");
+    box text = { 0, s.top + dp(&s, 64), s.w, kb.y - dp(&s, 16) - s.top - dp(&s, 64) };
+    shot a = take();
+    tap_box(kb);                                    /* the on-screen keyboard: type into it */
+    msleep(1000);
+    sh("shell input text capk%%stest");
+    msleep(500);
+    tap_box(kb);                                    /* and away again */
+    msleep(600);
+    shot b = take();
+    CHECK(changed(&a, &b, text) > 0, "typed text shows");
+    CHECK(press("COPY") && press("PASTE"), "no COPY or PASTE button");
+    shot c = take();
+    CHECK(changed(&b, &c, text) > 0, "pasted text shows");
+    restart(&s);
+    shot d = take();
+    CHECK(changed(&c, &d, text) == 0, "the text is loaded again: %ld pixels differ",
+          changed(&c, &d, text));
+    CHECK(press("CLEAR"), "no CLEAR button after the restart");
+    shot e = take();
+    CHECK(changed(&a, &e, text) == 0, "CLEAR empties the text: %ld pixels differ",
+          changed(&a, &e, text));
+    free(a.px); free(b.px); free(c.px); free(d.px); free(e.px);
+    finish();
+}
+
+/* fetch gets its pages from this server, on the host's 127.0.0.1, which adb reverse
+   makes the device's 127.0.0.1 too */
+static int requests;
+static char request[1024];
+static const char page[] = "capk device test\nline two\nline three\n";
+
+static void *server(void *arg)
+{
+    int ls = *(int *)arg;
+    for (;;) {
+        int fd = accept(ls, NULL, NULL);
+        if (fd < 0) return NULL;
+        char buf[1024];
+        size_t n = 0;
+        ssize_t k;
+        while (n < sizeof buf - 1 && (k = recv(fd, buf + n, sizeof buf - 1 - n, 0)) > 0) {
+            n += (size_t)k;
+            buf[n] = 0;
+            if (strstr(buf, "\r\n\r\n")) break;
+        }
+        buf[n] = 0;
+        memcpy(request, buf, n + 1);
+        char resp[512];
+        int len = snprintf(resp, sizeof resp, "HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n"
+                           "Content-Length: %zu\r\n\r\n%s", sizeof page - 1, page);
+        send(fd, resp, (size_t)len, MSG_NOSIGNAL);
+        close(fd);
+        __atomic_add_fetch(&requests, 1, __ATOMIC_SEQ_CST);
+    }
+}
+
+static int wait_requests(int n)
+{
+    for (int t = 0; t < 10000; t += 100) {
+        if (__atomic_load_n(&requests, __ATOMIC_SEQ_CST) >= n) return 1;
+        msleep(100);
+    }
+    return 0;
+}
+
+static void test_fetch(void)
+{
+    int ls = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in sa = { 0 };
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t len = sizeof sa;
+    if (ls < 0 || bind(ls, (struct sockaddr *)&sa, sizeof sa) || listen(ls, 4)
+        || getsockname(ls, (struct sockaddr *)&sa, &len)) {
+        printf("FAIL fetch: no server socket: %s\n", strerror(errno));
+        failures++;
+        return;
+    }
+    int port = ntohs(sa.sin_port);
+    pthread_t t;
+    pthread_create(&t, NULL, server, &ls);
+    pthread_detach(t);
+    if (sh("reverse tcp:%d tcp:%d", port, port)) {
+        printf("FAIL fetch: adb reverse failed\n");
+        failures++;
+        return;
+    }
+
+    screen s;
+    box go;
+    if (start("fetch", &s)) goto done;
+    if (!button(&s, "GO", &go) || !button(&s, "HEADERS", &(box){0})) {
+        CHECK(0, "no GO and HEADERS buttons");
+        finish();
+        goto done;
+    }
+    int y0 = go.y + go.h + dp(&s, 80);              /* under the status lines */
+    box body = { 0, y0, s.w, s.h - s.bottom - y0 };
+    shot a = take();
+    char keys[3 * 64 + 1] = "";
+    for (int i = 0; i < 64; i++) strcat(keys, "67 ");    /* DEL: the address there is erased */
+    sh("shell input keyevent %s", keys);
+    sh("shell input text http://127.0.0.1:%d/capk-test", port);
+    sh("shell input keyevent ENTER");
+    CHECK(wait_requests(1), "no request reached the server");
+    char want[128];
+    snprintf(want, sizeof want, "GET /capk-test HTTP/1.0\r\nHost: 127.0.0.1:%d\r\n", port);
+    CHECK(!strncmp(request, want, strlen(want)), "request [%.60s]", request);
+    msleep(800);
+    shot b = take();
+    CHECK(changed(&a, &b, body) > 0, "the page shows");
+    CHECK(press("HEADERS"), "no HEADERS button");
+    shot c = take();
+    CHECK(changed(&b, &c, body) > 0, "the headers show");
+    restart(&s);
+    CHECK(wait_requests(2), "no new request after the restart");
+    CHECK(list(&s) == 0 && button(&s, "BODY", &(box){0}), "the headers view is restored");
+    free(a.px); free(b.px); free(c.px);
+    finish();
+done:
+    sh("reverse --remove tcp:%d", port);
+    close(ls);
+}
+
+int main(int argc, char **argv)
+{
+    if (argc < 2) { fprintf(stderr, "usage: device_test CAPK_TOP [APP...]\n"); return 2; }
+    top = argv[1];
+    static char dir[512];
+    snprintf(dir, sizeof dir, "%s/tests/build/shots", top);
+    shots_dir = dir;
+    char cmd[600];
+    snprintf(cmd, sizeof cmd, "rm -rf '%s' && mkdir -p '%s'", dir, dir);
+    if (system(cmd)) { fprintf(stderr, "cannot make %s\n", dir); return 2; }
+    if (getenv("ADB")) adb = getenv("ADB");
+    char *state = out(NULL, "get-state");
+    if (strncmp(state, "device", 6)) {
+        printf("device: no device (adb get-state: %s); start Waydroid (scripts/waydroid.sh "
+               "start) and set ANDROID_SERIAL\n", *state ? state : "nothing");
+        return 1;
+    }
+    free(state);
+    char *model = out(NULL, "shell getprop ro.product.model");
+    model[strcspn(model, "\r\n")] = 0;
+    printf("device: %s\n", model);
+    free(model);
+    sh("shell setprop debug.capk.test 1");
+    sh("shell input keyevent WAKEUP");
+
+    static const struct { const char *name; void (*fn)(void); } tests[] = {
+        { "hello", test_hello }, { "bounce", test_bounce }, { "paint", test_paint },
+        { "tilt", test_tilt }, { "keys", test_keys }, { "pad", test_pad }, { "fetch", test_fetch },
+    };
+    for (size_t i = 0; i < sizeof tests / sizeof *tests; i++) {
+        int wanted = argc == 2;
+        for (int k = 2; k < argc; k++) wanted |= !strcmp(argv[k], tests[i].name);
+        if (wanted) tests[i].fn();
+    }
+
+    sh("shell setprop debug.capk.test 0");
+    sh("shell rm -f /data/local/tmp/capk-test.raw");
+    sh("shell input keyevent HOME");
+    if (failures) { printf("device: %d of %d checks failed\n", failures, checks); return 1; }
+    printf("device: all %d checks passed\n", checks);
+    return 0;
+}

@@ -15,6 +15,10 @@
 #
 #   device-syms  (not part of check: needs adb and the phone) every symbol listed in
 #                platform/lib/*.syms is exported by the phone's real library
+#   device       (not part of check: needs adb and Waydroid, or an unlocked phone) installs
+#                and uses each app: taps, swipes, typing, a restart after the process is
+#                killed, a page fetched from a server here; checked with screenshots and logs.
+#                ONLY="pad fetch" runs just those
 #
 # An app's directory name must equal its APP (apps/NAME/build/NAME.apk).
 TOP   := $(abspath ..)
@@ -132,6 +136,13 @@ device-syms: $(CHECK)
 	@for p in $(DEVLIBS); do $(ADB) pull $$p $(B)/device/ >/dev/null || exit 1; done
 	@for l in $(STUBLIBS); do $(CHECK) -l $(B)/device/$$l.so $(PLATFORM)/lib/$$l.syms || exit 1; done
 
+DEVICE_APPS := hello bounce paint tilt keys pad fetch
+$(B)/device_test: device_test.c | $(B)
+	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -D_GNU_SOURCE -o $@ $< -lpthread
+device: $(B)/device_test
+	@for a in $(DEVICE_APPS); do $(MAKE) -s -C $(TOP)/apps/$$a >$(B)/$$a.log 2>&1 || { cat $(B)/$$a.log; exit 1; }; done
+	@ADB=$(ADB) $< $(TOP) $(ONLY)
+
 # ---- apps
 app-%: $(CHECK) | $(B)
 	@$(MAKE) -s -C $(TOP)/apps/$* clean
@@ -156,4 +167,4 @@ tamper: app-hello
 clean:
 	rm -rf $(B)
 
-.PHONY: check kat gfx files net png platform platform-tc platform-abi device-syms tamper keygen clean
+.PHONY: check kat gfx files net png platform platform-tc platform-abi device-syms device tamper keygen clean
