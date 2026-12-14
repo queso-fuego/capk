@@ -18,11 +18,23 @@ static int channels, rate;
 static int wanted;                  /* between capk_audio_start and capk_audio_stop */
 static int resumed;
 static int reopen_pipe[2] = {-1, -1};
+/* latency tuning, owned by the data callback once the stream is open */
+static int32_t xruns, grow_step;
 
 static aaudio_data_callback_result_t on_data(AAudioStream *s, void *user, void *data,
                                              int32_t frames)
 {
-    (void)s; (void)user;
+    (void)user;
+    /* The buffer starts at one burst and grows by an eighth of one after each underrun. Two
+     * bursts would be safe everywhere but cost latency where the burst is not the mixer's
+     * period: Waydroid's mixer takes 1024 frames, a burst is 960, and 1080 is enough. */
+    int32_t x = AAudioStream_getXRunCount(s);
+    if (x > xruns) {
+        xruns = x;
+        int32_t size = AAudioStream_getBufferSizeInFrames(s) + grow_step;
+        if (size <= AAudioStream_getBufferCapacityInFrames(s))
+            AAudioStream_setBufferSizeInFrames(s, size);
+    }
     fill_fn(fill_user, data, frames, channels, rate);
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
@@ -71,9 +83,10 @@ static int open_stream(int want_channels)
     }
     channels = want_channels;
     rate = AAudioStream_getSampleRate(stream);
-    /* two bursts: the usual low-latency setting that still rides out scheduling jitter */
     int burst = AAudioStream_getFramesPerBurst(stream);
-    if (burst > 0) AAudioStream_setBufferSizeInFrames(stream, 2 * burst);
+    xruns = AAudioStream_getXRunCount(stream);
+    grow_step = burst >= 8 ? burst / 8 : 1;
+    if (burst > 0) AAudioStream_setBufferSizeInFrames(stream, burst);
     LOGI("audio: %d Hz, %d channels, burst %d, buffer %d frames, %s", rate, channels, burst,
          AAudioStream_getBufferSizeInFrames(stream),
          AAudioStream_getPerformanceMode(stream) == AAUDIO_PERFORMANCE_MODE_LOW_LATENCY
@@ -84,6 +97,9 @@ static int open_stream(int want_channels)
 static void apply(void)
 {
     if (!stream) return;
+    if (!(wanted && resumed) && AAudioStream_getState(stream) == AAUDIO_STREAM_STATE_STARTED)
+        LOGI("audio: stopping, buffer %d frames after %d underruns",
+             AAudioStream_getBufferSizeInFrames(stream), AAudioStream_getXRunCount(stream));
     aaudio_result_t r = wanted && resumed ? AAudioStream_requestStart(stream)
                                           : AAudioStream_requestStop(stream);
     if (r != AAUDIO_OK) LOGE("audio: start/stop: %s", AAudio_convertResultToText(r));
