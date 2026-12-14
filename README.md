@@ -62,6 +62,14 @@ mode and it updates at once; drag to scroll.
 
 ![devinfo](docs/devinfo.png)
 
+`apps/timer` is a stopwatch with laps and a countdown timer that beeps, vibrates and flashes
+when it runs out. The countdown's end is a `timerfd` on the main thread's `ALooper`, so it
+fires whether or not anything is drawing. Times are `CLOCK_BOOTTIME` instants saved to a file
+at each change: a running stopwatch or timer keeps going while the app is closed or killed,
+and through the phone's sleep.
+
+![timer](docs/timer.png)
+
 Each app draws its own launcher icon in C (`icon.c`), at build time:
 
 ![the launcher icons](docs/icons.png)
@@ -221,6 +229,13 @@ pointers in it and call `capk_keep(a, &state, sizeof state)` in `app_init`: the 
 the struct when Android asks (`onSaveInstanceState`), and `capk_keep` copies it back after a
 restart, returning 1. `apps/tilt` keeps its marbles this way and `apps/fetch` its address
 and scroll position. Test it with Home, then `adb shell am kill PACKAGE`, then the launcher.
+What must outlive the app being closed, like `apps/timer`'s running clocks, goes in a file
+instead.
+
+To wake up later without drawing, add a file descriptor to the main thread's looper:
+`ALooper_addFd(ALooper_forThread(), fd, ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, cb, NULL)`.
+A `timerfd` (`<sys/timerfd.h>`) on `CLOCK_BOOTTIME` makes a timer that also counts while the
+phone sleeps; `apps/timer` uses one for its countdown and one for its ring.
 
 `capk_audio_start(a, channels, fill, user)` opens a low-latency AAudio stream; `fill` writes
 float samples on AAudio's own thread. The runtime stops the stream on pause, starts it on

@@ -416,7 +416,7 @@ static void test_devinfo(void)
     box body = { 0, s.top + dp(&s, 60), s.w, s.h - s.top - s.bottom - dp(&s, 60) };
     shot a = take();
     uint32_t bar = at(&a, s.w / 2, s.top + dp(&s, 4));
-    CHECK(bar == 0x5a46a0, "the title bar is drawn: %06x", (unsigned)bar);     /* RGB(90, 70, 160) */
+    CHECK(bar == 0x5a46a0, "the title bar is drawn: %06x", (unsigned)bar);   /* RGB(90, 70, 160) */
     int x = s.w / 2, y0 = s.h * 3 / 4, y1 = s.h / 3;
     sh("shell input swipe %d %d %d %d 400", x, y0, x, y1);
     msleep(500);
@@ -428,6 +428,44 @@ static void test_devinfo(void)
     CHECK(changed(&a, &c, body) == 0, "dragging back shows the top again: %ld pixels differ",
           changed(&a, &c, body));
     free(a.px); free(b.px); free(c.px);
+    finish();
+}
+
+static void test_timer(void)
+{
+    screen s;
+    sh("shell pm clear org.capk.timer");          /* its state is in a file: start afresh */
+    if (start("timer", &s)) return;
+    box digits = { 0, s.top + dp(&s, 80), s.w, dp(&s, 100) };
+
+    CHECK(press("START"), "no START button");
+    msleep(500);
+    shot a = take();
+    msleep(700);
+    shot b = take();
+    CHECK(changed(&a, &b, digits) > 0, "the stopwatch runs");
+    CHECK(press("LAP"), "no LAP button while it runs");
+    restart(&s);                                  /* it keeps running in the saved state */
+    CHECK(log_has("timer: restored: stopwatch running"), "the running stopwatch is restored");
+    CHECK(press("STOP"), "no STOP button after the restart");
+    shot c = take();
+    msleep(700);
+    shot d = take();
+    CHECK(changed(&c, &d, digits) == 0, "stopped: %ld pixels changed", changed(&c, &d, digits));
+    CHECK(press("RESET"), "no RESET button when stopped");
+
+    /* a 10 s countdown: its end is a timerfd on the looper */
+    CHECK(press("TIMER") && press("1 MIN") && press("-1 MIN") && press("+10 S"),
+          "the timer's buttons");
+    sh("logcat -c");
+    CHECK(press("START"), "no START button on the timer");
+    CHECK(wait_log("timer: done", 15000), "the timer ends");
+    CHECK(log_has("timer: ringing"), "it rings");
+    CHECK(press("STOP"), "no STOP button while it rings");
+    screen after;
+    box start_b;
+    CHECK(!list(&after) && button(&after, "START", &start_b), "STOP sets it back");
+    free(a.px); free(b.px); free(c.px); free(d.px);
     finish();
 }
 
@@ -617,7 +655,7 @@ int main(int argc, char **argv)
     static const struct { const char *name; void (*fn)(void); } tests[] = {
         { "hello", test_hello }, { "bounce", test_bounce }, { "paint", test_paint },
         { "tilt", test_tilt }, { "keys", test_keys }, { "pad", test_pad }, { "fetch", test_fetch },
-        { "devinfo", test_devinfo },
+        { "devinfo", test_devinfo }, { "timer", test_timer },
     };
     for (size_t i = 0; i < sizeof tests / sizeof *tests; i++) {
         int wanted = argc == 2;

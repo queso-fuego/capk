@@ -47,6 +47,7 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
 - [x] **fetch**: fetches an http:// address and shows the response
 - [x] **devinfo**: the device, screen and configuration (`AConfiguration`), ABI, CPUs, memory,
       kernel and sensors
-- [ ] **stopwatch/timer**: lifecycle, larger text, timers with `ALooper_addFd` and timerfd
+- [x] **timer**: a stopwatch and a countdown; timerfd on the looper, state in a file.
+      Later: ring when the app is closed (`AlarmManager` through JNI)
 - [ ] **a small original game** (snake-style or a tile puzzle) with a saved high score
 - [ ] **calc**: UI helpers, key events
