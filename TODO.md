@@ -34,6 +34,16 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
 - [x] **Testing on a device**: `make -C tests device` installs and uses each app on Waydroid
       (or a phone), checking screenshots and logs, restarts included. Later: rotation, and
       sound (record Waydroid's null sink).
+- [ ] **Light and dark mode**: a theme the runtime knows, light or dark, following the
+      system's dark mode (`AConfiguration_getUiModeNight`, which devinfo already shows) with a
+      toggle in each app to override it. The runtime sets the status and navigation bar icons to
+      match (`WindowInsetsController.setSystemBarsAppearance` on API 30+,
+      `setSystemUiVisibility` before), and apps draw with the theme's colors. Today the bar
+      icons are always light, so timer and calc paint a dark strip under the status bar.
+- [ ] **The safe area as a box**: a `capk_box` inside the screen's insets and a margin. timer,
+      pad, fetch, devinfo and calc each work it out with the same four sums.
+- [ ] **Loading a saved struct**: one call for `capk_load` + size check + magic number +
+      copy, which timer and calc both write out. Worth it once a third app needs it.
 - Later, maybe: EGL/GLES, the camera (`libcamera2ndk`), TrueType text, image decoding with
   `AImageDecoder` (API 30, above the current minSdk of 29).
 
