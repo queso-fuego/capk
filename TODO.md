@@ -45,8 +45,10 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       if the file is its size; timer, calc and snake use it.
 - [x] **Audio input**: `capk_audio_record`, an AAudio input stream beside the output one,
       asking for `RECORD_AUDIO` and opening when it is granted; `apps/tuner` is the example.
-- [ ] **AAudio buffer sizing on the phone**: check that `runtime/audio.c`'s sizing (one burst,
-      growing on underruns) behaves on the phone's MMAP path.
+- [x] **AAudio buffer sizing on the phone**: `runtime/audio.c`'s sizing (one burst, growing
+      on underruns) checked on a Pixel 8's MMAP path: 96 frames (2 ms) and no underruns, over
+      8 starts, 20 s of sliding notes, and with every core kept busy (AAudio's callback thread
+      is real-time). It grows only under Waydroid, 960 to 1080 frames after one underrun.
 - [ ] **TLS for https** in `capk_http_get`: a large job without a TLS library.
 - [ ] **Device tests for rotation**: each app redrawn and usable after turning the screen.
 - [ ] **Device tests for sound**: record Waydroid's null sink and check the pitch.
