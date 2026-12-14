@@ -69,6 +69,10 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
 - [x] **Animated GIF and WebP**: the minimum is now API 31 (Android 12), for
       AImageDecoder_advanceFrame. `capk_anim_open` and `capk_anim_frame` play one, each frame
       decoded in place when it is due, a timerfd asking for the redraw. view's GIF plays.
+- [x] **Opening the user's images**: view's OPEN browses shared storage with `opendir` and
+      `readdir`, after `capk_permission` gets the photos permission, and `capk_load` reads
+      a full path. The system's file picker would need Java to get its answer back
+      (`onActivityResult`), so view draws its own browser.
 
 ## Example apps
 - [x] **paint**: finger painting with several fingers, smooth strokes from historical points,

@@ -98,6 +98,10 @@ int main(int argc, char **argv)
     snprintf(tmp, sizeof tmp, "%s/state.bin.tmp", dir);
     CHECK(access(tmp, F_OK) != 0, "temporary file left behind");
     CHECK(!capk_load(&app, "missing", &n), "missing file");
+    snprintf(tmp, sizeof tmp, "%s/state.bin", dir);              /* a full path */
+    s = capk_load(&app, tmp, &n);
+    CHECK(s && n == 2 && !strcmp(s, "xy"), "load by full path");
+    free(s);
 
     /* a struct: back in only if the file is its size */
     struct { int a; double b; } st = { 7, 2.5 }, back = { 0, 0 };

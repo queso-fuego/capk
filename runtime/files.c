@@ -28,11 +28,12 @@ void *capk_asset(capk_app *a, const char *name, size_t *size)
     return buf;
 }
 
-/* internalDataPath/name + suffix; 0 if it does not fit */
+/* internalDataPath/name + suffix, or name + suffix for a full path; 0 if it does not fit */
 static int data_path(capk_app *a, const char *name, const char *suffix, char *out, size_t n)
 {
     (void)a;
-    int k = snprintf(out, n, "%s/%s%s", capk__data_dir(), name, suffix);
+    int k = name[0] == '/' ? snprintf(out, n, "%s%s", name, suffix)
+                           : snprintf(out, n, "%s/%s%s", capk__data_dir(), name, suffix);
     return k > 0 && (size_t)k < n;
 }
 

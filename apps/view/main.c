@@ -1,60 +1,75 @@
-/* view: an image viewer. Four pictures in the APK's assets, one in each format every Android
- * decodes (JPEG, PNG, WebP, GIF), opened with capk_anim_open, which also plays the animated GIF,
- * and drawn by capk_image_draw over a checkerboard that shows through where they are
- * see-through. An image starts fitted to the
- * screen; two fingers, a double tap, a mouse wheel or + and - zoom it, and a drag moves it.
- * PREV and NEXT, a swipe while it fits, or the arrow keys go to another. */
+/* view: an image viewer. It starts on four pictures in the APK's assets, one in each format
+ * every Android decodes (JPEG, PNG, WebP, GIF), and OPEN browses the phone's shared storage for
+ * more: an image tapped there opens, and PREV and NEXT then go through the images of its folder.
+ * Images open with capk_anim_open, which plays an animated GIF or WebP, and capk_image_draw
+ * draws them over a checkerboard that shows through where they are see-through. An image starts
+ * fitted to the screen; two fingers, a double tap, a mouse wheel or + and - zoom it, and a drag
+ * moves it. PREV and NEXT, a swipe while it fits, or the arrow keys go to another. */
 #include "capk.h"
+#include <dirent.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
-static const struct { const char *file, *format; } images[] = {
-    { "mandelbrot.jpg", "JPEG" }, { "bubbles.png", "PNG" }, { "aurora.webp", "WEBP" },
-    { "tiles.gif", "GIF" },
-};
-#define N_IMAGES (int)(sizeof images / sizeof *images)
+static const char *const samples[] = { "mandelbrot.jpg", "bubbles.png", "aurora.webp", "tiles.gif" };
+#define N_SAMPLES (int)(sizeof samples / sizeof *samples)
 #define MAX_SIDE 4096                   /* bigger images are decoded smaller */
+#define STORAGE "/storage/emulated/0"   /* shared storage: DCIM, Pictures, Download ... */
+#define PATH 512
 
 static struct {                         /* survives a restart: see capk_keep */
-    int index;
+    int index;                          /* the image shown, in its folder */
     float zoom;                         /* 1: fits the screen */
     float cx, cy;                       /* the image point at the middle of the view, 0..1 */
-} kept = { 0, 1, 0.5f, 0.5f };
+    char folder[PATH];                  /* the image's folder, "" for the samples */
+    char file[256];                     /* its name, to find it again if the folder changed */
+    int browsing;                       /* the browser is open ... */
+    char dir[PATH];                     /* ... on this folder */
+    float scroll;                       /* rows scrolled off its top */
+} kept = { 0, 1, 0.5f, 0.5f, "", "", 0, "", 0 };
 
+static capk_app *app;
 static capk_anim *anim;                 /* the image, or NULL if it did not decode */
 static capk_canvas img;                 /* its frame: the next is decoded into the same pixels */
-static int loaded = -1;                 /* the index anim holds */
+static char loaded[PATH + 256];         /* folder/name of what anim holds */
+
+typedef struct { char name[256]; int folder; } entry;
+typedef struct { entry *e; int n; } list;
+static list pics;                       /* the images of kept.folder */
+static list rows;                       /* the browser's: folders first, then images */
+static int allowed;                     /* holds the permission to read the user's images */
 
 /* ------------------------------------------------------------------ layout */
 
 static int scale(capk_app *a) { return capk_dp(a, 2.0f); }
 static int bar_h(capk_app *a) { return capk_dp(a, 56); }
+static int row_h(capk_app *a) { return capk_dp(a, 52); }
 
 static capk_box top_bar(capk_app *a)            /* the name and the format, size and zoom */
 {
     capk_box b = { 0, 0, a->width, a->safe_top + bar_h(a) };
     return b;
 }
-static capk_box bottom_bar(capk_app *a)         /* PREV, FIT or 1:1, NEXT */
+static capk_box bottom_bar(capk_app *a)         /* the buttons */
 {
     int h = a->safe_bottom + bar_h(a);
     capk_box b = { 0, a->height - h, a->width, h };
     return b;
 }
-static capk_box view(capk_app *a)               /* where the image goes */
+static capk_box view(capk_app *a)               /* where the image or the browser goes */
 {
     capk_box t = top_bar(a), b = bottom_bar(a);
     capk_box v = { 0, t.h, a->width, b.y - t.h };
     return v;
 }
-static capk_box button(capk_app *a, int i)
+static capk_box button(capk_app *a, int i, int n)
 {
     capk_box s = capk_safe(a), b = bottom_bar(a);
     int m = capk_dp(a, 8);
     capk_box row = { s.x + m, b.y + m, s.w - 2 * m, bar_h(a) - 2 * m };
-    return capk_cell(row, i, 3, m);
+    return capk_cell(row, i, n, m);
 }
 static capk_box theme_box(capk_app *a)
 {
@@ -63,38 +78,195 @@ static capk_box theme_box(capk_app *a)
     capk_box b = { s.x + s.w - w - m, s.y + m, w, bar_h(a) - 2 * m };
     return b;
 }
+static capk_box allow_box(capk_app *a)          /* ALLOW, when the browser cannot see images */
+{
+    capk_box v = view(a);
+    int w = capk_dp(a, 160), h = capk_dp(a, 48);
+    capk_box b = { v.x + (v.w - w) / 2, v.y + v.h / 2, w, h };
+    return b;
+}
+
+/* ------------------------------------------------------------------ folders */
+
+/* the format of an image file by its name, NULL if it is not one */
+static const char *format_of(const char *name)
+{
+    static const char *const known[][2] = {
+        { "jpg", "JPEG" }, { "jpeg", "JPEG" }, { "png", "PNG" }, { "webp", "WEBP" },
+        { "gif", "GIF" }, { "bmp", "BMP" }, { "heic", "HEIF" }, { "heif", "HEIF" },
+        { "avif", "AVIF" },
+    };
+    const char *dot = strrchr(name, '.');
+    for (size_t i = 0; dot && i < sizeof known / sizeof *known; i++)
+        if (!strcasecmp(dot + 1, known[i][0])) return known[i][1];
+    return NULL;
+}
+
+static int by_name(const void *x, const void *y)               /* folders first */
+{
+    const entry *a = x, *b = y;
+    if (a->folder != b->folder) return b->folder - a->folder;
+    return strcasecmp(a->name, b->name);
+}
+
+static int is_folder(const char *dir, const struct dirent *d)
+{
+    if (d->d_type != DT_UNKNOWN) return d->d_type == DT_DIR;
+    char path[PATH + 256];                      /* the file system did not say: try it */
+    snprintf(path, sizeof path, "%s/%s", dir, d->d_name);
+    DIR *sub = opendir(path);
+    if (sub) closedir(sub);
+    return sub != NULL;
+}
+
+/* The image files in dir, and its folders too if folders is set, sorted by name; -1 if dir
+   cannot be read. Without the permission, Android shows the folders but not the images. */
+static int scan(const char *dir, int folders, list *out)
+{
+    free(out->e);
+    out->e = NULL;
+    out->n = 0;
+    DIR *d = opendir(dir);
+    if (!d) return -1;
+    int cap = 0;
+    for (struct dirent *de; (de = readdir(d)); ) {
+        if (de->d_name[0] == '.') continue;                     /* ., .. and hidden ones */
+        int f = is_folder(dir, de);
+        if ((f ? !folders : !format_of(de->d_name)) || strlen(de->d_name) >= sizeof out->e->name)
+            continue;
+        if (out->n == cap) {
+            entry *more = realloc(out->e, (size_t)(cap = cap ? 2 * cap : 64) * sizeof *more);
+            if (!more) break;
+            out->e = more;
+        }
+        snprintf(out->e[out->n].name, sizeof out->e->name, "%s", de->d_name);
+        out->e[out->n++].folder = f;
+    }
+    closedir(d);
+    if (out->n) qsort(out->e, (size_t)out->n, sizeof *out->e, by_name);
+    return out->n;
+}
 
 /* ------------------------------------------------------------------ the image and the view */
 
-static void load(capk_app *a, int index)
+static int count(void) { return kept.folder[0] ? pics.n : N_SAMPLES; }
+static const char *name_at(int i) { return kept.folder[0] ? pics.e[i].name : samples[i]; }
+
+static void load(capk_app *a)
 {
-    if (loaded == index) return;
+    if (!count()) kept.folder[0] = 0;                           /* the folder is gone */
+    if (kept.index < 0 || kept.index >= count()) kept.index = 0;
+    const char *name = name_at(kept.index);
+    char path[sizeof loaded];
+    snprintf(path, sizeof path, "%s/%s", kept.folder, name);
+    if (!strcmp(path, loaded)) return;
     capk_anim_close(anim);
     anim = NULL;
     img = (capk_canvas){ NULL, 0, 0, 0 };
-    loaded = index;
+    snprintf(loaded, sizeof loaded, "%s", path);
+    snprintf(kept.file, sizeof kept.file, "%s", name);
     size_t size;
-    void *data = capk_asset(a, images[index].file, &size);
-    if (!data) { LOGE("view: no asset %s", images[index].file); return; }
+    void *data = kept.folder[0] ? capk_load(a, path, &size) : capk_asset(a, name, &size);
+    if (!data) { LOGE("view: cannot read %s", path); return; }
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     anim = capk_anim_open(a, data, size, MAX_SIDE, MAX_SIDE);
     clock_gettime(CLOCK_MONOTONIC, &t1);
     free(data);
     long ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
-    if (!anim) { LOGE("view: %s did not decode", images[index].file); return; }
+    if (!anim) { LOGE("view: %s did not decode", name); return; }
     img = *capk_anim_frame(anim);
-    LOGI("view: %s %s %dx%d decoded in %ld ms%s", images[index].file, images[index].format,
-         img.w, img.h, ms, capk_anim_animated(anim) ? ", animated" : "");
+    LOGI("view: %s %s %dx%d decoded in %ld ms%s", name, format_of(name), img.w, img.h, ms,
+         capk_anim_animated(anim) ? ", animated" : "");
 }
 
 static void go(capk_app *a, int index)
 {
-    kept.index = (index + N_IMAGES) % N_IMAGES;
+    int n = count();
+    kept.index = n ? (index % n + n) % n : 0;
     kept.zoom = 1;
     kept.cx = kept.cy = 0.5f;
-    load(a, kept.index);
+    load(a);
     capk_redraw(a);
+}
+
+/* the images of folder (STORAGE/...) or, with folder "", the samples; then the one named */
+static void open_folder(capk_app *a, const char *folder, const char *name)
+{
+    char f[PATH];
+    snprintf(f, sizeof f, "%s", folder);
+    snprintf(kept.folder, sizeof kept.folder, "%s", f);
+    int index = 0;
+    if (f[0]) scan(f, 0, &pics);
+    for (int i = 0; i < count(); i++)
+        if (!strcmp(name_at(i), name)) index = i;
+    go(a, index);
+}
+
+/* ------------------------------------------------------------------ the browser */
+
+static const char *permission(capk_app *a)
+{
+    return a->activity->sdkVersion >= 33 ? "android.permission.READ_MEDIA_IMAGES"
+                                         : "android.permission.READ_EXTERNAL_STORAGE";
+}
+
+static int visible_rows(capk_app *a) { return view(a).h / row_h(a); }
+
+static void clamp_scroll(capk_app *a)
+{
+    float most = (float)rows.n - (float)view(a).h / row_h(a);
+    if (kept.scroll > most) kept.scroll = most;
+    if (kept.scroll < 0) kept.scroll = 0;
+}
+
+/* open the browser on dir, read afresh (an image may have come, or the permission) */
+static void browse(capk_app *a, const char *dir)
+{
+    char d[PATH];
+    snprintf(d, sizeof d, "%s", dir);
+    if (strcmp(d, kept.dir)) kept.scroll = 0;
+    snprintf(kept.dir, sizeof kept.dir, "%s", d);
+    kept.browsing = 1;
+    allowed = capk_permission(a, permission(a), 0);
+    if (scan(kept.dir, 1, &rows) < 0 && strcmp(kept.dir, STORAGE)) {     /* gone: the top */
+        snprintf(kept.dir, sizeof kept.dir, "%s", STORAGE);
+        kept.scroll = 0;
+        scan(kept.dir, 1, &rows);
+    }
+    int folders = 0;
+    while (folders < rows.n && rows.e[folders].folder) folders++;
+    LOGI("view: browsing %s, %d folders and %d images%s", kept.dir, folders, rows.n - folders,
+         allowed ? "" : ", not allowed");
+    clamp_scroll(a);
+    capk_redraw(a);
+}
+
+static void close_browser(capk_app *a) { kept.browsing = 0; capk_redraw(a); }
+
+static void up(capk_app *a)                     /* to the parent folder; at the top, close */
+{
+    if (!strcmp(kept.dir, STORAGE)) { close_browser(a); return; }
+    char d[PATH];
+    snprintf(d, sizeof d, "%s", kept.dir);
+    char *slash = strrchr(d, '/');
+    if (slash) *slash = 0;
+    browse(a, d);
+}
+
+static void pick(capk_app *a, int i)            /* a row tapped */
+{
+    if (i < 0 || i >= rows.n) return;
+    char path[PATH];
+    if (snprintf(path, sizeof path, "%s/%s", kept.dir, rows.e[i].name) >= (int)sizeof path) return;
+    if (rows.e[i].folder) { browse(a, path); return; }
+    kept.browsing = 0;
+    open_folder(a, kept.dir, rows.e[i].name);
+}
+
+static void on_lifecycle(int resumed)           /* back from the permission dialog, say */
+{
+    if (resumed && kept.browsing) browse(app, kept.dir);
 }
 
 /* screen pixels per image pixel when the image fits the view */
@@ -156,9 +328,15 @@ static int fitted(void) { return kept.zoom < 1.001f; }
 
 void app_init(capk_app *a)
 {
-    if (capk_keep(a, &kept, sizeof kept) && (kept.index < 0 || kept.index >= N_IMAGES))
-        kept.index = 0;
-    load(a, kept.index);
+    app = a;
+    capk_keep(a, &kept, sizeof kept);
+    kept.folder[sizeof kept.folder - 1] = kept.dir[sizeof kept.dir - 1] = 0;
+    kept.file[sizeof kept.file - 1] = 0;
+    float zoom = kept.zoom, cx = kept.cx, cy = kept.cy;
+    open_folder(a, kept.folder, kept.file);             /* it may have changed meanwhile */
+    kept.zoom = zoom; kept.cx = cx; kept.cy = cy;
+    if (kept.browsing) browse(a, kept.dir[0] ? kept.dir : STORAGE);
+    capk_on_lifecycle(on_lifecycle);
 }
 
 /* ------------------------------------------------------------------ draw */
@@ -175,10 +353,65 @@ static const palette dark = {
 
 static float swipe;                     /* a swipe in progress, at fit: the image follows it */
 
+/* the top bar: a name and a line under it, and the theme button */
+static void top(capk_app *a, capk_canvas *c, const palette *p, const char *name, const char *info)
+{
+    int s = scale(a);
+    capk_box t = top_bar(a), safe = capk_safe(a);
+    capk_rect(c, t.x, t.y, t.w, t.h, p->bar);
+    int m = capk_dp(a, 12), tx = safe.x + m, line = (bar_h(a) - 2 * 7 * s - 3 * s) / 2;
+    int room = theme_box(a).x - tx - m;
+    capk_text(c, tx, safe.y + line, capk_text_fit(s, 1, room, name), p->ink, name);
+    capk_text(c, tx, safe.y + line + 7 * s + 3 * s, capk_text_fit(s, 1, room, info), p->dim, info);
+    capk_theme_button(c, a, theme_box(a), s, p->key, p->ink);
+}
+
+static void draw_browser(capk_app *a, capk_canvas *c, const palette *p)
+{
+    int s = scale(a), rh = row_h(a), m = capk_dp(a, 16);
+    capk_box v = view(a), safe = capk_safe(a);
+    capk_rect(c, v.x, v.y, v.w, v.h, p->check_a);
+    clamp_scroll(a);
+    int first = (int)kept.scroll;
+    for (int i = first; allowed && i < rows.n && i <= first + visible_rows(a) + 1; i++) {
+        int y = v.y + (int)lroundf((i - kept.scroll) * rh);
+        capk_box r = { safe.x, y, safe.w, rh };
+        char label[260];
+        snprintf(label, sizeof label, "%s%s", rows.e[i].name, rows.e[i].folder ? "/" : "");
+        capk_button(c, r, s, p->check_a, p->check_a, label);   /* a tap target, for tests too */
+        capk_rect(c, r.x + m, y + rh - capk_dp(a, 1), r.w - 2 * m, capk_dp(a, 1), p->key);
+        int ts = capk_text_fit(s, 1, r.w - 2 * m, label);
+        capk_text(c, r.x + m, y + (rh - 7 * ts) / 2, ts, rows.e[i].folder ? p->ink : p->dim, label);
+    }
+    if (!allowed) {
+        capk_box msg = { safe.x + m, v.y + v.h / 2 - capk_dp(a, 96), safe.w - 2 * m, capk_dp(a, 80) };
+        capk_text_wrap(c, msg, s, p->ink, "VIEW NEEDS YOUR PERMISSION TO SEE THE IMAGES HERE. "
+                       "IF NOTHING ASKS, ALLOW PHOTOS IN THE APP'S SETTINGS.", NULL, NULL);
+        capk_button(c, allow_box(a), s, p->key, p->ink, "ALLOW");
+    } else if (!rows.n) {
+        capk_text_center(c, v, s, p->dim, "NO FOLDERS OR IMAGES HERE");
+    }
+
+    const char *slash = strrchr(kept.dir, '/');
+    char info[64];
+    int folders = 0;
+    while (folders < rows.n && rows.e[folders].folder) folders++;
+    snprintf(info, sizeof info, "%d FOLDER%s, %d IMAGE%s", folders, folders == 1 ? "" : "S",
+             rows.n - folders, rows.n - folders == 1 ? "" : "S");
+    top(a, c, p, !strcmp(kept.dir, STORAGE) || !slash ? "STORAGE" : slash + 1, info);
+    capk_box b = bottom_bar(a);
+    capk_rect(c, b.x, b.y, b.w, b.h, p->bar);
+    int top_folder = !strcmp(kept.dir, STORAGE);
+    capk_button(c, button(a, 0, 3), s, p->key, top_folder ? p->dim : p->ink, "UP");
+    capk_button(c, button(a, 1, 3), s, p->key, p->ink, "SAMPLES");
+    capk_button(c, button(a, 2, 3), s, p->key, p->ink, "CLOSE");
+}
+
 void app_draw(capk_app *a, capk_canvas *c)
 {
     const palette *p = a->dark ? &dark : &light;
     int s = scale(a);
+    if (kept.browsing) { draw_browser(a, c, p); return; }
     clamp(a);
 
     capk_box v = view(a);
@@ -194,29 +427,25 @@ void app_draw(capk_app *a, capk_canvas *c)
         int y = (int)lroundf(v.y + v.h / 2.0f - kept.cy * h);
         capk_image_draw(c, &img, x, y, w, h);
     } else {
-        capk_text_center(c, v, s, p->ink, "CANNOT DECODE THIS ONE");
+        capk_text_center(c, v, s, p->ink, "CANNOT OPEN THIS ONE");
     }
 
     /* the bars, over an image that reaches under them */
-    capk_box t = top_bar(a), b = bottom_bar(a), safe = capk_safe(a);
-    capk_rect(c, t.x, t.y, t.w, t.h, p->bar);
-    capk_rect(c, b.x, b.y, b.w, b.h, p->bar);
-    int m = capk_dp(a, 12), tx = safe.x + m, line = (bar_h(a) - 2 * 7 * s - 3 * s) / 2;
-    char info[64], name[40];
-    snprintf(name, sizeof name, "%d/%d %s", kept.index + 1, N_IMAGES, images[kept.index].file);
+    char info[64], name[300];
+    const char *file = name_at(kept.index), *format = format_of(file);
+    snprintf(name, sizeof name, "%d/%d %s", kept.index + 1, count(), file);
     if (img.px)
-        snprintf(info, sizeof info, "%s %dx%d%s AT %d%%", images[kept.index].format, img.w, img.h,
+        snprintf(info, sizeof info, "%s %dx%d%s AT %d%%", format, img.w, img.h,
                  capk_anim_animated(anim) ? " ANIMATED" : "", (int)lroundf(fit(a) * kept.zoom * 100));
     else
-        snprintf(info, sizeof info, "%s", images[kept.index].format);
-    int room = theme_box(a).x - tx - m;
-    int ts = capk_text_fit(s, 1, room, name);
-    capk_text(c, tx, safe.y + line, ts, p->ink, name);
-    capk_text(c, tx, safe.y + line + 7 * s + 3 * s, capk_text_fit(s, 1, room, info), p->dim, info);
-    capk_theme_button(c, a, theme_box(a), s, p->key, p->ink);
-    capk_button(c, button(a, 0), s, p->key, p->ink, "PREV");
-    capk_button(c, button(a, 1), s, p->key, p->ink, fitted() ? "1:1" : "FIT");
-    capk_button(c, button(a, 2), s, p->key, p->ink, "NEXT");
+        snprintf(info, sizeof info, "%s", format);
+    top(a, c, p, name, info);
+    capk_box b = bottom_bar(a);
+    capk_rect(c, b.x, b.y, b.w, b.h, p->bar);
+    capk_button(c, button(a, 0, 4), s, p->key, p->ink, "PREV");
+    capk_button(c, button(a, 1, 4), s, p->key, p->ink, "OPEN");
+    capk_button(c, button(a, 2, 4), s, p->key, p->ink, fitted() ? "1:1" : "FIT");
+    capk_button(c, button(a, 3, 4), s, p->key, p->ink, "NEXT");
 }
 
 /* ------------------------------------------------------------------ input */
@@ -227,12 +456,39 @@ static void toggle_zoom(capk_app *a, float x, float y)     /* FIT, 1:1, double t
     zoom_at(a, fitted() ? (one > 1.5f ? one : 3) : 1, x, y);
 }
 
+static void open_browser(capk_app *a)          /* OPEN: where the image is, or was last */
+{
+    browse(a, kept.folder[0] ? kept.folder : kept.dir[0] ? kept.dir : STORAGE);
+    if (!allowed) capk_permission(a, permission(a), 1);
+}
+
+static void scroll_by(capk_app *a, float rows_down)
+{
+    kept.scroll += rows_down;
+    clamp_scroll(a);
+    capk_redraw(a);
+}
+
 static int key(capk_app *a, const AInputEvent *e)
 {
-    if (AKeyEvent_getAction(e) != AKEY_EVENT_ACTION_DOWN) return 0;
+    int code = AKeyEvent_getKeyCode(e), down = AKeyEvent_getAction(e) == AKEY_EVENT_ACTION_DOWN;
+    if (kept.browsing) {                    /* BACK goes up a folder, and from the top closes */
+        if (code == AKEYCODE_BACK) { if (!down) up(a); return 1; }
+        if (!down) return 0;
+        float page = visible_rows(a) > 1 ? visible_rows(a) - 1 : 1;
+        switch (code) {
+        case AKEYCODE_DPAD_UP:   scroll_by(a, -1); break;
+        case AKEYCODE_DPAD_DOWN: scroll_by(a, 1); break;
+        case AKEYCODE_PAGE_UP:   scroll_by(a, -page); break;
+        case AKEYCODE_PAGE_DOWN: case AKEYCODE_SPACE: scroll_by(a, page); break;
+        default: return 0;
+        }
+        return 1;
+    }
+    if (!down) return 0;
     capk_box v = view(a);
     float mx = v.x + v.w / 2.0f, my = v.y + v.h / 2.0f, step = capk_dp(a, 48);
-    switch (AKeyEvent_getKeyCode(e)) {
+    switch (code) {
     case AKEYCODE_DPAD_LEFT:  if (fitted()) go(a, kept.index - 1); else pan(a, step, 0); break;
     case AKEYCODE_DPAD_RIGHT: if (fitted()) go(a, kept.index + 1); else pan(a, -step, 0); break;
     case AKEYCODE_DPAD_UP:    pan(a, 0, step); break;
@@ -252,7 +508,7 @@ static int key(capk_app *a, const AInputEvent *e)
 /* the gesture in progress */
 static struct {
     int on;                             /* a finger is down in the view */
-    float last_x, last_y, start_x;      /* the first finger */
+    float last_x, last_y, start_x, start_y;     /* the first finger */
     int pinch;                          /* two fingers: zooming */
     float dist0, zoom0;                 /* at the pinch's start */
     int64_t last_tap;                   /* ns: for a double tap */
@@ -269,10 +525,43 @@ static float spread(const AInputEvent *e, float *mx, float *my)   /* fingers 0 a
     return hypotf(x1 - x0, y1 - y0);
 }
 
+/* the browser: a drag scrolls it, a tap opens a row */
+static int browser_input(capk_app *a, const AInputEvent *e)
+{
+    int action = AMotionEvent_getAction(e) & AMOTION_EVENT_ACTION_MASK;
+    float x = AMotionEvent_getX(e, 0), y = AMotionEvent_getY(e, 0), rh = (float)row_h(a);
+    if (action == AMOTION_EVENT_ACTION_SCROLL) {
+        scroll_by(a, -3 * AMotionEvent_getAxisValue(e, AMOTION_EVENT_AXIS_VSCROLL, 0));
+        return 1;
+    }
+    if (action == AMOTION_EVENT_ACTION_DOWN) {
+        g.on = 0;
+        if (capk_inside(theme_box(a), x, y)) capk_set_theme(a, a->theme + 1);
+        else if (capk_inside(button(a, 0, 3), x, y)) { if (strcmp(kept.dir, STORAGE)) up(a); }
+        else if (capk_inside(button(a, 1, 3), x, y)) { kept.browsing = 0; open_folder(a, "", ""); }
+        else if (capk_inside(button(a, 2, 3), x, y)) close_browser(a);
+        else if (!allowed) { if (capk_inside(allow_box(a), x, y)) capk_permission(a, permission(a), 1); }
+        else if (capk_inside(view(a), x, y)) { g.on = 1; g.moved = 0; g.start_y = g.last_y = y; }
+        return 1;
+    }
+    if (!g.on) return 1;
+    if (action == AMOTION_EVENT_ACTION_MOVE) {
+        if (fabsf(y - g.start_y) > capk_dp(a, 8)) g.moved = 1;
+        if (g.moved) scroll_by(a, -(y - g.last_y) / rh);
+        g.last_y = y;
+    } else if (action == AMOTION_EVENT_ACTION_UP || action == AMOTION_EVENT_ACTION_CANCEL) {
+        g.on = 0;
+        if (!g.moved && action == AMOTION_EVENT_ACTION_UP)
+            pick(a, (int)floorf(kept.scroll + (y - view(a).y) / rh));
+    }
+    return 1;
+}
+
 int app_input(capk_app *a, const AInputEvent *e)
 {
     if (AInputEvent_getType(e) == AINPUT_EVENT_TYPE_KEY) return key(a, e);
     if (AInputEvent_getType(e) != AINPUT_EVENT_TYPE_MOTION) return 0;
+    if (kept.browsing) return browser_input(a, e);
     int32_t act = AMotionEvent_getAction(e);
     int action = act & AMOTION_EVENT_ACTION_MASK;
     float x = AMotionEvent_getX(e, 0), y = AMotionEvent_getY(e, 0);
@@ -285,13 +574,12 @@ int app_input(capk_app *a, const AInputEvent *e)
     if (action == AMOTION_EVENT_ACTION_DOWN) {
         g.on = 0;
         if (capk_inside(theme_box(a), x, y)) { capk_set_theme(a, a->theme + 1); return 1; }
-        for (int i = 0; i < 3; i++)
-            if (capk_inside(button(a, i), x, y)) {
-                if (i == 1) { capk_box v = view(a); toggle_zoom(a, v.x + v.w / 2.0f, v.y + v.h / 2.0f); }
-                else go(a, kept.index + (i ? 1 : -1));
-                return 1;
-            }
-        if (!capk_inside(view(a), x, y)) return 1;
+        capk_box v = view(a);
+        if (capk_inside(button(a, 0, 4), x, y)) go(a, kept.index - 1);
+        else if (capk_inside(button(a, 1, 4), x, y)) open_browser(a);
+        else if (capk_inside(button(a, 2, 4), x, y)) toggle_zoom(a, v.x + v.w / 2.0f, v.y + v.h / 2.0f);
+        else if (capk_inside(button(a, 3, 4), x, y)) go(a, kept.index + 1);
+        if (!capk_inside(v, x, y)) return 1;
         int64_t now = AMotionEvent_getEventTime(e);
         if (now - g.last_tap < 300000000LL && hypotf(x - g.tap_x, y - g.tap_y) < capk_dp(a, 40)) {
             toggle_zoom(a, x, y);

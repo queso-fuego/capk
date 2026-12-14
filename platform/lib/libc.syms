@@ -18,6 +18,7 @@ bsearch
 calloc
 clock_gettime
 close
+closedir
 connect
 dup
 dup2
@@ -75,6 +76,7 @@ memset
 mktime
 nanosleep
 open
+opendir
 perror
 pipe
 pipe2
@@ -93,6 +95,7 @@ puts
 qsort
 rand
 read
+readdir
 realloc
 recv
 recvfrom

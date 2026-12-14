@@ -107,9 +107,11 @@ silence. The first start asks for the microphone; if refused, it says so and sho
 `apps/view` is an image viewer. Its four pictures, a JPEG, a PNG, a WebP and an animated GIF,
 are assets that Android's own decoder reads (`capk_anim_open`, which plays the GIF). The app
 draws them scaled and blended over a checkerboard that shows through where they are
-see-through. An image
-starts fitted to the screen. Two fingers, a double tap, a mouse wheel or + and - zoom it, and
-a drag moves it. PREV and NEXT, or a swipe while it fits, go to the others.
+see-through. An image starts fitted to the screen. Two fingers, a double tap, a mouse wheel or
++ and - zoom it, and a drag moves it. PREV and NEXT, or a swipe while it fits, go to the
+others. OPEN browses the phone's shared storage (DCIM, Pictures, Download ...) for more,
+after asking for the photos permission: an image tapped there opens, and PREV and NEXT then
+go through its folder.
 
 ![view](docs/view.png)
 
@@ -286,6 +288,9 @@ What the runtime offers, and an app that shows each:
 - **Assets and files**: files in the app's `assets/` directory go into the APK, and
   `capk_asset(a, "name", &size)` reads one. `capk_load` and `capk_save` read and write files
   in the app's private data directory (the save is atomic). `apps/paint` uses all three.
+  `capk_load` also takes a full path, such as an image in shared storage: `apps/view` lists
+  folders there with `opendir` and `readdir`, holding `READ_MEDIA_IMAGES` (Android 13+) or
+  `READ_EXTERNAL_STORAGE` (Android 12), which show it the images but not other files.
   For a struct, `capk_save(a, "name", &st, sizeof st)` writes it and
   `capk_load_into(a, "name", &st, sizeof st)` reads it back, if the file is that size: start
   the struct with a magic number that changes with its layout, and check it and the values

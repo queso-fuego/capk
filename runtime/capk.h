@@ -127,7 +127,8 @@ const char *capk_text_wrap(capk_canvas *c, capk_box b, int scale, uint32_t color
                            int *cx, int *cy);
 
 /* files (runtime/files.c). capk_asset reads the APK's assets/NAME (NAME given without
-   "assets/"); capk_load reads NAME from the app's private data directory. Both return a
+   "assets/"); capk_load reads NAME from the app's private data directory, or from anywhere
+   if NAME is a full path ("/storage/emulated/0/..." needs a storage permission). Both return a
    malloc'd buffer with a 0 byte after the data (so text can be parsed in place), its size in
    *size if size is not NULL, or NULL if it is missing. capk_save writes NAME there
    atomically (a temporary file, synced, then renamed over it); 0 on success, -1 on error. */

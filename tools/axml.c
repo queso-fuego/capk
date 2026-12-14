@@ -56,6 +56,7 @@ static const attrdef attrs[] = {
     {"versionCode", 0x0101021b, T_INT, 0},
     {"versionName", 0x0101021c, T_STR, 0},
     {"targetSdkVersion", 0x01010270, T_INT, 0},
+    {"maxSdkVersion", 0x01010271, T_INT, 0},
     {"glEsVersion", 0x01010281, T_INT, 0},
     {"required", 0x0101028e, T_BOOL, 0},
     {"drawable", 0x01010199, T_REF, 0},

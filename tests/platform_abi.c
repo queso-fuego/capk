@@ -1,5 +1,6 @@
 /* Compiled by tests/Makefile for every toolchain and ABI: the limits and types that
  * platform/include defines by hand must agree with what the compiler knows of the target. */
+#include <dirent.h>
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -107,6 +108,9 @@ SAME(offsetof(ANativeActivity, sdkVersion), 48);
 SAME(offsetof(ANativeActivity, assetManager), 64);
 
 /* sockets: the kernel's layouts, and bionic's addrinfo (BSD order: ai_canonname before ai_addr) */
+SAME(sizeof(struct dirent), 280);
+SAME(offsetof(struct dirent, d_type), 18);
+SAME(offsetof(struct dirent, d_name), 19);
 SAME(sizeof(socklen_t), 4);
 SAME(sizeof(struct sockaddr), 16);
 SAME(sizeof(struct sockaddr_in), 16);
