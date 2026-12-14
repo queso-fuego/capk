@@ -34,10 +34,9 @@ void app_draw(capk_app *a, capk_canvas *c)
         capk_circle(c, tx, ty, 14 * s, down ? RGB(255, 180, 40) : RGB(120, 90, 30));
     }
 
-    /* footer: shrink the scale until it fits the width */
+    /* footer: as large as fits the width */
     const char *foot = "NO JAVA. NO DEX. NO GRADLE.";
-    int fs = s;
-    while (fs > 1 && capk_text_width(fs, foot) > c->w - 8 * s) fs--;
+    int fs = capk_text_fit(s, 1, c->w - 8 * s, foot);
     capk_text(c, 4 * s, c->h - a->safe_bottom - 10 * fs, fs, RGB(120, 130, 160), foot);
 }
 

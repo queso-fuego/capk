@@ -84,6 +84,10 @@ int      capk_inside(capk_box b, float x, float y);
 capk_box capk_cell(capk_box row, int i, int n, int gap);
 capk_box capk_inset(capk_box b, int d);         /* d pixels smaller on every side */
 void     capk_text_center(capk_canvas *c, capk_box b, int scale, uint32_t color, const char *s);
+/* text at the top right of b */
+void     capk_text_right(capk_canvas *c, capk_box b, int scale, uint32_t color, const char *s);
+/* the largest scale from max down to min at which s is at most w pixels wide (min if none) */
+int      capk_text_fit(int max, int min, int w, const char *s);
 /* a filled box with its label centered */
 void     capk_button(capk_canvas *c, capk_box b, int scale, uint32_t bg, uint32_t fg,
                      const char *label);

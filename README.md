@@ -218,8 +218,9 @@ Create `apps/NAME/{Makefile,AndroidManifest.xml,main.c}` (copy hello), implement
 
 `runtime/ui.c` has the pieces the apps share: `capk_dp` (dp to pixels), a `capk_box` type with
 `capk_inside` for hit-testing, `capk_cell` (the i-th of n cells across a row),
-`capk_button` and `capk_text_center`, and `capk_text_wrap` (word-wrapped text in a box, which
-reports where a cursor goes). It keeps no state: work out the boxes from the screen size when
+`capk_button`, `capk_text_center` and `capk_text_right`, `capk_text_fit` (the largest scale at
+which text fits a width), and `capk_text_wrap` (word-wrapped text in a box, which reports where a
+cursor goes). It keeps no state: work out the boxes from the screen size when
 drawing and again when a touch comes in. `capk_text` takes UTF-8 and draws a hollow box for
 what the 5x7 font lacks. `apps/pad` and `apps/keys` show the pattern.
 

@@ -356,8 +356,7 @@ static void fmt(char *out, size_t size, int64_t ns, int cs)
 static void big(capk_canvas *c, capk_app *a, const char *text, uint32_t color)
 {
     capk_box d = digits(a);
-    int s = digit_scale(a);
-    while (s > 1 && capk_text_width(s, text) > d.w) s--;
+    int s = capk_text_fit(digit_scale(a), 1, d.w, text);
     capk_text(c, d.x + (d.w - capk_text_width(s, text)) / 2, d.y + (d.h - 7 * s) / 2, s, color,
               text);
 }

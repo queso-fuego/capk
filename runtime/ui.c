@@ -32,6 +32,18 @@ capk_box capk_inset(capk_box b, int d)
     return r;
 }
 
+void capk_text_right(capk_canvas *c, capk_box b, int scale, uint32_t color, const char *s)
+{
+    capk_text(c, b.x + b.w - capk_text_width(scale, s), b.y, scale, color, s);
+}
+
+int capk_text_fit(int max, int min, int w, const char *s)
+{
+    int scale = max;
+    while (scale > min && capk_text_width(scale, s) > w) scale--;
+    return scale;
+}
+
 void capk_text_center(capk_canvas *c, capk_box b, int scale, uint32_t color, const char *s)
 {
     capk_text(c, b.x + (b.w - capk_text_width(scale, s)) / 2, b.y + (b.h - 7 * scale) / 2, scale,
