@@ -26,6 +26,9 @@ here running under Waydroid on an x86_64 desktop:
 
 ![hello](docs/hello.png) ![bounce](docs/bounce.png)
 
+Every app has a light and a dark look. It follows the phone's dark mode, and the button with
+the half-filled circle overrides it: AUTO, LIGHT, DARK. The screenshots show some apps in each.
+
 `apps/paint` is finger painting with several fingers at once. It loads its colors from an
 asset and saves the picture after every stroke.
 

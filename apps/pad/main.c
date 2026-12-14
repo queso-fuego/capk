@@ -153,7 +153,8 @@ void app_draw(capk_app *a, capk_canvas *c)
 static void on_text(capk_app *a, const char *utf8)
 {
     insert(a, utf8);
-    snprintf(status, sizeof status, "TYPED %zu BYTES", strlen(utf8));
+    size_t n = strlen(utf8);
+    snprintf(status, sizeof status, "TYPED %zu BYTE%s", n, n == 1 ? "" : "S");
 }
 
 static void press(capk_app *a, int i)
@@ -164,12 +165,16 @@ static void press(capk_app *a, int i)
         break;
     case B_COPY:
         if (capk_clipboard_set(a, text)) { snprintf(status, sizeof status, "COPY FAILED"); break; }
-        snprintf(status, sizeof status, "COPIED %zu BYTES", len);
+        snprintf(status, sizeof status, "COPIED %zu BYTE%s", len, len == 1 ? "" : "S");
         capk_toast(a, "Copied from C Pad");
         break;
     case B_PASTE: {
         char *s = capk_clipboard_get(a);
-        if (s) { insert(a, s); snprintf(status, sizeof status, "PASTED %zu BYTES", strlen(s)); }
+        if (s) {
+            size_t n = strlen(s);
+            insert(a, s);
+            snprintf(status, sizeof status, "PASTED %zu BYTE%s", n, n == 1 ? "" : "S");
+        }
         else snprintf(status, sizeof status, "CLIPBOARD EMPTY");
         free(s);
         break;
