@@ -72,6 +72,15 @@ the background, an alert notification rings, and on the lock screen opens the ap
 
 ![the timer in the status bar](docs/timer-chip.png)
 
+`apps/calc` is a calculator in decimal, hexadecimal and binary. You type an expression, with
+the usual precedence and parentheses, and its value shows as you type; = keeps it in a
+history, where a tap brings a value back. DEC is floating point (doubles, with `^`, `SQRT`,
+`%` and `PI`). HEX and BIN are integers of 8 to 64 bits in two's complement, wrapping as a
+CPU does, with AND, OR, XOR, NOT, MOD and shifts. Under the value are its DEC, HEX and BIN
+forms; tap one to copy it. A hardware keyboard works too, with Ctrl+C and Ctrl+V.
+
+![calc](docs/calc.png)
+
 ![timer](docs/timer.png)
 
 Each app draws its own launcher icon in C (`icon.c`), at build time:

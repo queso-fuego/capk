@@ -490,6 +490,53 @@ static void test_timer(void)
     finish();
 }
 
+/* press each label in turn (separated by spaces). One listing of the screen serves until a
+   base tab (DEC, HEX, BIN) moves calc's keys: listing costs a key event and a log dump. */
+static int keys(const char *labels)
+{
+    char buf[256], *save = NULL;
+    screen s;
+    int listed = 0;
+    snprintf(buf, sizeof buf, "%s", labels);
+    for (char *l = strtok_r(buf, " ", &save); l; l = strtok_r(NULL, " ", &save)) {
+        box b;
+        if (!listed && list(&s)) return 0;
+        listed = 1;
+        if (!button(&s, l, &b)) { printf("no key %s\n", l); return 0; }
+        tap_box(b);
+        if (!strcmp(l, "DEC") || !strcmp(l, "HEX") || !strcmp(l, "BIN")) {
+            msleep(400);                              /* the new keys drawn, then listed */
+            listed = 0;
+        }
+    }
+    msleep(400);
+    return 1;
+}
+
+static void test_calc(void)
+{
+    screen s;
+    sh("shell pm clear org.capk.calc");           /* no history from before */
+    if (start("calc", &s)) return;
+    sh("logcat -c");
+    CHECK(keys("1 2 + 3 * 4 ="), "the DEC keys");
+    CHECK(wait_log("calc: 12+3*4 = 24", 3000), "12+3*4 is not 24");
+    CHECK(keys("1 / 3 ="), "the DEC keys");
+    CHECK(wait_log("calc: 1/3 = 0.333333333333333", 3000), "1/3 is not 0.333333333333333");
+    /* to HEX: the value converts; the bitwise operators */
+    CHECK(keys("AC 2 5 5 HEX AND 0 F ="), "the HEX keys");
+    CHECK(wait_log("calc: FF AND F = F", 3000), "255 is not FF in HEX, or FF AND F is not F");
+    /* BIN, in 8 bits: NOT on the value */
+    CHECK(keys("BIN") && press("64 BIT") && keys("AC 1 1 1 1 NOT ="), "the BIN keys");
+    CHECK(wait_log("calc: NOT 1111 = 11110000", 3000), "NOT 1111 in 8 bits is not 11110000");
+    /* all of it is kept: the base, the word size, the history and the value */
+    restart(&s);
+    CHECK(log_has("calc: BIN, 8 bits, 4 in the history"), "the state is not kept");
+    CHECK(keys("DEC + 2 0 ="), "the DEC keys after the restart");
+    CHECK(wait_log("calc: -16+20 = 4", 3000), "11110000 in 8 bits is not -16 in DEC");
+    finish();
+}
+
 static void test_keys(void)
 {
     screen s;
@@ -676,7 +723,7 @@ int main(int argc, char **argv)
     static const struct { const char *name; void (*fn)(void); } tests[] = {
         { "hello", test_hello }, { "bounce", test_bounce }, { "paint", test_paint },
         { "tilt", test_tilt }, { "keys", test_keys }, { "pad", test_pad }, { "fetch", test_fetch },
-        { "devinfo", test_devinfo }, { "timer", test_timer },
+        { "devinfo", test_devinfo }, { "timer", test_timer }, { "calc", test_calc },
     };
     for (size_t i = 0; i < sizeof tests / sizeof *tests; i++) {
         int wanted = argc == 2;
