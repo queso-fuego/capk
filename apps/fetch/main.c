@@ -18,7 +18,6 @@ static struct {                        /* survives a restart: see capk_keep */
     int scroll;                         /* lines scrolled past */
 } kept = { "http://example.com/", 0, 0, 0 };
 static size_t url_len;
-static int keyboard_up;
 static unsigned gen;                    /* the request whose response is wanted */
 static int loading, redirects;
 static char status[200] = "TAP GO TO FETCH THE ADDRESS";
@@ -141,7 +140,7 @@ static void go(capk_app *a)
         kept.url[MAX_URL - 1] = 0;
         url_len = strlen(kept.url);
     }
-    if (keyboard_up) { keyboard_up = 0; capk_keyboard(a, 0, NULL); }
+    if (a->keyboard_up) capk_keyboard(a, 0, NULL);
     redirects = 0;
     kept.fetched = 1;
     fetch(a, kept.url);
@@ -204,15 +203,15 @@ void app_draw(capk_app *a, capk_canvas *c)
 
     /* the address, its end in view, with a cursor while the keyboard is up */
     capk_box u = url_box(a), in = capk_inset(u, m);
-    capk_rect(c, u.x, u.y, u.w, u.h, keyboard_up ? RGB(255, 255, 255) : RGB(250, 251, 253));
+    capk_rect(c, u.x, u.y, u.w, u.h, a->keyboard_up ? RGB(255, 255, 255) : RGB(250, 251, 253));
     capk_rect(c, u.x, u.y + u.h - capk_dp(a, 2), u.w, capk_dp(a, 2),
-              keyboard_up ? RGB(50, 90, 170) : RGB(190, 196, 206));
+              a->keyboard_up ? RGB(50, 90, 170) : RGB(190, 196, 206));
     int fit = in.w / (6 * s) - 1, n = capk_text_width(1, kept.url) / 6;
     const char *shown = kept.url;
     for (; n > fit; n--) capk_utf8_next(&shown);
     int ty = u.y + (u.h - 7 * s) / 2;
     capk_text(c, in.x, ty, s, RGB(30, 30, 30), shown);
-    if (keyboard_up)
+    if (a->keyboard_up)
         capk_rect(c, in.x + capk_text_width(s, shown) + s, ty - s, capk_dp(a, 2), 9 * s, RGB(220, 60, 60));
 
     uint32_t bg = RGB(205, 210, 220), fg = RGB(30, 30, 30);
@@ -262,8 +261,8 @@ int app_input(capk_app *a, const AInputEvent *e)
     if (AInputEvent_getType(e) == AINPUT_EVENT_TYPE_KEY) {
         int code = AKeyEvent_getKeyCode(e), action = AKeyEvent_getAction(e);
         if (code == AKEYCODE_BACK) {               /* back hides the keyboard first */
-            if (!keyboard_up) return 0;
-            if (action == AKEY_EVENT_ACTION_UP) { keyboard_up = 0; capk_keyboard(a, 0, NULL); capk_redraw(a); }
+            if (!a->keyboard_up) return 0;
+            if (action == AKEY_EVENT_ACTION_UP) { capk_keyboard(a, 0, NULL); capk_redraw(a); }
             return 1;
         }
         if (action != AKEY_EVENT_ACTION_DOWN) return 0;
@@ -280,8 +279,7 @@ int app_input(capk_app *a, const AInputEvent *e)
     if (action == AMOTION_EVENT_ACTION_DOWN) {
         dragging = 0;
         if (capk_inside(url_box(a), x, y)) {
-            keyboard_up = !keyboard_up;
-            capk_keyboard(a, keyboard_up, on_text);
+            capk_keyboard(a, !a->keyboard_up, on_text);
             capk_redraw(a);
             return 1;
         }

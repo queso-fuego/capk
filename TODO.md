@@ -43,9 +43,7 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
 - [x] **tilt**: marbles that roll toward the low side of the phone (accelerometer; drag to
       tilt without one)
 - [x] **keys**: on-screen piano and synthesizer (AAudio, multi-touch, hardware keyboard)
-- [x] **pad**: a scratch pad for text, showing the JNI helpers. Bug: a BACK that closes the
-      keyboard goes to the hidden `EditText`, so pad still thinks the keyboard is up (watch
-      the IME insets instead)
+- [x] **pad**: a scratch pad for text, showing the JNI helpers
 - [x] **fetch**: fetches an http:// address and shows the response
 - [ ] **devinfo**: screen density, SDK version, orientation, screen size, ABI (`AConfiguration`)
 - [ ] **stopwatch/timer**: lifecycle, larger text, timers with `ALooper_addFd` and timerfd

@@ -236,7 +236,8 @@ Makefile for the color behind it.
 Features that only Java APIs offer are called through JNI (`runtime/jni.c`, `<jni.h>`), with no
 Java code in the APK: `capk_toast`, `capk_vibrate` (needs the `VIBRATE` permission),
 `capk_clipboard_set` / `capk_clipboard_get`, `capk_open_url`, `capk_key_char` (the character a
-key event types) and `capk_keyboard`, whose text arrives as UTF-8. The runtime also asks the
+key event types) and `capk_keyboard`, whose text arrives as UTF-8; `a->keyboard_up` and
+`a->keyboard_height` follow the keyboard, also when the user closes it. The runtime also asks the
 window for its real insets, so `a->safe_top`, `safe_bottom`, `safe_left` and `safe_right` fit
 the status bar, navigation bar and camera cutout. `apps/pad` uses them all.
 

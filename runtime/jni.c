@@ -323,6 +323,7 @@ static capk_app *text_app;
 static capk_text_fn *text_fn;
 static intptr_t text_gen;                /* bumped to cancel the per-frame check */
 static int text_on;
+static int kb_seen;                      /* the keyboard has been seen up since it was shown */
 
 static jobject make_edit(JNIEnv *env, capk_app *a)
 {
@@ -380,11 +381,60 @@ out:
     free(s);
 }
 
+/* how far up from the window's bottom the on-screen keyboard reaches, in pixels: 0 while it
+   is hidden, -1 if that cannot be read */
+static int ime_height(JNIEnv *env, capk_app *a)
+{
+    jobject decor = decor_view(env, a);
+    jmethodID root = method_of(env, decor, "getRootWindowInsets", "()Landroid/view/WindowInsets;");
+    jobject ins = root ? J(CallObjectMethod, decor, root) : NULL;
+    if (!root || threw(env, "getRootWindowInsets") || !ins) return -1;
+    if (a->activity->sdkVersion >= 30) {
+        /* insets.getInsets(Type.ime()).bottom */
+        jclass type = cls(env, "android/view/WindowInsets$Type");
+        jmethodID ime = static_method(env, type, "ime", "()I");
+        jmethodID get = method_of(env, ins, "getInsets", "(I)Landroid/graphics/Insets;");
+        if (!ime || !get) return -1;
+        jint mask = J(CallStaticIntMethod, type, ime);
+        if (threw(env, "Type.ime")) return -1;
+        jobject in = J(CallObjectMethod, ins, get, mask);
+        if (threw(env, "WindowInsets.getInsets") || !in) return -1;
+        jfieldID f = J(GetFieldID, J(GetObjectClass, in), "bottom", "I");
+        if (threw(env, "bottom")) return -1;
+        return J(GetIntField, in, f);
+    }
+    /* Android 10: the system window insets include the keyboard, the stable ones do not */
+    jmethodID sys = method_of(env, ins, "getSystemWindowInsetBottom", "()I");
+    jmethodID stable = method_of(env, ins, "getStableInsetBottom", "()I");
+    if (!sys || !stable) return -1;
+    jint h = J(CallIntMethod, ins, sys);
+    if (threw(env, "getSystemWindowInsetBottom")) return -1;
+    jint base = J(CallIntMethod, ins, stable);
+    if (threw(env, "getStableInsetBottom")) return -1;
+    return h > base ? h : 0;
+}
+
+/* Every frame while the keyboard is up: hand over what was typed, and follow the keyboard's
+   height. The user can close the keyboard without the app hearing of it (BACK goes to the
+   keyboard, and so does its own hide button), so once it has been up and is gone, it is down. */
 static void on_text_frame(int64_t t, void *gen)
 {
     (void)t;
     if ((intptr_t)gen != text_gen) return;          /* cancelled */
+    capk_app *a = text_app;
     if (edit && text_fn) take_text();
+    if ((intptr_t)gen != text_gen) return;          /* text_fn hid the keyboard */
+    JNIEnv *env = begin(a);
+    int h = env ? ime_height(env, a) : -1;
+    if (env) end(env);
+    if (h > 0) kb_seen = 1;
+    if (h >= 0 && h != a->keyboard_height) { a->keyboard_height = h; capk_redraw(a); }
+    if (h == 0 && kb_seen) {
+        LOGI("keyboard: closed by the user");
+        capk_keyboard(a, 0, NULL);
+        capk_redraw(a);
+        return;
+    }
     AChoreographer_postFrameCallback64(AChoreographer_getInstance(), on_text_frame, gen);
 }
 
@@ -396,7 +446,7 @@ static void text_check(int on)
     if (ch) AChoreographer_postFrameCallback64(ch, on_text_frame, (void *)text_gen);
 }
 
-static void on_lifecycle(int resumed) { text_check(resumed && text_on); }
+static void on_lifecycle(int resumed) { text_check(resumed && text_app && text_app->keyboard_up); }
 
 void capk_keyboard(capk_app *a, int show, capk_text_fn *fn)
 {
@@ -409,7 +459,10 @@ void capk_keyboard(capk_app *a, int show, capk_text_fn *fn)
     text_app = a;
     text_fn = fn;
     text_on = show && fn && edit;
-    text_check(text_on);
+    a->keyboard_up = show;
+    if (!show) a->keyboard_height = 0;
+    kb_seen = 0;
+    text_check(show);
 
     jobject imm = service(env, a, "input_method"), decor = imm ? decor_view(env, a) : NULL;
     if (imm && show) {

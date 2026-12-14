@@ -46,6 +46,10 @@ typedef struct capk_app {
        insets (runtime/jni.c), updated when the window changes; 48dp top and bottom until
        they are known. */
     int safe_top, safe_bottom, safe_left, safe_right;
+    /* the on-screen keyboard (capk_keyboard): up from a show until a hide, or until the user
+       closes it (BACK or the keyboard's own button, which the app does not see as keys).
+       keyboard_height is how far up from the bottom it covers the window, 0 while hidden. */
+    int keyboard_up, keyboard_height;
     /* animation (see capk_animate) */
     int animating;
     int64_t frame_ns;        /* CLOCK_MONOTONIC time of the frame being drawn */

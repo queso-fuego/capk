@@ -14,7 +14,6 @@ static char text[MAX_TEXT + 1];
 static size_t len;
 static char status[96] = "TAP THE TEXT TO TYPE";
 static int last_code = -1, last_char;
-static int keyboard_up;
 
 enum { B_KEYS, B_COPY, B_PASTE, B_OPEN, B_BUZZ, B_CLEAR, NBUTTONS };
 static const char *labels[NBUTTONS] = { "KEYBOARD", "COPY", "PASTE", "OPEN", "BUZZ", "CLEAR" };
@@ -98,7 +97,7 @@ void app_draw(capk_app *a, capk_canvas *c)
 
     /* the text, wrapped, with a cursor after it if it all fits */
     capk_box t = text_box(a), in = capk_inset(t, m);
-    capk_rect(c, t.x, t.y, t.w, t.h, keyboard_up ? RGB(255, 255, 250) : RGB(250, 250, 244));
+    capk_rect(c, t.x, t.y, t.w, t.h, a->keyboard_up ? RGB(255, 255, 250) : RGB(250, 250, 244));
     int x, y;
     if (!*capk_text_wrap(c, in, s, RGB(30, 34, 40), text, &x, &y)) {
         if (x + s > in.x + in.w) { x = in.x; y += lh; }
@@ -106,7 +105,7 @@ void app_draw(capk_app *a, capk_canvas *c)
     }
 
     for (int i = 0; i < NBUTTONS; i++) {
-        int on = i == B_KEYS && keyboard_up;
+        int on = i == B_KEYS && a->keyboard_up;
         capk_button(c, button(a, i), s, on ? RGB(40, 120, 110) : RGB(205, 212, 206),
                     on ? RGB(255, 255, 255) : RGB(30, 34, 40), labels[i]);
     }
@@ -121,8 +120,10 @@ void app_draw(capk_app *a, capk_canvas *c)
     snprintf(line, sizeof line, "INSETS T %d B %d L %d R %d", a->safe_top, a->safe_bottom,
              a->safe_left, a->safe_right);
     capk_text(c, t.x, ly + lh, s, RGB(80, 86, 94), line);
-    snprintf(line, sizeof line, "%zu OF %d BYTES", len, MAX_TEXT);
+    snprintf(line, sizeof line, "KEYBOARD %d", a->keyboard_height);
     capk_text(c, t.x, ly + 2 * lh, s, RGB(80, 86, 94), line);
+    snprintf(line, sizeof line, "%zu OF %d BYTES", len, MAX_TEXT);
+    capk_text(c, t.x, ly + 3 * lh, s, RGB(80, 86, 94), line);
 }
 
 /* text from the on-screen keyboard */
@@ -136,8 +137,7 @@ static void press(capk_app *a, int i)
 {
     switch (i) {
     case B_KEYS:
-        keyboard_up = !keyboard_up;
-        capk_keyboard(a, keyboard_up, on_text);
+        capk_keyboard(a, !a->keyboard_up, on_text);
         break;
     case B_COPY:
         if (capk_clipboard_set(a, text)) { snprintf(status, sizeof status, "COPY FAILED"); break; }
@@ -175,8 +175,8 @@ int app_input(capk_app *a, const AInputEvent *e)
     if (AInputEvent_getType(e) == AINPUT_EVENT_TYPE_KEY) {
         int code = AKeyEvent_getKeyCode(e), action = AKeyEvent_getAction(e);
         if (code == AKEYCODE_BACK) {               /* back hides the keyboard first */
-            if (!keyboard_up) return 0;
-            if (action == AKEY_EVENT_ACTION_UP) { keyboard_up = 0; capk_keyboard(a, 0, NULL); capk_redraw(a); }
+            if (!a->keyboard_up) return 0;
+            if (action == AKEY_EVENT_ACTION_UP) { capk_keyboard(a, 0, NULL); capk_redraw(a); }
             return 1;
         }
         if (action == AKEY_EVENT_ACTION_MULTIPLE) {
