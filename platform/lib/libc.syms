@@ -1,4 +1,4 @@
-# libc.so: symbols capk's platform headers declare (all present at API 29).
+# libc.so: symbols capk's platform headers declare (all present at API 30).
 # One per line; data objects: NAME object SIZE
 _Exit
 __assert2

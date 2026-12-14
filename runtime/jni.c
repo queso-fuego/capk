@@ -428,29 +428,18 @@ static int ime_height(JNIEnv *env, capk_app *a)
     jmethodID root = method_of(env, decor, "getRootWindowInsets", "()Landroid/view/WindowInsets;");
     jobject ins = root ? J(CallObjectMethod, decor, root) : NULL;
     if (!root || threw(env, "getRootWindowInsets") || !ins) return -1;
-    if (a->activity->sdkVersion >= 30) {
-        /* insets.getInsets(Type.ime()).bottom */
-        jclass type = cls(env, "android/view/WindowInsets$Type");
-        jmethodID ime = static_method(env, type, "ime", "()I");
-        jmethodID get = method_of(env, ins, "getInsets", "(I)Landroid/graphics/Insets;");
-        if (!ime || !get) return -1;
-        jint mask = J(CallStaticIntMethod, type, ime);
-        if (threw(env, "Type.ime")) return -1;
-        jobject in = J(CallObjectMethod, ins, get, mask);
-        if (threw(env, "WindowInsets.getInsets") || !in) return -1;
-        jfieldID f = J(GetFieldID, J(GetObjectClass, in), "bottom", "I");
-        if (threw(env, "bottom")) return -1;
-        return J(GetIntField, in, f);
-    }
-    /* Android 10: the system window insets include the keyboard, the stable ones do not */
-    jmethodID sys = method_of(env, ins, "getSystemWindowInsetBottom", "()I");
-    jmethodID stable = method_of(env, ins, "getStableInsetBottom", "()I");
-    if (!sys || !stable) return -1;
-    jint h = J(CallIntMethod, ins, sys);
-    if (threw(env, "getSystemWindowInsetBottom")) return -1;
-    jint base = J(CallIntMethod, ins, stable);
-    if (threw(env, "getStableInsetBottom")) return -1;
-    return h > base ? h : 0;
+    /* insets.getInsets(Type.ime()).bottom */
+    jclass type = cls(env, "android/view/WindowInsets$Type");
+    jmethodID ime = static_method(env, type, "ime", "()I");
+    jmethodID get = method_of(env, ins, "getInsets", "(I)Landroid/graphics/Insets;");
+    if (!ime || !get) return -1;
+    jint mask = J(CallStaticIntMethod, type, ime);
+    if (threw(env, "Type.ime")) return -1;
+    jobject in = J(CallObjectMethod, ins, get, mask);
+    if (threw(env, "WindowInsets.getInsets") || !in) return -1;
+    jfieldID f = J(GetFieldID, J(GetObjectClass, in), "bottom", "I");
+    if (threw(env, "bottom")) return -1;
+    return J(GetIntField, in, f);
 }
 
 /* Every frame while the keyboard is up: hand over what was typed, and follow the keyboard's
@@ -545,51 +534,28 @@ int capk__read_insets(capk_app *a)
     jmethodID root = method_of(env, decor, "getRootWindowInsets", "()Landroid/view/WindowInsets;");
     jobject ins = root ? J(CallObjectMethod, decor, root) : NULL;
     if (root && !threw(env, "getRootWindowInsets") && ins) {
-        if (a->activity->sdkVersion >= 30) {
-            /* insets.getInsets(Type.systemBars() | Type.displayCutout()) */
-            jclass type = cls(env, "android/view/WindowInsets$Type");
-            jmethodID bars = static_method(env, type, "systemBars", "()I");
-            jmethodID cut = static_method(env, type, "displayCutout", "()I");
-            jmethodID get = method_of(env, ins, "getInsets", "(I)Landroid/graphics/Insets;");
-            jint mask = 0;
-            if (bars && cut && get) {
-                mask = J(CallStaticIntMethod, type, bars);
-                if (threw(env, "systemBars")) mask = 0;
-                else mask |= J(CallStaticIntMethod, type, cut);
-                if (mask && threw(env, "displayCutout")) mask = 0;
-            }
-            jobject in = mask ? J(CallObjectMethod, ins, get, mask) : NULL;
-            if (mask && !threw(env, "WindowInsets.getInsets") && in) {
-                static const char *f[4] = { "left", "top", "right", "bottom" };
-                jclass ic = J(GetObjectClass, in);
-                ret = 0;
-                for (int i = 0; i < 4 && !ret; i++) {
-                    jfieldID id = J(GetFieldID, ic, f[i], "I");
-                    if (threw(env, f[i])) ret = -1;
-                    else v[i] = J(GetIntField, in, id);
-                }
-            }
-        } else {
-            /* Android 10: the system window insets, and the cutout's where they are larger */
-            static const char *sys[4] = { "getSystemWindowInsetLeft", "getSystemWindowInsetTop",
-                                          "getSystemWindowInsetRight", "getSystemWindowInsetBottom" };
-            static const char *safe[4] = { "getSafeInsetLeft", "getSafeInsetTop",
-                                           "getSafeInsetRight", "getSafeInsetBottom" };
+        /* insets.getInsets(Type.systemBars() | Type.displayCutout()) */
+        jclass type = cls(env, "android/view/WindowInsets$Type");
+        jmethodID bars = static_method(env, type, "systemBars", "()I");
+        jmethodID cut = static_method(env, type, "displayCutout", "()I");
+        jmethodID get = method_of(env, ins, "getInsets", "(I)Landroid/graphics/Insets;");
+        jint mask = 0;
+        if (bars && cut && get) {
+            mask = J(CallStaticIntMethod, type, bars);
+            if (threw(env, "systemBars")) mask = 0;
+            else mask |= J(CallStaticIntMethod, type, cut);
+            if (mask && threw(env, "displayCutout")) mask = 0;
+        }
+        jobject in = mask ? J(CallObjectMethod, ins, get, mask) : NULL;
+        if (mask && !threw(env, "WindowInsets.getInsets") && in) {
+            static const char *f[4] = { "left", "top", "right", "bottom" };
+            jclass ic = J(GetObjectClass, in);
             ret = 0;
             for (int i = 0; i < 4 && !ret; i++) {
-                jmethodID m = method_of(env, ins, sys[i], "()I");
-                if (!m) { ret = -1; break; }
-                v[i] = J(CallIntMethod, ins, m);
-                if (threw(env, sys[i])) ret = -1;
+                jfieldID id = J(GetFieldID, ic, f[i], "I");
+                if (threw(env, f[i])) ret = -1;
+                else v[i] = J(GetIntField, in, id);
             }
-            jmethodID gc = ret ? NULL : method_of(env, ins, "getDisplayCutout", "()Landroid/view/DisplayCutout;");
-            jobject cut = gc ? J(CallObjectMethod, ins, gc) : NULL;
-            if (gc && !threw(env, "getDisplayCutout") && cut)
-                for (int i = 0; i < 4; i++) {
-                    jmethodID m = method_of(env, cut, safe[i], "()I");
-                    jint s = m ? J(CallIntMethod, cut, m) : 0;
-                    if (m && !threw(env, safe[i]) && s > v[i]) v[i] = s;
-                }
         }
     }
     end(env);

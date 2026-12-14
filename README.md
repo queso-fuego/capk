@@ -18,7 +18,8 @@ whose code is one C shared library. Every APK step is a small C program:
 Nothing is downloaded: no NDK, no SDK. `platform/lib/*.syms` lists the symbols each system
 library provides; `stubgen` turns each list into a stub `.so` that the linker resolves against,
 and the phone's real libraries are used at run time. No `crtbegin`/`crtend` or compiler-rt
-either: an app links only `libmain.so`'s own objects.
+either: an app links only `libmain.so`'s own objects. The apps run on Android 11 (API 30) and
+later.
 
 The example apps `apps/hello` and `apps/bounce` (tap to add a ball, drag to fling one),
 here running under Waydroid on an x86_64 desktop:

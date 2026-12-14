@@ -4,7 +4,7 @@
           package="org.capk.calc"
           android:versionCode="1"
           android:versionName="1.0">
-    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/>
+    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="35"/>
     <application android:label="C Calc" android:icon="@mipmap/icon" android:hasCode="false" android:debuggable="true"
                  android:extractNativeLibs="false">
         <activity android:name="android.app.NativeActivity"

@@ -1,4 +1,4 @@
-# liblog.so: symbols capk's platform headers declare (all present at API 29).
+# liblog.so: symbols capk's platform headers declare (all present at API 30).
 # One per line; data objects: NAME object SIZE
 __android_log_print
 __android_log_vprint
