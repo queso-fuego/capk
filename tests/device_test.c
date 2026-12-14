@@ -407,6 +407,30 @@ static void test_tilt(void)
     finish();
 }
 
+static void test_devinfo(void)
+{
+    screen s;
+    if (start("devinfo", &s)) return;
+    CHECK(log_has("CPUs,"), "the device line is logged");
+    int tall = log_has("taller than the window");
+    box body = { 0, s.top + dp(&s, 60), s.w, s.h - s.top - s.bottom - dp(&s, 60) };
+    shot a = take();
+    uint32_t bar = at(&a, s.w / 2, s.top + dp(&s, 4));
+    CHECK(bar == 0x5a46a0, "the title bar is drawn: %06x", (unsigned)bar);     /* RGB(90, 70, 160) */
+    int x = s.w / 2, y0 = s.h * 3 / 4, y1 = s.h / 3;
+    sh("shell input swipe %d %d %d %d 400", x, y0, x, y1);
+    msleep(500);
+    shot b = take();
+    if (tall) CHECK(changed(&a, &b, body) > 0, "a drag scrolls the list");
+    sh("shell input swipe %d %d %d %d 400", x, y1, x, y0 + (y0 - y1));      /* past the top */
+    msleep(500);
+    shot c = take();
+    CHECK(changed(&a, &c, body) == 0, "dragging back shows the top again: %ld pixels differ",
+          changed(&a, &c, body));
+    free(a.px); free(b.px); free(c.px);
+    finish();
+}
+
 static void test_keys(void)
 {
     screen s;
@@ -593,6 +617,7 @@ int main(int argc, char **argv)
     static const struct { const char *name; void (*fn)(void); } tests[] = {
         { "hello", test_hello }, { "bounce", test_bounce }, { "paint", test_paint },
         { "tilt", test_tilt }, { "keys", test_keys }, { "pad", test_pad }, { "fetch", test_fetch },
+        { "devinfo", test_devinfo },
     };
     for (size_t i = 0; i < sizeof tests / sizeof *tests; i++) {
         int wanted = argc == 2;

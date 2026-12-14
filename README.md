@@ -55,6 +55,13 @@ for `https://` OPEN hands the address to the browser.
 
 ![fetch](docs/fetch.png)
 
+`apps/devinfo` shows the device and the window: model, Android version, screen size in pixels
+and dp, density, orientation, locale, dark mode, input devices (`AConfiguration`), the ABI
+this build runs as, CPUs, memory, kernel, and the sensor list. Turn the phone or switch dark
+mode and it updates at once; drag to scroll.
+
+![devinfo](docs/devinfo.png)
+
 Each app draws its own launcher icon in C (`icon.c`), at build time:
 
 ![the launcher icons](docs/icons.png)

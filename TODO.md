@@ -45,7 +45,8 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
 - [x] **keys**: on-screen piano and synthesizer (AAudio, multi-touch, hardware keyboard)
 - [x] **pad**: a scratch pad for text, showing the JNI helpers
 - [x] **fetch**: fetches an http:// address and shows the response
-- [ ] **devinfo**: screen density, SDK version, orientation, screen size, ABI (`AConfiguration`)
+- [x] **devinfo**: the device, screen and configuration (`AConfiguration`), ABI, CPUs, memory,
+      kernel and sensors
 - [ ] **stopwatch/timer**: lifecycle, larger text, timers with `ALooper_addFd` and timerfd
 - [ ] **a small original game** (snake-style or a tile puzzle) with a saved high score
 - [ ] **calc**: UI helpers, key events
