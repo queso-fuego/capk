@@ -159,8 +159,7 @@ static void build_rows(capk_app *a)
     static const char *const night[] = { "", "NO", "YES" };
     static const char *const dir[] = { "", "LEFT TO RIGHT", "RIGHT TO LEFT" };
 
-    AConfiguration *cfg = AConfiguration_new();
-    AConfiguration_fromAssetManager(cfg, a->activity->assetManager);
+    AConfiguration *cfg = a->config;   /* the runtime keeps it current */
     nrows = 0;
 
     section("DEVICE");
@@ -216,7 +215,6 @@ static void build_rows(capk_app *a)
     if (!dev.nsensors) add("", "NONE");
     for (int i = 0; i < dev.nsensors; i++) add(dev.sensors[i].vendor, "%s", dev.sensors[i].name);
 
-    AConfiguration_delete(cfg);
 }
 
 /* ------------------------------------------------------------------ drawing and scrolling */

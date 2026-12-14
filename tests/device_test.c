@@ -12,6 +12,7 @@
  * Environment: ADB (default adb), ANDROID_SERIAL as for adb. */
 #include <arpa/inet.h>
 #include <errno.h>
+#include <math.h>
 #include <netinet/in.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -624,33 +625,224 @@ static void test_keys(void)
     finish();
 }
 
-/* Waydroid's microphone is the default source of the PulseAudio daemon scripts/waydroid.sh
-   runs on the host: a sine source there is a tone Waydroid hears. Returns the module's
-   index, or -1 if there is no such daemon. */
-static int tone(int hz)
+/* ------------------------------------------------------------------ rotation */
+
+/* every button inside the safe area and none on another: one check, the first fault */
+static void check_buttons(const screen *s, const char *how)
+{
+    char fault[200] = "";
+    for (int i = 0; i < s->n && !*fault; i++) {
+        box b = s->b[i];
+        if (b.x < s->left || b.y < s->top || b.x + b.w > s->w - s->right ||
+            b.y + b.h > s->h - s->bottom)
+            snprintf(fault, sizeof fault, "%s at %d,%d %dx%d is outside the safe area (%dx%d, "
+                     "insets T %d B %d L %d R %d)", s->label[i], b.x, b.y, b.w, b.h, s->w, s->h,
+                     s->top, s->bottom, s->left, s->right);
+        for (int k = i + 1; k < s->n && !*fault; k++) {
+            box c = s->b[k];
+            if (b.x + b.w > c.x && c.x + c.w > b.x && b.y + b.h > c.y && c.y + c.h > b.y)
+                snprintf(fault, sizeof fault, "%s and %s overlap", s->label[i], s->label[k]);
+        }
+    }
+    CHECK(!*fault, "%s: %s", how, fault);
+}
+
+/* turned to landscape and back: each app redrawn at the new size, in the same process (the
+   manifests handle the change), its buttons in the safe area, and the theme button, which
+   every app has, working while turned: taps land where the buttons are drawn. tilt is
+   portrait only (its manifest): it must stay so, and still be drawn. */
+static void test_rotation(void)
+{
+    static const char *const apps[] = { "hello", "bounce", "paint", "tilt", "keys", "pad",
+                                         "fetch", "devinfo", "timer", "calc", "snake", "tuner" };
+    char *was = out(NULL, "shell wm user-rotation");               /* "lock 0" or "free" */
+    was[strcspn(was, "\r\n")] = 0;
+    sh("shell wm user-rotation lock 0");
+    for (size_t i = 0; i < sizeof apps / sizeof *apps; i++) {
+        screen s;
+        if (!strcmp(apps[i], "tuner") &&
+            !sh("install -r %s/apps/tuner/build/tuner.apk", top))  /* no permission dialog */
+            sh("shell pm grant org.capk.tuner android.permission.RECORD_AUDIO");
+        if (start(apps[i], &s)) continue;
+        int upright = !strcmp(apps[i], "tilt");
+        printf(upright ? "kept upright " : "turned ");
+        fflush(stdout);
+        char *pid = out(NULL, "shell pidof %s", pkg);
+        check_buttons(&s, "portrait");
+        for (int turn = 1; turn >= 0; turn--) {
+            const char *how = turn ? "landscape" : "portrait";
+            sh("logcat -c");
+            sh("shell wm user-rotation lock %d", turn);
+            if (upright) msleep(2000);
+            else CHECK(wait_log(turn ? ", landscape, " : ", portrait, ", 5000), "%s: no change",
+                       how);
+            msleep(1000);
+            CHECK(!list(&s) && (turn && !upright ? s.w > s.h : s.w < s.h), "%s: drawn at %dx%d",
+                  how, s.w, s.h);
+            check_buttons(&s, how);
+            /* upright on a turned display, Waydroid shows the app as a strip in the middle,
+               where the window's coordinates are not the display's that taps use */
+            if (!turn || upright) continue;
+            /* round the three settings, from whichever the app has, back to it */
+            static const char *const names[3] = { "AUTO", "LIGHT", "DARK" };
+            box b;
+            int k = 0;
+            while (k < 3 && !button(&s, names[k], &b)) k++;
+            CHECK(k < 3, "%s: no theme button", how);
+            for (int n = 0; k < 3 && n < 3; n++, k = (k + 1) % 3) {
+                char want[32];
+                snprintf(want, sizeof want, "theme: %s", names[(k + 1) % 3]);
+                sh("logcat -c");
+                int pressed = press(names[k]);
+                CHECK(pressed && wait_log(want, 3000), "%s: %s does not go to %s%s", how,
+                      names[k], names[(k + 1) % 3], pressed ? "" : " (no such button)");
+            }
+        }
+        char *now = out(NULL, "shell pidof %s", pkg);
+        CHECK(*pid && !strcmp(pid, now), "restarted by the turn (pid %s, now %s)", pid, now);
+        free(pid);
+        free(now);
+        finish();
+    }
+    sh("shell wm user-rotation %s", *was ? was : "lock 0");
+    free(was);
+}
+
+/* ------------------------------------------------------------------ Waydroid's sound */
+
+/* pactl's output, run against the PulseAudio daemon scripts/waydroid.sh starts for Waydroid
+   on this host; NULL if it fails (no such daemon) */
+static char *pactl(const char *fmt, ...)
 {
     const char *rt = getenv("XDG_RUNTIME_DIR");
-    if (!rt) return -1;
-    char cmd[400];
-    snprintf(cmd, sizeof cmd, "PULSE_SERVER=unix:%s/waydroid-pulse/native pactl load-module "
-             "module-sine-source source_name=capk_tone frequency=%d rate=48000 2>/dev/null "
-             "&& PULSE_SERVER=unix:%s/waydroid-pulse/native pactl set-default-source capk_tone",
-             rt, hz, rt);
+    if (!rt) return NULL;
+    char args[300], cmd[600];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(args, sizeof args, fmt, ap);
+    va_end(ap);
+    snprintf(cmd, sizeof cmd, "PULSE_SERVER=unix:%s/waydroid-pulse/native pactl %s 2>/dev/null",
+             rt, args);
     FILE *f = popen(cmd, "r");
-    int id = -1;
-    if (f && fscanf(f, "%d", &id) != 1) id = -1;
-    if (f && pclose(f)) id = -1;
+    if (!f) return NULL;
+    char *o = calloc(1, 4096);
+    size_t n = o ? fread(o, 1, 4095, f) : 0;
+    o[n] = 0;
+    if (pclose(f)) { free(o); return NULL; }
+    return o;
+}
+
+/* a module loaded into it: its index, or -1 */
+static int pulse_load(const char *module)
+{
+    char *o = pactl("load-module %s", module);
+    int id = o && *o ? atoi(o) : -1;
+    free(o);
     return id;
 }
 
-static void tone_off(int id)
+static void pulse_unload(int id)
 {
-    const char *rt = getenv("XDG_RUNTIME_DIR");
-    char cmd[300];
-    if (id < 0 || !rt) return;
-    snprintf(cmd, sizeof cmd, "PULSE_SERVER=unix:%s/waydroid-pulse/native pactl unload-module %d",
-             rt, id);
-    if (system(cmd)) fprintf(stderr, "cannot unload the tone (module %d)\n", id);
+    if (id >= 0) free(pactl("unload-module %d", id));
+}
+
+/* Waydroid's microphone is the daemon's default source: a sine source there is a tone that
+   Waydroid hears. The module's index, or -1. */
+static int tone(int hz)
+{
+    char m[120];
+    snprintf(m, sizeof m, "module-sine-source source_name=capk_tone frequency=%d rate=48000", hz);
+    int id = pulse_load(m);
+    if (id >= 0) free(pactl("set-default-source capk_tone"));
+    return id;
+}
+
+static void tone_off(int id) { pulse_unload(id); }
+
+/* the pitch of a recorded sine, from its rising zero crossings over the loud part; 0 if
+   there is no loud part. *peak: the loudest sample, of 32767. */
+static double sine_pitch(const int16_t *x, size_t n, int rate, int *peak)
+{
+    int top = 0;
+    for (size_t i = 0; i < n; i++) if (abs(x[i]) > top) top = abs(x[i]);
+    *peak = top;
+    if (top < 1000) return 0;
+    /* the loud part: from the first sample over a quarter of the peak to the last */
+    size_t a = 0, b = n;
+    while (a < n && abs(x[a]) < top / 4) a++;
+    while (b > a && abs(x[b - 1]) < top / 4) b--;
+    double first = -1, last = -1;
+    int crossings = 0;
+    for (size_t i = a + 1; i < b; i++)
+        if (x[i - 1] < 0 && x[i] >= 0) {
+            double t = (double)(i - 1) + (double)-x[i - 1] / (double)(x[i] - x[i - 1]);
+            if (first < 0) first = t;
+            last = t;
+            crossings++;
+        }
+    return crossings > 10 ? (double)(crossings - 1) * rate / (last - first) : 0;
+}
+
+/* keys' lowest white key held, recorded from a null sink: a C, as sine. Waydroid only: the
+   sound goes to a null sink in the daemon for the test, not to the speakers. */
+static void test_sound(void)
+{
+    char *brand = out(NULL, "shell getprop ro.product.brand");
+    int waydroid = !strncmp(brand, "waydroid", 8);
+    free(brand);
+    char *info = waydroid ? pactl("info") : NULL;
+    if (!info) {
+        printf("sound   (skipped: %s)\n", waydroid ? "Waydroid's PulseAudio daemon is not "
+               "running here" : "a phone's sound cannot be recorded");
+        return;
+    }
+    char old_sink[128] = "";
+    char *d = strstr(info, "Default Sink: ");
+    if (d) sscanf(d + 14, "%127s", old_sink);
+    free(info);
+    int null = pulse_load("module-null-sink sink_name=capk_null rate=48000 channels=1");
+    free(pactl("set-default-sink capk_null"));
+
+    screen s;
+    box sine;
+    if (start("keys", &s) == 0) {
+        CHECK(button(&s, "SINE", &sine), "no SINE button");
+        tap_box(sine);
+        msleep(300);
+        /* whatever Android already plays moves to the null sink too */
+        char *inputs = pactl("list short sink-inputs");
+        for (char *l = inputs; l && *l; l = strchr(l, '\n') ? strchr(l, '\n') + 1 : NULL)
+            if (atoi(l) > 0) free(pactl("move-sink-input %d capk_null", atoi(l)));
+        free(inputs);
+        char raw[600], cmd[900];
+        snprintf(raw, sizeof raw, "%s/sound.raw", shots_dir);
+        snprintf(cmd, sizeof cmd, "PULSE_SERVER=unix:%s/waydroid-pulse/native timeout 2.5 parec "
+                 "-d capk_null.monitor --format=s16le --channels=1 --rate=48000 --raw > '%s' "
+                 "2>/dev/null &", getenv("XDG_RUNTIME_DIR"), raw);
+        if (system(cmd)) fprintf(stderr, "parec did not start\n");
+        msleep(300);
+        int x = dp(&s, 12), y = s.h - s.bottom - dp(&s, 24);      /* the lowest white key */
+        sh("shell input motionevent DOWN %d %d", x, y);
+        msleep(1200);
+        sh("shell input motionevent UP %d %d", x, y);
+        msleep(1300);                                   /* parec ends at 2.5 s */
+        FILE *f = fopen(raw, "rb");
+        static int16_t rec[48000 * 3];
+        size_t n = f ? fread(rec, 2, sizeof rec / 2, f) : 0;
+        if (f) fclose(f);
+        int peak;
+        double hz = sine_pitch(rec, n, 48000, &peak);
+        /* the nearest C: 130.81 Hz times a power of two */
+        double c = 130.8128 * pow(2, round(log2(hz > 0 ? hz / 130.8128 : 1)));
+        double cents = hz > 0 ? 1200 * log2(hz / c) : 0;
+        printf("(%.2f Hz, %+.1f cents) ", hz, cents);
+        CHECK(n > 48000 && peak > 1000, "no sound recorded (%zu samples, peak %d)", n, peak);
+        CHECK(hz > 0 && fabs(cents) < 5, "the lowest white key plays %.2f Hz, not a C (%.2f Hz, "
+              "%+.1f cents)", hz, c, cents);
+        finish();
+    }
+    if (*old_sink) free(pactl("set-default-sink %s", old_sink));
+    pulse_unload(null);
 }
 
 static void test_tuner(void)
@@ -863,7 +1055,8 @@ int main(int argc, char **argv)
         { "hello", test_hello }, { "bounce", test_bounce }, { "paint", test_paint },
         { "tilt", test_tilt }, { "keys", test_keys }, { "pad", test_pad }, { "fetch", test_fetch },
         { "devinfo", test_devinfo }, { "timer", test_timer }, { "calc", test_calc },
-        { "snake", test_snake }, { "tuner", test_tuner },
+        { "snake", test_snake }, { "tuner", test_tuner }, { "sound", test_sound },
+        { "rotation", test_rotation },
     };
     for (size_t i = 0; i < sizeof tests / sizeof *tests; i++) {
         int wanted = argc == 2;

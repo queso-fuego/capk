@@ -147,7 +147,7 @@ device-syms: $(CHECK)
 
 DEVICE_APPS := hello bounce paint tilt keys pad fetch devinfo timer calc snake tuner
 $(B)/device_test: device_test.c | $(B)
-	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -D_GNU_SOURCE -o $@ $< -lpthread
+	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -D_GNU_SOURCE -o $@ $< -lpthread -lm
 device: $(B)/device_test
 	@for a in $(DEVICE_APPS); do $(MAKE) -s -C $(TOP)/apps/$$a >$(B)/$$a.log 2>&1 || { cat $(B)/$$a.log; exit 1; }; done
 	@ADB=$(ADB) $< $(TOP) $(ONLY)

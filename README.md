@@ -243,7 +243,14 @@ page from a server in the test, reached through `adb reverse`. It checks screens
 part of the screen change, or stay the same) and the app's log, and keeps the screenshots, a
 quarter size, in `tests/build/shots/`. To find buttons it sets `debug.capk.test=1`, in which
 the runtime answers F12 by logging the screen size, the insets and each button the last frame
-drew. About 80 seconds on Waydroid.
+drew.
+
+Two tests are not about one app. `rotation` turns each app to landscape and back
+(`wm user-rotation`). Each app must redraw at the new size in the same process, with every
+button inside the safe area and none on another, and its theme button must work while turned.
+`sound`, on Waydroid only, holds a key in keys and records it from a null sink loaded into
+Waydroid's PulseAudio daemon, so nothing plays aloud; the pitch must be a C within 5 cents. On
+Waydroid the tuner's test also plays it tones through a sine source in the same daemon.
 
 ## New app
 1. Create `apps/NAME/{Makefile,AndroidManifest.xml,main.c}`: copy `apps/hello`.
@@ -303,6 +310,11 @@ What the runtime offers, and an app that shows each:
   and picks one at the start of `app_draw`; `apps/hello` is the smallest example. Add `uiMode`
   to the manifest's `configChanges`, as the apps do, so a change of the system's setting does
   not restart the activity.
+- **The configuration**: `a->config` is an `AConfiguration` (`<android/configuration.h>`) of
+  the configuration as it is now: orientation, size in dp, locale, dark mode. The runtime
+  updates it when the configuration changes. `activity->assetManager`'s keeps the one of the
+  start: an app that handles the change itself, as the manifests do, gets new resources, and
+  the first asset manager is not told. `apps/devinfo` shows it all.
 - **Coming and going**: `capk_on_lifecycle(fn)` calls `fn(1)` at each resume and `fn(0)` at
   each pause. The process can also outlive its activity (Back closes it): then `a->activity`
   is NULL, files still work, and so do notifications.

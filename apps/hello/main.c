@@ -22,9 +22,10 @@ void app_init(capk_app *a)
     LOGI("hello from C!%s", capk_keep(a, &kept, sizeof kept) ? " (restarted)" : "");
 }
 
-static int scale(capk_app *a)          /* text scale relative to screen width */
+static int scale(capk_app *a)          /* text scale from the screen's shorter side */
 {
-    return a->width / 120 > 2 ? a->width / 120 : 2;
+    int side = a->width < a->height ? a->width : a->height;
+    return side / 120 > 2 ? side / 120 : 2;
 }
 
 /* under the lines of text */

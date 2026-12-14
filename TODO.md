@@ -50,8 +50,13 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       8 starts, 20 s of sliding notes, and with every core kept busy (AAudio's callback thread
       is real-time). It grows only under Waydroid, 960 to 1080 frames after one underrun.
 - [ ] **TLS for https** in `capk_http_get`: a large job without a TLS library.
-- [ ] **Device tests for rotation**: each app redrawn and usable after turning the screen.
-- [ ] **Device tests for sound**: record Waydroid's null sink and check the pitch.
+- [x] **Device tests for rotation**: each app turned to landscape and back, redrawn in the
+      same process with its buttons in the safe area and the theme button working. It found
+      that `activity->assetManager` keeps the configuration of the start (devinfo said
+      PORTRAIT when turned): the runtime now keeps `a->config` current. hello sized its text
+      from the width and drew its theme button off the screen in landscape.
+- [x] **Device tests for sound**: keys' lowest white key recorded from a null sink in
+      Waydroid's PulseAudio daemon; the pitch must be a C.
 - [ ] **A monochrome icon layer**, maybe, for Android 13's themed icons.
 - [ ] **EGL/GLES**, maybe: GPU drawing for apps the software canvas is too slow for.
 - [ ] **The camera**, maybe (`libcamera2ndk`).

@@ -1,5 +1,6 @@
 # libandroid.so: symbols capk's platform headers declare (all present at API 30).
 # One per line; data objects: NAME object SIZE
+AAssetManager_fromJava
 AAssetManager_open
 AAsset_close
 AAsset_getBuffer

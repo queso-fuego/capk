@@ -4,6 +4,7 @@
  * is logged (with its stack trace) and cleared, so a failed call returns an error instead of
  * killing the app. */
 #include "capk.h"
+#include <android/asset_manager_jni.h>
 #include <android/choreographer.h>
 #include <jni.h>
 #include <stdlib.h>
@@ -186,27 +187,26 @@ static jobject decor_view(JNIEnv *env, capk_app *a)
 
 /* the activity's configuration: uiMode's night bits. AConfiguration lags behind it in
    onConfigurationChanged (it still has the old value there). */
-int capk__night(capk_app *a)
+int capk__read_config(capk_app *a, AConfiguration *cfg)
 {
-    enum { UI_MODE_NIGHT_MASK = 0x30, UI_MODE_NIGHT_YES = 0x20 };   /* Configuration */
+    /* NativeActivity's assetManager belongs to the resources the activity started with. When
+       the activity handles a configuration change itself (configChanges), its resources get
+       a new implementation, and the old asset manager keeps the old configuration: turned to
+       landscape, it still says portrait. getResources().getAssets() is the current one. */
     JNIEnv *env = begin(a);
     if (!env) return -1;
     jobject act = a->activity->clazz;
     jmethodID gr = method_of(env, act, "getResources", "()Landroid/content/res/Resources;");
     jobject res = gr ? J(CallObjectMethod, act, gr) : NULL;
     if (gr && threw(env, "getResources")) res = NULL;
-    jmethodID gc = res ? method_of(env, res, "getConfiguration",
-                                   "()Landroid/content/res/Configuration;") : NULL;
-    jobject cfg = gc ? J(CallObjectMethod, res, gc) : NULL;
-    if (gc && threw(env, "getConfiguration")) cfg = NULL;
-    int night = -1;
-    if (cfg) {
-        jfieldID f = J(GetFieldID, J(GetObjectClass, cfg), "uiMode", "I");
-        if (!threw(env, "uiMode"))
-            night = (J(GetIntField, cfg, f) & UI_MODE_NIGHT_MASK) == UI_MODE_NIGHT_YES;
-    }
+    jmethodID ga = res ? method_of(env, res, "getAssets",
+                                   "()Landroid/content/res/AssetManager;") : NULL;
+    jobject am = ga ? J(CallObjectMethod, res, ga) : NULL;
+    if (ga && threw(env, "getAssets")) am = NULL;
+    AAssetManager *m = am ? AAssetManager_fromJava(env, am) : NULL;
+    if (m) AConfiguration_fromAssetManager(cfg, m);     /* copied while the object lives */
     end(env);
-    return night;
+    return m ? 0 : -1;
 }
 
 /* the status and navigation bars' icons: dark (light 1, for a light app) or light */

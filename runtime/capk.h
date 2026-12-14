@@ -17,6 +17,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <android/configuration.h>
 #include <android/native_activity.h>
 #include <android/input.h>
 #include <android/log.h>
@@ -41,6 +42,10 @@ typedef struct capk_app {
     int width, height;
     int resumed, focused;
     int dpi;                 /* screen density (160 = 1dp per px) */
+    /* the configuration as it is now: orientation, size in dp, locale, dark mode... (see
+       <android/configuration.h>). Read-only; the runtime updates it when the configuration
+       changes. Not activity->assetManager's: that one keeps the configuration of the start. */
+    AConfiguration *config;
     /* Android 15+ draws apps edge-to-edge, under the status and navigation bars and the
        camera cutout: keep content this many pixels from each edge. The system's own
        insets (runtime/jni.c), updated when the window changes; 48dp top and bottom until
@@ -265,7 +270,7 @@ void capk_on_lifecycle(void (*fn)(int resumed));
 const char *capk__data_dir(void);                         /* internalDataPath, kept */
 int  capk__read_insets(capk_app *a);
 int  capk__light_bars(capk_app *a, int light);           /* jni.c: dark icons on the bars */
-int  capk__night(capk_app *a);       /* jni.c: the system's dark mode is on (1), off, or -1 */
+int  capk__read_config(capk_app *a, AConfiguration *cfg);  /* jni.c: the current one; 0 or -1 */
 void capk__ui_frame(void);                                /* ui.c: a frame starts */
 int  capk__ui_drawn(int i, capk_box *b, const char **label);  /* its i-th button, if any */
 

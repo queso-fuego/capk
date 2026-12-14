@@ -316,17 +316,31 @@ static void onInputQueueDestroyed(ANativeActivity *a, AInputQueue *q)
 
 /* ------------------------------------------------------------------ light and dark */
 
+/* a->config as it is now (and a->dpi from it); logs a change of size or orientation */
+static void read_config(void)
+{
+    static AConfiguration *cfg;     /* one for the process: app is cleared at each onCreate */
+    if (!app.activity) return;
+    if (!cfg) cfg = AConfiguration_new();
+    int w = app.config ? AConfiguration_getScreenWidthDp(cfg) : -1;
+    int h = app.config ? AConfiguration_getScreenHeightDp(cfg) : -1;
+    app.config = cfg;
+    if (capk__read_config(&app, cfg))               /* no JNI: the one of the start */
+        AConfiguration_fromAssetManager(cfg, app.activity->assetManager);
+    app.dpi = AConfiguration_getDensity(cfg);
+    if (app.dpi <= 0 || app.dpi == ACONFIGURATION_DENSITY_NONE) app.dpi = 160;
+    if (w != AConfiguration_getScreenWidthDp(cfg) || h != AConfiguration_getScreenHeightDp(cfg))
+        LOGI("config: %d x %d dp, %s, %d dpi", AConfiguration_getScreenWidthDp(cfg),
+             AConfiguration_getScreenHeightDp(cfg),
+             AConfiguration_getOrientation(cfg) == ACONFIGURATION_ORIENTATION_LAND
+                 ? "landscape" : "portrait", app.dpi);
+}
+
 /* a->dark from the override and the system's setting, and the bars' icons to suit */
 static void apply_theme(void)
 {
     if (!app.activity) return;
-    int night = capk__night(&app);
-    if (night < 0) {                                /* no JNI: the asset manager's, at start */
-        AConfiguration *cfg = AConfiguration_new();
-        AConfiguration_fromAssetManager(cfg, app.activity->assetManager);
-        night = AConfiguration_getUiModeNight(cfg) == ACONFIGURATION_UI_MODE_NIGHT_YES;
-        AConfiguration_delete(cfg);
-    }
+    int night = AConfiguration_getUiModeNight(app.config) == ACONFIGURATION_UI_MODE_NIGHT_YES;
     int dark = app.theme == CAPK_DARK || (app.theme == CAPK_AUTO && night);
     if (dark != app.dark) {
         app.dark = dark;
@@ -358,6 +372,7 @@ void capk_set_theme(capk_app *a, int theme)
 static void onConfigurationChanged(ANativeActivity *a)
 {
     if (a != app.activity) return;
+    read_config();
     apply_theme();                /* the system's dark mode may have changed */
     update_insets();
     capk_redraw(&app);
@@ -411,11 +426,7 @@ void ANativeActivity_onCreate(ANativeActivity *activity, void *saved, size_t sav
         ALooper_addFd(ALooper_forThread(), redraw_pipe[0], LOOPER_ID_REDRAW,
                       ALOOPER_EVENT_INPUT, on_redraw_fd, NULL);
     }
-    AConfiguration *cfg = AConfiguration_new();
-    AConfiguration_fromAssetManager(cfg, activity->assetManager);
-    app.dpi = AConfiguration_getDensity(cfg);
-    AConfiguration_delete(cfg);
-    if (app.dpi <= 0 || app.dpi == ACONFIGURATION_DENSITY_NONE) app.dpi = 160;
+    read_config();
     app.safe_top = app.safe_bottom = 48 * app.dpi / 160;
     load_theme();
     apply_theme();
