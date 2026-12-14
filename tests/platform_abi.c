@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
+#include <sys/utsname.h>
 #include <android/native_activity.h>
 #include <android/sensor.h>
 #include <jni.h>
@@ -122,3 +123,6 @@ SAME(sizeof(pthread_t), 8);
 SAME(sizeof(pthread_attr_t), 56);
 
 int capk_probe;
+
+/* the kernel's new_utsname: six 65-byte strings */
+SAME(sizeof(struct utsname), 6 * 65);
