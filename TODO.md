@@ -41,8 +41,8 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       `capk_inset` for a margin. timer, pad, fetch, devinfo, calc and snake use it in place of
       the same four sums; paint, keys, hello and bounce now keep their buttons and text out of
       a side cutout in landscape too.
-- [ ] **Loading a saved struct**: one call for `capk_load` + size check + magic number +
-      copy, which timer and calc both write out. Worth it once a third app needs it.
+- [x] **Loading a saved struct**: `capk_load_into` reads a struct saved with `capk_save` back,
+      if the file is its size; timer, calc and snake use it.
 - [ ] **Audio input**: recording through AAudio, with an example.
 - [ ] **The AAudio tuner on the phone**: check that `runtime/audio.c`'s buffer sizing (one burst,
       growing on underruns) behaves on the phone's MMAP path.

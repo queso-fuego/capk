@@ -99,12 +99,23 @@ int main(int argc, char **argv)
     CHECK(access(tmp, F_OK) != 0, "temporary file left behind");
     CHECK(!capk_load(&app, "missing", &n), "missing file");
 
+    /* a struct: back in only if the file is its size */
+    struct { int a; double b; } st = { 7, 2.5 }, back = { 0, 0 };
+    CHECK(capk_save(&app, "st.dat", &st, sizeof st) == 0, "save a struct");
+    CHECK(capk_load_into(&app, "st.dat", &back, sizeof back) == 1 && back.a == 7 && back.b == 2.5,
+          "load a struct");
+    char big[sizeof st + 1] = { 1 };
+    CHECK(capk_load_into(&app, "st.dat", big, sizeof big) == 0 && big[0] == 1,
+          "a struct of another size is left alone");
+    CHECK(capk_load_into(&app, "missing", &back, sizeof back) == 0 && back.a == 7,
+          "no file: the struct is left alone");
+
     /* a directory that does not exist: save fails cleanly */
     act.internalDataPath = "/nonexistent/capk";
     data_dir = act.internalDataPath;
     CHECK(capk_save(&app, "x", "1", 1) == -1, "save into missing directory");
 
     if (fails) { printf("files: %d failures\n", fails); return 1; }
-    printf("ok   files: assets read in pieces, save/load round trip, atomic overwrite\n");
+    printf("ok   files: assets read in pieces, save/load round trip, atomic overwrite, structs\n");
     return 0;
 }

@@ -110,6 +110,11 @@ const char *capk_text_wrap(capk_canvas *c, capk_box b, int scale, uint32_t color
 void *capk_asset(capk_app *a, const char *name, size_t *size);
 void *capk_load(capk_app *a, const char *name, size_t *size);
 int   capk_save(capk_app *a, const char *name, const void *data, size_t size);
+/* a struct saved with capk_save(a, name, &state, sizeof state), back into state: 1 if the file
+   holds exactly size bytes, else 0 and state is left alone (no file, or a struct of another
+   size, from another build). It cannot tell two layouts of the same size apart: start the
+   struct with a number that changes with its layout, and check it. */
+int   capk_load_into(capk_app *a, const char *name, void *state, size_t size);
 
 /* state kept across a restart (runtime/capk.c). Android may stop an app in the background,
    process and all, and start it again when the user comes back, expecting it to look as it

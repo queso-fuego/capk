@@ -250,6 +250,10 @@ What the runtime offers, and an app that shows each:
 - **Assets and files**: files in the app's `assets/` directory go into the APK, and
   `capk_asset(a, "name", &size)` reads one. `capk_load` and `capk_save` read and write files
   in the app's private data directory (the save is atomic). `apps/paint` uses all three.
+  For a struct, `capk_save(a, "name", &st, sizeof st)` writes it and
+  `capk_load_into(a, "name", &st, sizeof st)` reads it back, if the file is that size: start
+  the struct with a magic number that changes with its layout, and check it and the values
+  after loading. `apps/timer`, `apps/calc` and `apps/snake` keep their state this way.
 - **Surviving a restart**: Android stops apps in the background, process and all, and starts
   them again when the user comes back, expecting them to look as they did.
   - Put the state in one struct with no pointers in it, and call

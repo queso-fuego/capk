@@ -1058,10 +1058,7 @@ void app_init(capk_app *a)
 {
     app = a;
     capk_on_lifecycle(on_life);
-    size_t n;
-    void *saved = capk_load(a, "calc.dat", &n);
-    if (saved && n == sizeof st) memcpy(&st, saved, sizeof st);  /* checked below */
-    free(saved);
+    capk_load_into(a, "calc.dat", &st, sizeof st);
     /* whatever the file held: values in range, strings ended */
     if (st.magic != MAGIC || st.base < DEC || st.base > BIN
         || (st.bits != 8 && st.bits != 16 && st.bits != 32 && st.bits != 64)

@@ -61,6 +61,17 @@ void *capk_load(capk_app *a, const char *name, size_t *size)
     return buf;
 }
 
+int capk_load_into(capk_app *a, const char *name, void *state, size_t size)
+{
+    size_t n;
+    void *buf = capk_load(a, name, &n);
+    int ok = buf && n == size;
+    if (ok) memcpy(state, buf, size);
+    else if (buf) LOGI("%s: %zu bytes, not %zu: from another build, not loaded", name, n, size);
+    free(buf);
+    return ok;
+}
+
 int capk_save(capk_app *a, const char *name, const void *data, size_t size)
 {
     char path[512], tmp[512];

@@ -19,7 +19,6 @@
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <sys/timerfd.h>
 #include <time.h>
@@ -526,11 +525,8 @@ void app_init(capk_app *a)
         end_fd = timer_fd(on_end);
         ring_fd = timer_fd(on_ring_tick);
     }
-    size_t n;
-    void *saved = capk_load(a, "timer.dat", &n);
     int64_t t = now();
-    if (saved && n == sizeof st && ((uint32_t *)saved)[0] == MAGIC) {
-        memcpy(&st, saved, sizeof st);
+    if (capk_load_into(a, "timer.dat", &st, sizeof st) && st.magic == MAGIC) {
         if (st.saved_at > t) {          /* rebooted: CLOCK_BOOTTIME started again */
             LOGI("timer: the device restarted; stopping both where they were");
             if (st.sw_running) { st.sw_stopped = st.saved_at - st.sw_start; st.sw_running = 0; }
@@ -548,7 +544,6 @@ void app_init(capk_app *a)
         st.magic = MAGIC;
         st.t_set = 5 * 60 * SEC;
     }
-    free(saved);
     if (st.t_state == T_RUNNING) {
         if (t >= st.t_end) expire();    /* it ended while the app was not running */
         else set_end(st.t_end);

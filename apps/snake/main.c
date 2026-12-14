@@ -496,10 +496,7 @@ void app_init(capk_app *a)
 {
     app = a;
     capk_on_lifecycle(on_life);
-    size_t n;
-    void *saved = capk_load(a, "snake.dat", &n);
-    if (saved && n == sizeof g) memcpy(&g, saved, sizeof g);
-    free(saved);
+    capk_load_into(a, "snake.dat", &g, sizeof g);           /* checked below */
     if (!valid()) {
         memset(&g, 0, sizeof g);
         new_game();
