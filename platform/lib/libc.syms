@@ -141,6 +141,9 @@ strtoll
 strtoul
 strtoull
 time
+timerfd_create
+timerfd_gettime
+timerfd_settime
 tolower
 toupper
 uname

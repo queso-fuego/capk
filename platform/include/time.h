@@ -2,6 +2,8 @@
 #define _CAPK_TIME_H
 #include <sys/types.h>
 struct timespec { time_t tv_sec; long tv_nsec; };
+/* a timer: first expiry in it_value, then every it_interval (0: once) */
+struct itimerspec { struct timespec it_interval, it_value; };
 struct tm {
     int tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year, tm_wday, tm_yday, tm_isdst;
     long tm_gmtoff;

@@ -3,6 +3,7 @@
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/timerfd.h>
 #include <sys/types.h>
 #include <sys/utsname.h>
 #include <android/native_activity.h>
@@ -126,3 +127,5 @@ int capk_probe;
 
 /* the kernel's new_utsname: six 65-byte strings */
 SAME(sizeof(struct utsname), 6 * 65);
+SAME(sizeof(struct itimerspec), 2 * sizeof(struct timespec));
+SAME(sizeof(struct timespec), 16);
