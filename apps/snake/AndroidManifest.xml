@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Pure-C NativeActivity app: no Java, no classes.dex -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+          package="org.capk.snake"
+          android:versionCode="1"
+          android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/>
+    <uses-permission android:name="android.permission.VIBRATE"/>
+    <application android:label="C Snake" android:icon="@mipmap/icon" android:hasCode="false" android:debuggable="true"
+                 android:extractNativeLibs="false">
+        <activity android:name="android.app.NativeActivity"
+                  android:exported="true"
+                  android:configChanges="orientation|keyboardHidden|screenSize|screenLayout">
+            <meta-data android:name="android.app.lib_name" android:value="main"/>
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

@@ -537,6 +537,41 @@ static void test_calc(void)
     finish();
 }
 
+static void test_snake(void)
+{
+    screen s;
+    box mid;
+    sh("shell pm clear org.capk.snake");          /* no game or best score from before */
+    if (start("snake", &s)) return;
+    sh("logcat -c");
+    /* the snake heads right, and the first food is straight ahead: then the wall */
+    CHECK(press("RIGHT"), "no RIGHT key");
+    CHECK(wait_log("snake: start", 3000), "RIGHT does not start a game");
+    CHECK(wait_log("snake: ate, score 1", 4000), "the snake does not eat the first food");
+    CHECK(wait_log("snake: over, score ", 5000), "the snake does not hit the wall");
+    /* the best score is kept */
+    restart(&s);
+    CHECK(log_has("snake: over, score ") && !log_has(", best 0"), "the best score is not kept");
+    /* the middle of the pad starts a game, then pauses it; a paused game is kept */
+    if (!button(&s, "PLAY", &mid)) {
+        CHECK(0, "no PLAY key");
+        finish();
+        return;
+    }
+    sh("logcat -c");
+    tap_box(mid);
+    msleep(300);
+    tap_box(mid);
+    CHECK(wait_log("snake: paused", 3000), "PLAY then PAUSE does not pause");
+    restart(&s);
+    CHECK(log_has("snake: paused, score 0"), "the paused game is not kept");
+    /* an arrow goes on with it, and up is the wall */
+    CHECK(press("UP"), "no UP key");
+    CHECK(wait_log("snake: resumed", 3000), "UP does not go on with the game");
+    CHECK(wait_log("snake: over, score 0", 5000), "the snake does not hit the top wall");
+    finish();
+}
+
 static void test_keys(void)
 {
     screen s;
@@ -724,6 +759,7 @@ int main(int argc, char **argv)
         { "hello", test_hello }, { "bounce", test_bounce }, { "paint", test_paint },
         { "tilt", test_tilt }, { "keys", test_keys }, { "pad", test_pad }, { "fetch", test_fetch },
         { "devinfo", test_devinfo }, { "timer", test_timer }, { "calc", test_calc },
+        { "snake", test_snake },
     };
     for (size_t i = 0; i < sizeof tests / sizeof *tests; i++) {
         int wanted = argc == 2;

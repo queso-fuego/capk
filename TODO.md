@@ -61,6 +61,7 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       Done since: notifications with a running clock (a status bar chip on Android 16+), and
       a ring in the background, by an alarm that thaws the frozen app and an alert
       notification. Not possible without Java code: ringing once Android killed the app
-- [ ] **a small original game** (snake-style or a tile puzzle) with a saved high score
+- [x] **snake**: a snake game with smooth movement, swipes, a pad and the keyboard, a timed
+      bonus, and the game and best score saved
 - [x] **calc**: DEC (floating point), HEX and BIN (8 to 64 bits) with bitwise operators;
       expressions, a history, conversions, a hardware keyboard

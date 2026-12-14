@@ -83,6 +83,15 @@ forms; tap one to copy it. A hardware keyboard works too, with Ctrl+C and Ctrl+V
 
 ![calc](docs/calc.png)
 
+`apps/snake` is a snake game on a 17x17 board. The snake grows with each bite and speeds up,
+and every fifth bite brings a gold bonus for a few seconds, worth 5. A wall or the snake's own
+body ends the game. Swipe anywhere to turn, or use the pad under the board, the arrow keys or
+WASD; a tap pauses. The snake moves smoothly between cells, drawn fresh at each frame by
+`capk_animate`, which runs only while a game does. The game in progress and the best score
+are kept in a file.
+
+![snake](docs/snake.png)
+
 Each app draws its own launcher icon in C (`icon.c`), at build time:
 
 ![the launcher icons](docs/icons.png)
