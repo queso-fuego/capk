@@ -164,7 +164,7 @@ int   capk_permission(capk_app *a, const char *name, int ask);
 /* A notification, which the system draws, so it stays right while the app is frozen in the
    background. With alert it rings (the alarm sound, again and again until seen), vibrates and
    pops up, and on the lock screen opens the app; otherwise it is quiet, stays until cancelled,
-   and on Android 16+ asks to be a status bar chip (with POST_PROMOTED_NOTIFICATIONS in the
+   shows on the lock screen too, and on Android 16+ asks to be a status bar chip (with POST_PROMOTED_NOTIFICATIONS in the
    manifest). Tapping it opens the app. Android 13+ shows it only with POST_NOTIFICATIONS
    granted (capk_permission). id: one notification per id, posting again replaces it. Works
    also once the activity is gone, if the app made any JNI call while it had one. */

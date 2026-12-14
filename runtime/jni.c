@@ -685,17 +685,20 @@ static void call(JNIEnv *env, jobject obj, const char *name, const char *sig, ..
     threw(env, name);
 }
 
-/* the two channels, made once: a quiet one for what runs, and one that rings like an alarm */
+/* the two channels: one for what runs, and one that rings like an alarm. The first has the
+   default importance but no sound or vibration: a low importance would make its notifications
+   "silent", which the lock screen may hide. (A channel's importance is fixed when it is first
+   made, hence the id capk.running, not the earlier capk.status.) */
 static int channel(JNIEnv *env, jobject nm, int alert)
 {
     jclass cc = cls(env, "android/app/NotificationChannel");
     jmethodID init = method(env, cc, "<init>", "(Ljava/lang/String;Ljava/lang/CharSequence;I)V");
     jmethodID create = method_of(env, nm, "createNotificationChannel",
                                  "(Landroid/app/NotificationChannel;)V");
-    jstring id = init && create ? jstr(env, alert ? "capk.alert" : "capk.status") : NULL;
+    jstring id = init && create ? jstr(env, alert ? "capk.alert" : "capk.running") : NULL;
     jstring name = id ? jstr(env, alert ? "Alerts" : "Running") : NULL;
     if (!name) return -1;
-    jobject ch = J(NewObject, cc, init, id, name, (jint)(alert ? 4 : 2));  /* IMPORTANCE_HIGH, _LOW */
+    jobject ch = J(NewObject, cc, init, id, name, (jint)(alert ? 4 : 3));  /* IMPORTANCE_HIGH, _DEFAULT */
     if (threw(env, "new NotificationChannel")) return -1;
     if (alert) {
         /* the alarm sound (or the notification sound, where no alarm sound is set), played as
@@ -719,8 +722,11 @@ static int channel(JNIEnv *env, jobject nm, int alert)
         call(env, ch, "enableVibration", "(Z)V", (jboolean)1);
         call(env, ch, "setBypassDnd", "(Z)V", (jboolean)1);  /* if the user allows it in settings */
     } else {
+        call(env, ch, "setSound", "(Landroid/net/Uri;Landroid/media/AudioAttributes;)V", NULL, NULL);
+        call(env, ch, "enableVibration", "(Z)V", (jboolean)0);
         call(env, ch, "setShowBadge", "(Z)V", (jboolean)0);
     }
+    call(env, ch, "setLockscreenVisibility", "(I)V", (jint)1);    /* VISIBILITY_PUBLIC */
     J(CallVoidMethod, nm, create, ch);
     return threw(env, "createNotificationChannel") ? -1 : 0;
 }
@@ -788,7 +794,7 @@ int capk_notify(capk_app *a, int id, const capk_notice *n)
     jmethodID init = method(env, bc, "<init>", "(Landroid/content/Context;Ljava/lang/String;)V");
     jmethodID build = method(env, bc, "build", "()Landroid/app/Notification;");
     jmethodID post = method_of(env, nm, "notify", "(ILandroid/app/Notification;)V");
-    jstring chan = init && build && post ? jstr(env, n->alert ? "capk.alert" : "capk.status") : NULL;
+    jstring chan = init && build && post ? jstr(env, n->alert ? "capk.alert" : "capk.running") : NULL;
     jstring title = chan ? jstr(env, n->title ? n->title : "") : NULL;
     jstring text = title && n->text ? jstr(env, n->text) : NULL;
     jobject icon = title ? small_icon(env, ctx, n->icon) : NULL, open = icon ? open_app(env, ctx) : NULL;
@@ -800,6 +806,7 @@ int capk_notify(capk_app *a, int id, const capk_notice *n)
     B("setContentTitle", "Ljava/lang/CharSequence;", title);
     if (text) B("setContentText", "Ljava/lang/CharSequence;", text);
     B("setContentIntent", "Landroid/app/PendingIntent;", open);
+    B("setVisibility", "I", (jint)1);           /* VISIBILITY_PUBLIC: all of it on the lock screen */
     B("setShowWhen", "Z", (jboolean)(n->clock != 0));
     if (n->clock) {
         B("setWhen", "J", wall_ms(n->clock));
