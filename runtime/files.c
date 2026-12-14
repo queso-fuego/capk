@@ -10,6 +10,7 @@
 
 void *capk_asset(capk_app *a, const char *name, size_t *size)
 {
+    if (!a->activity) return NULL;                   /* closed: no asset manager */
     AAsset *as = AAssetManager_open(a->activity->assetManager, name, AASSET_MODE_BUFFER);
     if (!as) return NULL;
     off_t n = AAsset_getLength(as);
@@ -30,7 +31,8 @@ void *capk_asset(capk_app *a, const char *name, size_t *size)
 /* internalDataPath/name + suffix; 0 if it does not fit */
 static int data_path(capk_app *a, const char *name, const char *suffix, char *out, size_t n)
 {
-    int k = snprintf(out, n, "%s/%s%s", a->activity->internalDataPath, name, suffix);
+    (void)a;
+    int k = snprintf(out, n, "%s/%s%s", capk__data_dir(), name, suffix);
     return k > 0 && (size_t)k < n;
 }
 

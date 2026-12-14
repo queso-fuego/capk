@@ -9,6 +9,10 @@
 #include <unistd.h>
 
 static int fails;
+
+/* capk.c keeps the activity's data directory, for after the activity is gone */
+static const char *data_dir;
+const char *capk__data_dir(void) { return data_dir; }
 #define CHECK(cond, ...) do { if (!(cond)) { printf("FAIL %s:%d: ", __FILE__, __LINE__); \
     printf(__VA_ARGS__); printf("\n"); fails++; } } while (0)
 
@@ -63,6 +67,7 @@ int main(int argc, char **argv)
     memset(&act, 0, sizeof act);
     act.assetManager = &am;
     act.internalDataPath = dir;
+    data_dir = dir;
     capk_app app;
     memset(&app, 0, sizeof app);
     app.activity = &act;
@@ -96,6 +101,7 @@ int main(int argc, char **argv)
 
     /* a directory that does not exist: save fails cleanly */
     act.internalDataPath = "/nonexistent/capk";
+    data_dir = act.internalDataPath;
     CHECK(capk_save(&app, "x", "1", 1) == -1, "save into missing directory");
 
     if (fails) { printf("files: %d failures\n", fails); return 1; }

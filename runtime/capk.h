@@ -156,6 +156,44 @@ int   capk_key_char(capk_app *a, const AInputEvent *e);
 typedef void capk_text_fn(capk_app *a, const char *utf8);
 void  capk_keyboard(capk_app *a, int show, capk_text_fn *fn);
 
+/* 1 if the app holds permission `name` ("android.permission.POST_NOTIFICATIONS"). If not and
+   ask is set, Android asks the user; the answer is not reported, so check again later (at the
+   next resume, say). The permission must be in the manifest too. */
+int   capk_permission(capk_app *a, const char *name, int ask);
+
+/* A notification, which the system draws, so it stays right while the app is frozen in the
+   background. With alert it rings (the alarm sound, again and again until seen), vibrates and
+   pops up, and on the lock screen opens the app; otherwise it is quiet, stays until cancelled,
+   and on Android 16+ asks to be a status bar chip (with POST_PROMOTED_NOTIFICATIONS in the
+   manifest). Tapping it opens the app. Android 13+ shows it only with POST_NOTIFICATIONS
+   granted (capk_permission). id: one notification per id, posting again replaces it. Works
+   also once the activity is gone, if the app made any JNI call while it had one. */
+typedef struct {
+    const char *title, *text;   /* text may be NULL */
+    int64_t clock;              /* a CLOCK_BOOTTIME time (ns): the system shows a clock counting
+                                   up from it, or with countdown down to it; 0 for none */
+    int countdown;
+    int alert;
+    int timeout;                /* seconds after which it goes away by itself; 0: it stays */
+    const capk_canvas *icon;    /* the status bar icon: only its alpha counts, so draw it in
+                                   RGB(255, 255, 255) on 0; NULL: the launcher icon */
+} capk_notice;
+int   capk_notify(capk_app *a, int id, const capk_notice *n);
+void  capk_notify_cancel(capk_app *a, int id);
+
+/* Android freezes an app soon after it leaves the screen, and then its looper and timerfds
+   wait. capk_wake_at(a, when) thaws it at `when` (CLOCK_BOOTTIME, ns) with an alarm, so a
+   timerfd due then runs on time; 0 cancels. Only a process still alive can wake: an app that
+   was closed and killed meanwhile starts again only when the user opens it. Needs, in the
+   manifest, <uses-permission android:name="android.permission.USE_EXACT_ALARM"/> (else the
+   alarm can be minutes late) and, inside <application>,
+   <receiver android:name="android.appwidget.AppWidgetProvider" android:exported="false"/>
+   (a receiver from the framework, which ignores the broadcast: waking is all it is for). */
+int   capk_wake_at(capk_app *a, int64_t when);
+
+/* show the activity over the lock screen, turning the screen on (on 1), or not (0) */
+int   capk_lock_screen(capk_app *a, int show);
+
 /* HTTP (runtime/net.c): capk_http_get fetches a plain http:// URL (no https: capk has no TLS)
    on a worker thread, and calls fn on the main thread with the response, which is valid until
    fn returns. Returns 0, or -1 if it could not start (fn is then not called); a bad URL or a
@@ -176,10 +214,14 @@ int capk_http_get(capk_app *a, const char *url, capk_http_fn *fn, void *user);
 /* header NAME's value (any case) copied into buf (n bytes), or NULL if there is none */
 const char *capk_http_header(const capk_http_response *r, const char *name, char *buf, size_t n);
 
-/* internal: runtime modules (audio.c, sensor.c) follow pause/resume by registering here, so
-   capk.c refers to none of their libraries (an app that does not call capk_audio_start does
-   not link libaaudio). Registering the same function twice is harmless. */
-void capk__on_lifecycle(void (*fn)(int resumed));
+/* fn(1) when the activity resumes, fn(0) when it pauses (it may be closing, or going to the
+   background). Up to 8 functions; registering one twice is harmless. The runtime's modules
+   use it too, so capk.c refers to none of their libraries: an app that does not call
+   capk_audio_start does not link libaaudio. */
+void capk_on_lifecycle(void (*fn)(int resumed));
+
+/* internal */
+const char *capk__data_dir(void);                         /* internalDataPath, kept */
 int  capk__read_insets(capk_app *a);
 void capk__ui_frame(void);                                /* ui.c: a frame starts */
 int  capk__ui_drawn(int i, capk_box *b, const char **label);  /* its i-th button, if any */

@@ -8,10 +8,19 @@
 #include <jni.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define J(f, ...) (*env)->f(env, __VA_ARGS__)
 
 /* ------------------------------------------------------------------ plumbing */
+
+/* The process can outlive its activity (see onDestroy in capk.c), and a timer may then want
+   to post a notification. For that, the first call made with an activity keeps the JavaVM
+   and a global reference to the Application, a Context that lives as long as the process. */
+static JavaVM *vm;
+static jobject app_ctx;
+static int sdk;
+static void remember(JNIEnv *env, capk_app *a);
 
 static JNIEnv *begin(capk_app *a)
 {
@@ -20,6 +29,7 @@ static JNIEnv *begin(capk_app *a)
         (*env)->ExceptionClear(env);
         return NULL;
     }
+    if (env && !app_ctx) remember(env, a);
     return env;
 }
 static void end(JNIEnv *env) { J(PopLocalFrame, NULL); }
@@ -56,6 +66,31 @@ static jmethodID static_method(JNIEnv *env, jclass c, const char *name, const ch
 static jmethodID method_of(JNIEnv *env, jobject o, const char *name, const char *sig)
 {
     return o ? method(env, J(GetObjectClass, o), name, sig) : NULL;
+}
+
+static void remember(JNIEnv *env, capk_app *a)
+{
+    jobject act = a->activity->clazz;
+    vm = a->activity->vm;
+    sdk = a->activity->sdkVersion;
+    jclass c = J(GetObjectClass, act);
+    jmethodID get = J(GetMethodID, c, "getApplicationContext", "()Landroid/content/Context;");
+    jobject ctx = get ? J(CallObjectMethod, act, get) : NULL;
+    if (!threw(env, "getApplicationContext") && ctx) app_ctx = J(NewGlobalRef, ctx);
+}
+
+/* like begin, but also once the activity is gone (on the main thread: its JNIEnv is the
+   activity's); *ctx is the Application */
+static JNIEnv *begin_ctx(capk_app *a, jobject *ctx)
+{
+    JNIEnv *env = begin(a);
+    if (!env) {
+        if (!vm || (*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK || !env) return NULL;
+        if (J(PushLocalFrame, 16) < 0) { (*env)->ExceptionClear(env); return NULL; }
+    }
+    if (!app_ctx) { end(env); return NULL; }
+    *ctx = app_ctx;
+    return env;
 }
 
 /* UTF-8 -> Java string. Not NewStringUTF: that takes "modified UTF-8", and with CheckJNI
@@ -122,15 +157,19 @@ static char *cstr(JNIEnv *env, jstring js)
     return s;
 }
 
-/* activity.getSystemService(name) */
-static jobject service(JNIEnv *env, capk_app *a, const char *name)
+/* context.getSystemService(name) */
+static jobject service_of(JNIEnv *env, jobject ctx, const char *name)
 {
-    jobject act = a->activity->clazz;
-    jmethodID get = method_of(env, act, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;");
+    jmethodID get = method_of(env, ctx, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;");
     jstring n = get ? jstr(env, name) : NULL;
     if (!n) return NULL;
-    jobject s = J(CallObjectMethod, act, get, n);
+    jobject s = J(CallObjectMethod, ctx, get, n);
     return threw(env, "getSystemService") ? NULL : s;
+}
+
+static jobject service(JNIEnv *env, capk_app *a, const char *name)
+{
+    return service_of(env, a->activity->clazz, name);
 }
 
 /* activity.getWindow().getDecorView() */
@@ -453,7 +492,7 @@ void capk_keyboard(capk_app *a, int show, capk_text_fn *fn)
     JNIEnv *env = begin(a);
     if (!env) return;
     int done = 0;
-    capk__on_lifecycle(on_lifecycle);
+    capk_on_lifecycle(on_lifecycle);
     if (edit && edit_owner != a->activity) { J(DeleteGlobalRef, edit); edit = NULL; }
     if (show && fn && !edit) { edit = make_edit(env, a); edit_owner = a->activity; }
     text_app = a;
@@ -557,4 +596,318 @@ int capk__read_insets(capk_app *a)
     if (ret) return -1;
     a->safe_left = v[0]; a->safe_top = v[1]; a->safe_right = v[2]; a->safe_bottom = v[3];
     return 0;
+}
+
+/* ------------------------------------------------------------------ permissions */
+
+int capk_permission(capk_app *a, const char *name, int ask)
+{
+    jobject ctx;
+    JNIEnv *env = begin_ctx(a, &ctx);
+    if (!env) return 0;
+    int granted = 0;
+    jmethodID check = method_of(env, ctx, "checkSelfPermission", "(Ljava/lang/String;)I");
+    jstring s = check ? jstr(env, name) : NULL;
+    if (s) {
+        jint r = J(CallIntMethod, ctx, check, s);
+        granted = !threw(env, "checkSelfPermission") && r == 0;     /* PERMISSION_GRANTED */
+    }
+    if (s && !granted && ask && a->activity) {
+        /* the answer comes to onRequestPermissionsResult, which NativeActivity ignores: ask
+           again with ask 0 when it matters, as after the next onResume */
+        jobject act = a->activity->clazz;
+        jmethodID req = method_of(env, act, "requestPermissions", "([Ljava/lang/String;I)V");
+        jclass sc = cls(env, "java/lang/String");
+        jobjectArray names = req && sc ? J(NewObjectArray, 1, sc, s) : NULL;
+        if (names && !threw(env, "NewObjectArray")) {
+            J(CallVoidMethod, act, req, names, (jint)1);
+            threw(env, "requestPermissions");
+        }
+    }
+    end(env);
+    return granted;
+}
+
+/* ------------------------------------------------------------------ notifications */
+
+#define PI_FLAGS (0x04000000 | 0x08000000)          /* FLAG_IMMUTABLE | FLAG_UPDATE_CURRENT */
+
+/* new Intent(action or NULL), for this app's class `name` */
+static jobject intent_for(JNIEnv *env, jobject ctx, const char *action, const char *name)
+{
+    jclass ic = cls(env, "android/content/Intent");
+    jmethodID init0 = method(env, ic, "<init>", "()V");
+    jmethodID act = method(env, ic, "setAction", "(Ljava/lang/String;)Landroid/content/Intent;");
+    jmethodID cname = method(env, ic, "setClassName",
+                             "(Landroid/content/Context;Ljava/lang/String;)Landroid/content/Intent;");
+    jstring n = init0 && act && cname ? jstr(env, name) : NULL;
+    jstring ac = n && action ? jstr(env, action) : NULL;
+    if (!n || (action && !ac)) return NULL;
+    jobject in = J(NewObject, ic, init0);
+    if (threw(env, "new Intent")) return NULL;
+    if (ac) J(CallObjectMethod, in, act, ac);
+    J(CallObjectMethod, in, cname, ctx, n);
+    return threw(env, "Intent") ? NULL : in;
+}
+
+/* a PendingIntent that opens the app as its launcher icon does: its task comes to the front,
+   or the app starts */
+static jobject open_app(JNIEnv *env, jobject ctx)
+{
+    jobject in = intent_for(env, ctx, "android.intent.action.MAIN", "android.app.NativeActivity");
+    jclass ic = cls(env, "android/content/Intent"), pic = cls(env, "android/app/PendingIntent");
+    jmethodID cat = method(env, ic, "addCategory", "(Ljava/lang/String;)Landroid/content/Intent;");
+    jmethodID flags = method(env, ic, "setFlags", "(I)Landroid/content/Intent;");
+    jmethodID get = static_method(env, pic, "getActivity",
+        "(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;");
+    jstring launcher = in && cat ? jstr(env, "android.intent.category.LAUNCHER") : NULL;
+    if (!launcher || !flags || !get) return NULL;
+    J(CallObjectMethod, in, cat, launcher);
+    /* NEW_TASK | CLEAR_TOP | SINGLE_TOP: the app's activity comes back, however its task began
+       (from the launcher or not); only a closed app gets a new one */
+    J(CallObjectMethod, in, flags, (jint)(0x10000000 | 0x04000000 | 0x20000000));
+    if (threw(env, "Intent")) return NULL;
+    jobject pi = J(CallStaticObjectMethod, pic, get, ctx, (jint)0, in, (jint)PI_FLAGS);
+    return threw(env, "PendingIntent.getActivity") ? NULL : pi;
+}
+
+/* obj.name(args), for the methods whose result is not needed (the builders return themselves).
+   The call matches the return type, which CheckJNI (on for debuggable apps) insists on. */
+static void call(JNIEnv *env, jobject obj, const char *name, const char *sig, ...)
+{
+    jmethodID m = method_of(env, obj, name, sig);
+    if (!m) return;
+    va_list ap;
+    va_start(ap, sig);
+    if (sig[strlen(sig) - 1] == 'V') J(CallVoidMethodV, obj, m, ap);
+    else J(CallObjectMethodV, obj, m, ap);
+    va_end(ap);
+    threw(env, name);
+}
+
+/* the two channels, made once: a quiet one for what runs, and one that rings like an alarm */
+static int channel(JNIEnv *env, jobject nm, int alert)
+{
+    jclass cc = cls(env, "android/app/NotificationChannel");
+    jmethodID init = method(env, cc, "<init>", "(Ljava/lang/String;Ljava/lang/CharSequence;I)V");
+    jmethodID create = method_of(env, nm, "createNotificationChannel",
+                                 "(Landroid/app/NotificationChannel;)V");
+    jstring id = init && create ? jstr(env, alert ? "capk.alert" : "capk.status") : NULL;
+    jstring name = id ? jstr(env, alert ? "Alerts" : "Running") : NULL;
+    if (!name) return -1;
+    jobject ch = J(NewObject, cc, init, id, name, (jint)(alert ? 4 : 2));  /* IMPORTANCE_HIGH, _LOW */
+    if (threw(env, "new NotificationChannel")) return -1;
+    if (alert) {
+        /* the alarm sound (or the notification sound, where no alarm sound is set), played as
+           an alarm: it sounds in Do Not Disturb's alarms-only mode, at the alarm volume */
+        jclass rm = cls(env, "android/media/RingtoneManager");
+        jmethodID uri_of = static_method(env, rm, "getDefaultUri", "(I)Landroid/net/Uri;");
+        jobject uri = uri_of ? J(CallStaticObjectMethod, rm, uri_of, (jint)4) : NULL;    /* TYPE_ALARM */
+        if (uri_of && !threw(env, "getDefaultUri") && !uri)
+            uri = J(CallStaticObjectMethod, rm, uri_of, (jint)2);                       /* TYPE_NOTIFICATION */
+        jclass ab = cls(env, "android/media/AudioAttributes$Builder");
+        jmethodID ab_init = method(env, ab, "<init>", "()V");
+        jobject b = ab_init ? J(NewObject, ab, ab_init) : NULL;
+        if (b && !threw(env, "new AudioAttributes.Builder")) {
+            call(env, b, "setUsage", "(I)Landroid/media/AudioAttributes$Builder;", (jint)4);  /* ALARM */
+            call(env, b, "setContentType", "(I)Landroid/media/AudioAttributes$Builder;", (jint)4);
+            jmethodID build = method_of(env, b, "build", "()Landroid/media/AudioAttributes;");
+            jobject attr = build ? J(CallObjectMethod, b, build) : NULL;
+            if (build && !threw(env, "AudioAttributes.build") && uri)
+                call(env, ch, "setSound", "(Landroid/net/Uri;Landroid/media/AudioAttributes;)V", uri, attr);
+        }
+        call(env, ch, "enableVibration", "(Z)V", (jboolean)1);
+        call(env, ch, "setBypassDnd", "(Z)V", (jboolean)1);  /* if the user allows it in settings */
+    } else {
+        call(env, ch, "setShowBadge", "(Z)V", (jboolean)0);
+    }
+    J(CallVoidMethod, nm, create, ch);
+    return threw(env, "createNotificationChannel") ? -1 : 0;
+}
+
+/* the small icon: the app's canvas (only its alpha counts), or the launcher icon */
+static jobject small_icon(JNIEnv *env, jobject ctx, const capk_canvas *c)
+{
+    jclass ic = cls(env, "android/graphics/drawable/Icon");
+    if (!ic) return NULL;
+    if (!c) {
+        jmethodID info = method_of(env, ctx, "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;");
+        jobject ai = info ? J(CallObjectMethod, ctx, info) : NULL;
+        if (!ai || threw(env, "getApplicationInfo")) return NULL;
+        jfieldID f = J(GetFieldID, J(GetObjectClass, ai), "icon", "I");
+        jmethodID res = static_method(env, ic, "createWithResource",
+                                      "(Landroid/content/Context;I)Landroid/graphics/drawable/Icon;");
+        if (threw(env, "ApplicationInfo.icon") || !f || !res) return NULL;
+        jobject r = J(CallStaticObjectMethod, ic, res, ctx, J(GetIntField, ai, f));
+        return threw(env, "Icon.createWithResource") ? NULL : r;
+    }
+    jint n = c->w * c->h;
+    jint *argb = malloc((size_t)n * sizeof *argb);
+    jintArray arr = argb ? J(NewIntArray, n) : NULL;
+    if (!arr) { free(argb); threw(env, "NewIntArray"); return NULL; }
+    for (int y = 0; y < c->h; y++)
+        for (int x = 0; x < c->w; x++) {
+            uint32_t p = c->px[y * c->stride + x];                    /* 0xAABBGGRR */
+            argb[y * c->w + x] = (jint)((p & 0xff00ff00u) | (p & 0xff) << 16 | (p >> 16 & 0xff));
+        }
+    J(SetIntArrayRegion, arr, 0, n, argb);
+    free(argb);
+    jclass bc = cls(env, "android/graphics/Bitmap"), cc = cls(env, "android/graphics/Bitmap$Config");
+    jfieldID f = cc ? J(GetStaticFieldID, cc, "ARGB_8888", "Landroid/graphics/Bitmap$Config;") : NULL;
+    if (cc && threw(env, "ARGB_8888")) f = NULL;
+    jmethodID make = static_method(env, bc, "createBitmap",
+        "([IIILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;");
+    jmethodID with = static_method(env, ic, "createWithBitmap",
+                                   "(Landroid/graphics/Bitmap;)Landroid/graphics/drawable/Icon;");
+    if (!f || !make || !with) return NULL;
+    jobject bmp = J(CallStaticObjectMethod, bc, make, arr, (jint)c->w, (jint)c->h,
+                    J(GetStaticObjectField, cc, f));
+    if (threw(env, "Bitmap.createBitmap")) return NULL;
+    jobject r = J(CallStaticObjectMethod, ic, with, bmp);
+    return threw(env, "Icon.createWithBitmap") ? NULL : r;
+}
+
+/* a CLOCK_BOOTTIME time as wall-clock milliseconds, which notifications take */
+static jlong wall_ms(int64_t boot)
+{
+    struct timespec b, w;
+    clock_gettime(CLOCK_BOOTTIME, &b);
+    clock_gettime(CLOCK_REALTIME, &w);
+    int64_t now_boot = (int64_t)b.tv_sec * 1000000000 + b.tv_nsec;
+    return (jlong)((int64_t)w.tv_sec * 1000 + w.tv_nsec / 1000000 + (boot - now_boot) / 1000000);
+}
+
+int capk_notify(capk_app *a, int id, const capk_notice *n)
+{
+    jobject ctx;
+    JNIEnv *env = begin_ctx(a, &ctx);
+    if (!env) return -1;
+    int ret = -1;
+    jobject nm = service_of(env, ctx, "notification");
+    jclass bc = cls(env, "android/app/Notification$Builder");
+    jmethodID init = method(env, bc, "<init>", "(Landroid/content/Context;Ljava/lang/String;)V");
+    jmethodID build = method(env, bc, "build", "()Landroid/app/Notification;");
+    jmethodID post = method_of(env, nm, "notify", "(ILandroid/app/Notification;)V");
+    jstring chan = init && build && post ? jstr(env, n->alert ? "capk.alert" : "capk.status") : NULL;
+    jstring title = chan ? jstr(env, n->title ? n->title : "") : NULL;
+    jstring text = title && n->text ? jstr(env, n->text) : NULL;
+    jobject icon = title ? small_icon(env, ctx, n->icon) : NULL, open = icon ? open_app(env, ctx) : NULL;
+    if (!open || channel(env, nm, n->alert)) goto out;
+    jobject b = J(NewObject, bc, init, ctx, chan);
+    if (threw(env, "new Notification.Builder")) goto out;
+#define B(name, sig, ...) call(env, b, name, "(" sig ")Landroid/app/Notification$Builder;", __VA_ARGS__)
+    B("setSmallIcon", "Landroid/graphics/drawable/Icon;", icon);
+    B("setContentTitle", "Ljava/lang/CharSequence;", title);
+    if (text) B("setContentText", "Ljava/lang/CharSequence;", text);
+    B("setContentIntent", "Landroid/app/PendingIntent;", open);
+    B("setShowWhen", "Z", (jboolean)(n->clock != 0));
+    if (n->clock) {
+        B("setWhen", "J", wall_ms(n->clock));
+        B("setUsesChronometer", "Z", (jboolean)1);
+        B("setChronometerCountDown", "Z", (jboolean)n->countdown);
+    }
+    if (n->timeout > 0) B("setTimeoutAfter", "J", (jlong)n->timeout * 1000);
+    if (n->alert) {
+        jstring cat = jstr(env, "alarm");
+        if (cat) B("setCategory", "Ljava/lang/String;", cat);
+        B("setFullScreenIntent", "Landroid/app/PendingIntent;Z", open, (jboolean)1);
+        B("setAutoCancel", "Z", (jboolean)1);
+    } else {
+        B("setOngoing", "Z", (jboolean)1);
+        B("setOnlyAlertOnce", "Z", (jboolean)1);
+        /* Android 16+: ask for a status bar chip, as the Clock app's timers have (it needs
+           <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS"/>) */
+        if (sdk >= 36) B("setRequestPromotedOngoing", "Z", (jboolean)1);
+    }
+#undef B
+    jobject note = J(CallObjectMethod, b, build);
+    if (threw(env, "Notification.Builder.build")) goto out;
+    if (n->alert) {                     /* FLAG_INSISTENT: the sound repeats until it is seen */
+        jfieldID f = J(GetFieldID, J(GetObjectClass, note), "flags", "I");
+        if (!threw(env, "Notification.flags") && f) J(SetIntField, note, f, J(GetIntField, note, f) | 4);
+    }
+    J(CallVoidMethod, nm, post, (jint)id, note);
+    ret = threw(env, "NotificationManager.notify") ? -1 : 0;
+out:
+    end(env);
+    return ret;
+}
+
+void capk_notify_cancel(capk_app *a, int id)
+{
+    jobject ctx;
+    JNIEnv *env = begin_ctx(a, &ctx);
+    if (!env) return;
+    jobject nm = service_of(env, ctx, "notification");
+    jmethodID cancel = method_of(env, nm, "cancel", "(I)V");
+    if (cancel) {
+        J(CallVoidMethod, nm, cancel, (jint)id);
+        threw(env, "NotificationManager.cancel");
+    }
+    end(env);
+}
+
+/* ------------------------------------------------------------------ waking up */
+
+/* The receiver: a framework class that ignores what it gets, so the app needs no code of its
+   own for it. The broadcast is what counts: it thaws the process, whose looper then runs. */
+#define WAKE_RECEIVER "android.appwidget.AppWidgetProvider"
+
+int capk_wake_at(capk_app *a, int64_t when)
+{
+    jobject ctx;
+    JNIEnv *env = begin_ctx(a, &ctx);
+    if (!env) return -1;
+    int ret = -1;
+    jobject am = service_of(env, ctx, "alarm");
+    jobject in = am ? intent_for(env, ctx, NULL, WAKE_RECEIVER) : NULL;
+    jclass pic = cls(env, "android/app/PendingIntent");
+    jmethodID get = static_method(env, pic, "getBroadcast",
+        "(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;");
+    jobject pi = in && get ? J(CallStaticObjectMethod, pic, get, ctx, (jint)0, in, (jint)PI_FLAGS) : NULL;
+    if (!pi || threw(env, "PendingIntent.getBroadcast")) goto out;
+    if (!when) {
+        jmethodID cancel = method_of(env, am, "cancel", "(Landroid/app/PendingIntent;)V");
+        if (cancel) {
+            J(CallVoidMethod, am, cancel, pi);
+            ret = threw(env, "AlarmManager.cancel") ? -1 : 0;
+        }
+        goto out;
+    }
+    /* exact needs USE_EXACT_ALARM (or SCHEDULE_EXACT_ALARM granted); without it, an inexact
+       alarm, which can come minutes late */
+    int exact = 1;
+    jmethodID can = sdk >= 31 ? method_of(env, am, "canScheduleExactAlarms", "()Z") : NULL;
+    if (can) {
+        exact = J(CallBooleanMethod, am, can);
+        if (threw(env, "canScheduleExactAlarms")) exact = 0;
+        if (!exact) LOGE("wake: no exact alarms: add <uses-permission "
+                         "android:name=\"android.permission.USE_EXACT_ALARM\"/>");
+    }
+    jmethodID set = method_of(env, am, exact ? "setExactAndAllowWhileIdle" : "setAndAllowWhileIdle",
+                              "(IJLandroid/app/PendingIntent;)V");
+    if (set) {   /* ELAPSED_REALTIME_WAKEUP: SystemClock.elapsedRealtime() is CLOCK_BOOTTIME */
+        J(CallVoidMethod, am, set, (jint)2, (jlong)(when / 1000000), pi);
+        ret = threw(env, "AlarmManager.set") ? -1 : 0;
+    }
+out:
+    end(env);
+    return ret;
+}
+
+int capk_lock_screen(capk_app *a, int show)
+{
+    JNIEnv *env = begin(a);
+    if (!env) return -1;
+    jobject act = a->activity->clazz;
+    jmethodID shown = method_of(env, act, "setShowWhenLocked", "(Z)V");
+    jmethodID wake = method_of(env, act, "setTurnScreenOn", "(Z)V");
+    int ret = -1;
+    if (shown && wake) {
+        J(CallVoidMethod, act, shown, (jboolean)(show != 0));
+        J(CallVoidMethod, act, wake, (jboolean)(show != 0));
+        ret = threw(env, "setShowWhenLocked") ? -1 : 0;
+    }
+    end(env);
+    return ret;
 }

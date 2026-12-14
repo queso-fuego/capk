@@ -138,7 +138,7 @@ int capk_audio_start(capk_app *a, int ch, capk_audio_fill *fill, void *user)
     }
     fill_fn = fill;
     fill_user = user;
-    capk__on_lifecycle(on_lifecycle);
+    capk_on_lifecycle(on_lifecycle);
     resumed = a->resumed;
     if (open_stream(ch) != 0) return -1;
     wanted = 1;

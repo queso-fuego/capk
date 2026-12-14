@@ -77,7 +77,7 @@ int capk_sensor_start(capk_app *a, int type, int period_us, capk_sensor_fn *fn)
                                                 on_events, NULL);
         if (!queue) { LOGE("cannot create a sensor event queue"); return -1; }
     }
-    capk__on_lifecycle(on_lifecycle);
+    capk_on_lifecycle(on_lifecycle);
     resumed = a->resumed;
     ASensor const *s = ASensorManager_getDefaultSensor(mgr, type);
     if (!s) { LOGI("no sensor of type %d", type); return -1; }

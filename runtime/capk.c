@@ -5,6 +5,7 @@
 #include <android/configuration.h>
 #include <android/choreographer.h>
 #include <sys/system_properties.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -25,7 +26,9 @@ static int redraw_pending;
 static int frame_posted;      /* a choreographer callback is outstanding */
 static int64_t last_frame_ns;
 static intptr_t frame_gen;    /* bumped per activity: stale callbacks are ignored */
-static void (*lifecycle_hooks[4])(int resumed);
+static void (*lifecycle_hooks[8])(int resumed);
+static char data_dir[512];    /* the activity's internalDataPath, kept after onDestroy */
+const char *capk__data_dir(void) { return data_dir; }
 static int test_mode;         /* debug.capk.test=1: F12 lists the screen (tests/device_test.c) */
 static unsigned frames;       /* drawn by this process */
 static void *keep_ptr;        /* capk_keep's struct */
@@ -37,7 +40,7 @@ static size_t saved_copy_size;
 #define KEEP_MAX (256 << 10)
 typedef struct { uint32_t magic, size; } keep_header;
 
-void capk__on_lifecycle(void (*fn)(int resumed))
+void capk_on_lifecycle(void (*fn)(int resumed))
 {
     for (size_t i = 0; i < sizeof lifecycle_hooks / sizeof *lifecycle_hooks; i++) {
         if (lifecycle_hooks[i] == fn) return;
@@ -237,7 +240,14 @@ int capk_keep(capk_app *a, void *state, size_t size)
 }
 
 /* the redraw pipe stays: it belongs to the process, and another instance may be current */
-static void onDestroy(ANativeActivity *a) { (void)a; LOGI("onDestroy"); }
+/* The process may live on, and its timers and looper callbacks with it, after the activity
+   is gone (Back, or the app closing): then a->activity is NULL, and what needs the activity
+   (JNI calls, assets) does nothing. Files still work: the data directory is kept. */
+static void onDestroy(ANativeActivity *a)
+{
+    LOGI("onDestroy");
+    if (a == app.activity) app.activity = NULL;
+}
 
 /* the system bars' insets, as the window reports them now; redraw if they moved */
 static void update_insets(void)
@@ -321,6 +331,7 @@ void ANativeActivity_onCreate(ANativeActivity *activity, void *saved, size_t sav
     last_frame_ns = 0;
     redraw_pending = 0;
     app.activity = activity;
+    snprintf(data_dir, sizeof data_dir, "%s", activity->internalDataPath);
     char prop[PROP_VALUE_MAX] = "";
     test_mode = __system_property_get("debug.capk.test", prop) > 0 && prop[0] == '1';
     if (test_mode) LOGI("test mode: F12 lists the screen");
