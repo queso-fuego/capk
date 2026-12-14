@@ -10,6 +10,7 @@ typedef int32_t aaudio_performance_mode_t;
 typedef int32_t aaudio_stream_state_t;
 typedef int32_t aaudio_usage_t;
 typedef int32_t aaudio_content_type_t;
+typedef int32_t aaudio_input_preset_t;
 typedef int32_t aaudio_data_callback_result_t;
 typedef struct AAudioStreamStruct AAudioStream;
 typedef struct AAudioStreamBuilderStruct AAudioStreamBuilder;
@@ -39,6 +40,10 @@ enum { AAUDIO_PERFORMANCE_MODE_NONE = 10, AAUDIO_PERFORMANCE_MODE_POWER_SAVING =
 enum { AAUDIO_USAGE_MEDIA = 1, AAUDIO_USAGE_ASSISTANCE_SONIFICATION = 13, AAUDIO_USAGE_GAME = 14 };
 enum { AAUDIO_CONTENT_TYPE_SPEECH = 1, AAUDIO_CONTENT_TYPE_MUSIC = 2,
        AAUDIO_CONTENT_TYPE_MOVIE = 3, AAUDIO_CONTENT_TYPE_SONIFICATION = 4 };
+/* what an input stream is for, which picks the device's processing (gain, noise suppression) */
+enum { AAUDIO_INPUT_PRESET_GENERIC = 1, AAUDIO_INPUT_PRESET_CAMCORDER = 5,
+       AAUDIO_INPUT_PRESET_VOICE_RECOGNITION = 6, AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION = 7,
+       AAUDIO_INPUT_PRESET_UNPROCESSED = 9, AAUDIO_INPUT_PRESET_VOICE_PERFORMANCE = 10 };
 enum { AAUDIO_CALLBACK_RESULT_CONTINUE = 0, AAUDIO_CALLBACK_RESULT_STOP = 1 };
 
 /* Both callbacks run on a thread AAudio owns, not the app's main thread. */
@@ -62,6 +67,8 @@ void AAudioStreamBuilder_setBufferCapacityInFrames(AAudioStreamBuilder *b, int32
 void AAudioStreamBuilder_setUsage(AAudioStreamBuilder *b, aaudio_usage_t u);
 /* API 28 */
 void AAudioStreamBuilder_setContentType(AAudioStreamBuilder *b, aaudio_content_type_t t);
+/* API 28 */
+void AAudioStreamBuilder_setInputPreset(AAudioStreamBuilder *b, aaudio_input_preset_t p);
 void AAudioStreamBuilder_setDataCallback(AAudioStreamBuilder *b, AAudioStream_dataCallback cb,
                                          void *userData);
 void AAudioStreamBuilder_setErrorCallback(AAudioStreamBuilder *b, AAudioStream_errorCallback cb,

@@ -624,6 +624,85 @@ static void test_keys(void)
     finish();
 }
 
+/* Waydroid's microphone is the default source of the PulseAudio daemon scripts/waydroid.sh
+   runs on the host: a sine source there is a tone Waydroid hears. Returns the module's
+   index, or -1 if there is no such daemon. */
+static int tone(int hz)
+{
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    if (!rt) return -1;
+    char cmd[400];
+    snprintf(cmd, sizeof cmd, "PULSE_SERVER=unix:%s/waydroid-pulse/native pactl load-module "
+             "module-sine-source source_name=capk_tone frequency=%d rate=48000 2>/dev/null "
+             "&& PULSE_SERVER=unix:%s/waydroid-pulse/native pactl set-default-source capk_tone",
+             rt, hz, rt);
+    FILE *f = popen(cmd, "r");
+    int id = -1;
+    if (f && fscanf(f, "%d", &id) != 1) id = -1;
+    if (f && pclose(f)) id = -1;
+    return id;
+}
+
+static void tone_off(int id)
+{
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    char cmd[300];
+    if (id < 0 || !rt) return;
+    snprintf(cmd, sizeof cmd, "PULSE_SERVER=unix:%s/waydroid-pulse/native pactl unload-module %d",
+             rt, id);
+    if (system(cmd)) fprintf(stderr, "cannot unload the tone (module %d)\n", id);
+}
+
+static void test_tuner(void)
+{
+    screen s;
+    /* without the permission: the system asks; granted, the tuner listens on resuming */
+    printf("%-7s ", "tuner");
+    fflush(stdout);
+    if (sh("install -r %s/apps/tuner/build/tuner.apk", top)) {
+        printf("\nFAIL tuner: cannot install\n");
+        failures++;
+        return;
+    }
+    sh("shell am force-stop org.capk.tuner");
+    sh("shell pm revoke org.capk.tuner android.permission.RECORD_AUDIO");
+    sh("logcat -c");
+    sh("shell am start -W -n org.capk.tuner/android.app.NativeActivity");
+    CHECK(wait_log("record: waiting for the RECORD_AUDIO permission", 5000),
+          "no wait for the permission");
+    CHECK(wait_log("tuner: no microphone permission", 3000), "the tuner does not say it is off");
+    sh("shell pm grant org.capk.tuner android.permission.RECORD_AUDIO");   /* the dialog goes */
+    CHECK(wait_log("tuner: listening", 5000), "granted, the tuner does not listen");
+    CHECK(wait_log(" Hz, 1 channels", 3000) && log_has("record: "), "no microphone stream");
+    printf("\n");
+
+    if (start("tuner", &s)) return;
+    CHECK(log_has("tuner: listening"), "the tuner does not listen after a start");
+    char *model = out(NULL, "shell getprop ro.product.brand");
+    int waydroid = !strncmp(model, "waydroid", 8);
+    free(model);
+    static const struct { int hz; const char *note; } tones[] = {
+        { 440, "tuner: heard A4, 440.0 Hz" }, { 262, "tuner: heard C4, 262.0 Hz" },
+    };
+    if (!waydroid) printf("(no tone: a phone hears the room) ");
+    for (int i = 0; waydroid && i < 2; i++) {
+        int id = tone(tones[i].hz);
+        if (id < 0) {
+            if (!i) printf("(no tone: Waydroid's PulseAudio daemon is not running here) ");
+            break;
+        }
+        sh("shell am force-stop org.capk.tuner");     /* the stream reopens on the new source */
+        sh("logcat -c");
+        sh("shell am start -W -n org.capk.tuner/android.app.NativeActivity");
+        CHECK(wait_log(tones[i].note, 5000), "%d Hz: not heard as \"%s\"", tones[i].hz,
+              tones[i].note);
+        tone_off(id);
+    }
+    restart(&s);
+    CHECK(wait_log("tuner: listening", 3000), "the tuner does not listen after a restart");
+    finish();
+}
+
 static void test_pad(void)
 {
     screen s;
@@ -784,7 +863,7 @@ int main(int argc, char **argv)
         { "hello", test_hello }, { "bounce", test_bounce }, { "paint", test_paint },
         { "tilt", test_tilt }, { "keys", test_keys }, { "pad", test_pad }, { "fetch", test_fetch },
         { "devinfo", test_devinfo }, { "timer", test_timer }, { "calc", test_calc },
-        { "snake", test_snake },
+        { "snake", test_snake }, { "tuner", test_tuner },
     };
     for (size_t i = 0; i < sizeof tests / sizeof *tests; i++) {
         int wanted = argc == 2;

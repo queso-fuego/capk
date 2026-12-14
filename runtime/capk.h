@@ -159,6 +159,16 @@ typedef void capk_audio_fill(void *user, float *out, int frames, int channels, i
 int  capk_audio_start(capk_app *a, int channels, capk_audio_fill *fill, void *user);
 void capk_audio_stop(capk_app *a);
 
+/* recording: an AAudio input stream, the same way. take() gets frames * channels samples
+   from the microphone, on AAudio's thread, with the same rules as fill(). It needs
+   <uses-permission android:name="android.permission.RECORD_AUDIO"/>; capk_audio_record asks
+   for it if the app does not hold it, and the stream opens when the activity resumes with it
+   granted. capk_audio_record returns the sample rate, 0 while it waits for the permission,
+   or -1 if no stream could be opened. Input and output can run at the same time. */
+typedef void capk_audio_take(void *user, const float *in, int frames, int channels, int rate);
+int  capk_audio_record(capk_app *a, int channels, capk_audio_take *take, void *user);
+void capk_audio_record_stop(capk_app *a);
+
 /* sensors (runtime/sensor.c): fn gets every event of sensor TYPE (ASENSOR_TYPE_*, see
    <android/sensor.h>; e.g. e->u.vector.x), about every period_us microseconds, on the main
    thread, while the activity is resumed: the sensor is off while paused. capk_sensor_start

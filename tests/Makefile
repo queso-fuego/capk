@@ -30,7 +30,7 @@ CHECK := $(B)/checkapk
 HAVE_CLANG := $(shell command -v clang)
 HAVE_GCC   := $(shell command -v gcc)
 
-check: kat gfx files net png platform $(APPS:%=app-%) tamper keygen
+check: kat gfx files net png tuner platform $(APPS:%=app-%) tamper keygen
 	@echo "all tests passed"
 
 keygen: $(CHECK) $(TOP)/bin/mkkey
@@ -87,6 +87,15 @@ $(B)/png_test: png_test.c $(TOP)/tools/png.c $(TOP)/tools/png.h | $(B)
 png: $(B)/png_test
 	@$< $(B)/png_test.png
 
+# the tuner's pitch finding: its main.c, with the runtime's drawing, fed synthetic sound
+$(B)/tuner_test: tuner_test.c $(TOP)/apps/tuner/main.c $(TOP)/runtime/gfx.c $(TOP)/runtime/ui.c \
+                 $(TOP)/runtime/capk.h | $(B)
+	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
+	    -fno-sanitize-recover=all -D_DEFAULT_SOURCE -I$(TOP)/runtime -idirafter $(PLATFORM)/include \
+	    -o $@ tuner_test.c $(TOP)/runtime/gfx.c $(TOP)/runtime/ui.c -lm
+tuner: $(B)/tuner_test
+	@$<
+
 # ---- platform headers + stubs
 HEADERS := $(sort $(patsubst $(PLATFORM)/include/%,%,$(wildcard $(PLATFORM)/include/*.h \
             $(PLATFORM)/include/*/*.h)))
@@ -136,7 +145,7 @@ device-syms: $(CHECK)
 	@for p in $(DEVLIBS); do $(ADB) pull $$p $(B)/device/ >/dev/null || exit 1; done
 	@for l in $(STUBLIBS); do $(CHECK) -l $(B)/device/$$l.so $(PLATFORM)/lib/$$l.syms || exit 1; done
 
-DEVICE_APPS := hello bounce paint tilt keys pad fetch devinfo timer calc snake
+DEVICE_APPS := hello bounce paint tilt keys pad fetch devinfo timer calc snake tuner
 $(B)/device_test: device_test.c | $(B)
 	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -D_GNU_SOURCE -o $@ $< -lpthread
 device: $(B)/device_test
@@ -167,4 +176,4 @@ tamper: app-hello
 clean:
 	rm -rf $(B)
 
-.PHONY: check kat gfx files net png platform platform-tc platform-abi device-syms device tamper keygen clean
+.PHONY: check kat gfx files net png tuner platform platform-tc platform-abi device-syms device tamper keygen clean

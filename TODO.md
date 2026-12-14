@@ -43,8 +43,9 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       a side cutout in landscape too.
 - [x] **Loading a saved struct**: `capk_load_into` reads a struct saved with `capk_save` back,
       if the file is its size; timer, calc and snake use it.
-- [ ] **Audio input**: recording through AAudio, with an example.
-- [ ] **The AAudio tuner on the phone**: check that `runtime/audio.c`'s buffer sizing (one burst,
+- [x] **Audio input**: `capk_audio_record`, an AAudio input stream beside the output one,
+      asking for `RECORD_AUDIO` and opening when it is granted; `apps/tuner` is the example.
+- [ ] **AAudio buffer sizing on the phone**: check that `runtime/audio.c`'s sizing (one burst,
       growing on underruns) behaves on the phone's MMAP path.
 - [ ] **TLS for https** in `capk_http_get`: a large job without a TLS library.
 - [ ] **Device tests for rotation**: each app redrawn and usable after turning the screen.

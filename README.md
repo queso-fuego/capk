@@ -96,6 +96,14 @@ are kept in a file.
 
 ![snake](docs/snake.png)
 
+`apps/tuner` listens through the microphone (`capk_audio_record`) and shows the note it hears,
+how many cents sharp or flat it is, the level and the waveform. It finds the pitch, 50 to 1400
+Hz, with the normalized square difference function (McLeod's method), each frame on the newest
+2048 samples; `tests/tuner_test.c` checks it with sines, sawtooth and square waves, noise and
+silence. The first start asks for the microphone; refused, it says so and has an ALLOW button.
+
+![tuner](docs/tuner.png)
+
 Each app draws its own launcher icon in C (`icon.c`), at build time:
 
 ![the launcher icons](docs/icons.png)
@@ -181,6 +189,11 @@ needs a session restart. On Alpine, `pulseaudio` auto-installs `alsa-plugins-pul
 makes PulseAudio ALSA's default device; to keep plain ALSA, block it with
 `doas apk add '!alsa-plugins-pulse'`, and put `autospawn = no` in `~/.config/pulse/client.conf`
 so programs that try PulseAudio first fall back to ALSA instead of starting a daemon.
+
+Waydroid's microphone is that daemon's default source, at 16 kHz. With only the output loaded,
+that is its monitor, what Android itself plays; the tuner's device test loads a
+`module-sine-source` there and sets it as the default, so Waydroid hears a known tone. The
+host's own microphone could be loaded the same way (`module-alsa-source`).
 
 Faster boot (`scripts/waydroid-setup.sh` does all of this; `-n` shows what it would change):
 `scripts/waydroid.sh start` went from 12.6 s to ~3.5 s (Android 13 image, x86_64 desktop).
@@ -297,6 +310,14 @@ What the runtime offers, and an app that shows each:
   `fill` writes float samples on AAudio's own thread. The runtime stops the stream on pause,
   starts it on resume, and reopens it when the output device changes. `apps/keys` shows how to
   share state with the audio thread. An app that never calls it does not link `libaaudio`.
+- **Recording**: `capk_audio_record(a, channels, take, user)` opens an AAudio input stream the
+  same way; `take` gets the microphone's float samples on AAudio's thread. It needs
+  `RECORD_AUDIO` in the manifest. If the app does not hold it, the call asks for it and
+  returns 0, and the stream opens when the app resumes with it granted; until then
+  `capk_permission(a, "android.permission.RECORD_AUDIO", 0)` says no, which the app can show.
+  It asks for the input meant for live performance (`VOICE_PERFORMANCE`, low latency) and
+  takes the default input where the device lacks it. Playing and recording can run at once.
+  `apps/tuner` is the example.
 - **Sensors**: `capk_sensor_start(a, ASENSOR_TYPE_ACCELEROMETER, period_us, fn)` calls `fn`
   with each sensor event on the main thread, only while the app is resumed (the sensor is off
   while paused). It returns -1 if the device has no such sensor. `<android/sensor.h>` follows
