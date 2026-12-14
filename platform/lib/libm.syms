@@ -1,4 +1,4 @@
-# libm.so: symbols capk's platform headers declare (all present at API 30).
+# libm.so: symbols capk's platform headers declare (all present at API 31).
 # One per line; data objects: NAME object SIZE
 acos
 acosf

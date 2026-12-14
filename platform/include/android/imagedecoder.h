@@ -1,8 +1,9 @@
 #ifndef _CAPK_ANDROID_IMAGEDECODER_H
 #define _CAPK_ANDROID_IMAGEDECODER_H
-/* AImageDecoder (libjnigraphics, API 30): PNG, JPEG, WebP, GIF, BMP, ICO, WBMP, HEIF and DNG
-   into pixels. Only the API 30 functions: animation (advanceFrame) came in API 31, so an
-   animated GIF or WebP decodes its first frame. */
+/* AImageDecoder (libjnigraphics, API 30; animation, API 31): PNG, JPEG, WebP, GIF, BMP, ICO,
+   WBMP, HEIF and DNG into pixels. An animated GIF or WebP decodes frame by frame: each into
+   the same buffer, untouched in between, since a frame may update only part of it; the
+   decoder disposes of and blends frames itself. */
 #include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
@@ -20,8 +21,16 @@ enum {
     ANDROID_IMAGE_DECODER_FINISHED = -10, ANDROID_IMAGE_DECODER_INVALID_STATE = -11
 };
 
+enum { ANDROID_IMAGE_DECODER_INFINITE = INT32_MAX };       /* getRepeatCount: forever */
+enum {
+    ANDROID_IMAGE_DECODER_DISPOSE_OP_NONE = 1, ANDROID_IMAGE_DECODER_DISPOSE_OP_BACKGROUND = 2,
+    ANDROID_IMAGE_DECODER_DISPOSE_OP_PREVIOUS = 3
+};
+enum { ANDROID_IMAGE_DECODER_BLEND_OP_SRC = 1, ANDROID_IMAGE_DECODER_BLEND_OP_SRC_OVER = 2 };
+
 typedef struct AImageDecoder AImageDecoder;
 typedef struct AImageDecoderHeaderInfo AImageDecoderHeaderInfo;
+typedef struct AImageDecoderFrameInfo AImageDecoderFrameInfo;
 
 int  AImageDecoder_createFromAAsset(AAsset *asset, AImageDecoder **out);
 int  AImageDecoder_createFromFd(int fd, AImageDecoder **out);
@@ -46,4 +55,24 @@ const char *AImageDecoderHeaderInfo_getMimeType(const AImageDecoderHeaderInfo *i
 int32_t AImageDecoderHeaderInfo_getAndroidBitmapFormat(const AImageDecoderHeaderInfo *info);
 int  AImageDecoderHeaderInfo_getAlphaFlags(const AImageDecoderHeaderInfo *info);
 int32_t AImageDecoderHeaderInfo_getDataSpace(const AImageDecoderHeaderInfo *info);
+
+/* API 31. The setters above work only on the first frame: before advanceFrame, or after
+   rewind (ANDROID_IMAGE_DECODER_INVALID_STATE otherwise). */
+const char *AImageDecoder_resultToString(int result);
+bool AImageDecoder_isAnimated(AImageDecoder *d);           /* more than one frame */
+/* plays after the first: 0 plays once, ANDROID_IMAGE_DECODER_INFINITE loops */
+int32_t AImageDecoder_getRepeatCount(AImageDecoder *d);
+/* the next decodeImage decodes the next frame; ANDROID_IMAGE_DECODER_FINISHED after the last */
+int  AImageDecoder_advanceFrame(AImageDecoder *d);
+int  AImageDecoder_rewind(AImageDecoder *d);              /* back to the first frame */
+int  AImageDecoder_getFrameInfo(AImageDecoder *d, AImageDecoderFrameInfo *info);
+void AImageDecoder_setInternallyHandleDisposePrevious(AImageDecoder *d, bool handle);
+AImageDecoderFrameInfo *AImageDecoderFrameInfo_create(void);
+void AImageDecoderFrameInfo_delete(AImageDecoderFrameInfo *info);
+int64_t AImageDecoderFrameInfo_getDuration(const AImageDecoderFrameInfo *info);   /* ns */
+/* in the image's own pixels, whatever setTargetSize or setCrop asked for */
+ARect AImageDecoderFrameInfo_getFrameRect(const AImageDecoderFrameInfo *info);
+bool AImageDecoderFrameInfo_hasAlphaWithinBounds(const AImageDecoderFrameInfo *info);
+int32_t AImageDecoderFrameInfo_getDisposeOp(const AImageDecoderFrameInfo *info);
+int32_t AImageDecoderFrameInfo_getBlendOp(const AImageDecoderFrameInfo *info);
 #endif

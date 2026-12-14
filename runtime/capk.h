@@ -140,8 +140,8 @@ int   capk_save(capk_app *a, const char *name, const void *data, size_t size);
    struct with a number that changes with its layout, and check it. */
 int   capk_load_into(capk_app *a, const char *name, void *state, size_t size);
 
-/* images (runtime/image.c, Android's AImageDecoder): PNG, JPEG, WebP, GIF (its first frame),
-   HEIF, BMP and whatever else the device decodes, from the encoded bytes: a file from
+/* images (runtime/image.c, Android's AImageDecoder): PNG, JPEG, WebP, GIF (the first frame;
+   capk_anim below plays the rest), HEIF, BMP and whatever else the device decodes, from the encoded bytes: a file from
    capk_asset or capk_load, or an http body. The image is a canvas of its own, which the
    drawing helpers can draw on too. Its top byte is alpha, premultiplied (each color already
    scaled by it), and its colors are sRGB. A bigger image than max_w x max_h (0: no limit) is
@@ -154,6 +154,18 @@ void capk_image_free(capk_canvas *img);               /* and img->px back to NUL
    alpha. Only the part on the canvas is drawn, so a zoomed-in image costs what shows. Shrinking
    it to less than half its size skips pixels: decode it smaller instead. */
 void capk_image_draw(capk_canvas *c, const capk_canvas *img, int x, int y, int w, int h);
+/* An animated GIF or WebP, played; a still image works too, as a single frame.
+   capk_anim_open decodes the first frame as capk_image_decode does, keeping a copy of the
+   bytes for the rest: NULL if they do not decode. capk_anim_frame, from app_draw, gives the
+   frame to show now, the next one once its time is up, and asks for a redraw when the one
+   after is due: draw on demand, no capk_animate. While nothing draws (the app in the
+   background) it waits, and goes on from there. It loops as often as the file says, mostly
+   forever, then stays on the last frame. capk_anim_close stops it and frees it all. */
+typedef struct capk_anim capk_anim;
+capk_anim *capk_anim_open(capk_app *a, const void *data, size_t size, int max_w, int max_h);
+const capk_canvas *capk_anim_frame(capk_anim *m);
+int  capk_anim_animated(const capk_anim *m);         /* 1 if it has more than one frame */
+void capk_anim_close(capk_anim *m);                   /* NULL is fine */
 
 /* state kept across a restart (runtime/capk.c). Android may stop an app in the background,
    process and all, and start it again when the user comes back, expecting it to look as it

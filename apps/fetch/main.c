@@ -1,6 +1,6 @@
 /* fetch: type an http:// address, GO fetches it with capk_http_get and shows the response,
  * the body or the headers, scrolled by dragging. A body whose Content-Type is an image is
- * decoded (capk_image_decode) and shown as the picture. Redirects to http:// are followed;
+ * decoded (capk_anim_open) and shown as the picture, played if it is animated. Redirects to http:// are followed;
  * https:// is not (capk has no TLS), but OPEN hands the address to the browser. */
 #include "capk.h"
 #include <ctype.h>
@@ -25,7 +25,8 @@ static unsigned gen;                    /* the request whose response is wanted 
 static int loading, redirects;
 static char status[200] = "TAP GO TO FETCH THE ADDRESS";
 static char *body, *headers;            /* what is shown, cleaned up for the 5x7 font */
-static capk_canvas picture;             /* the body, if it is an image (px NULL if not) */
+static capk_anim *anim;                 /* the body, if it is an image (NULL if not) */
+static capk_canvas picture;             /* its frame, which the next is decoded into */
 static int restored_scroll;             /* where to scroll when the page comes back */
 static int total_lines, lines_width = -1;
 static float drag_y;
@@ -101,7 +102,9 @@ static void on_response(capk_app *a, void *user, const capk_http_response *r)
     }
     loading = 0;
     free(body); free(headers);
-    capk_image_free(&picture);
+    capk_anim_close(anim);
+    anim = NULL;
+    picture = (capk_canvas){ NULL, 0, 0, 0 };
     body = clean(r->body, r->size);
     headers = clean(r->headers, strlen(r->headers));
     kept.scroll = restored_scroll;      /* 0 but on a restart */
@@ -120,8 +123,9 @@ static void on_response(capk_app *a, void *user, const capk_http_response *r)
         static const char image[] = "image/";
         int is_image = 1;
         for (int i = 0; image[i]; i++) is_image &= tolower((unsigned char)type[i]) == image[i];
-        if (is_image && !capk_image_decode(r->body, r->size, MAX_PICTURE, MAX_PICTURE, &picture)) {
-            LOGI("fetch: image %dx%d", picture.w, picture.h);
+        if (is_image && (anim = capk_anim_open(a, r->body, r->size, MAX_PICTURE, MAX_PICTURE))) {
+            picture = *capk_anim_frame(anim);
+            LOGI("fetch: image %dx%d%s", picture.w, picture.h, capk_anim_animated(anim) ? ", animated" : "");
             size_t n = strlen(status);
             snprintf(status + n, sizeof status - n, "  %dx%d", picture.w, picture.h);
         }
@@ -269,6 +273,7 @@ void app_draw(capk_app *a, capk_canvas *c)
         if (kx < k) k = kx;
         if (ky < k) k = ky;
         int w = (int)(picture.w * k + 0.5f), h = (int)(picture.h * k + 0.5f);
+        capk_anim_frame(anim);
         capk_image_draw(c, &picture, tin.x + (tin.w - w) / 2, tin.y + (tin.h - h) / 2, w, h);
         return;
     }

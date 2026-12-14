@@ -900,7 +900,7 @@ int capk_wake_at(capk_app *a, int64_t when)
     /* exact needs USE_EXACT_ALARM (or SCHEDULE_EXACT_ALARM granted); without it, an inexact
        alarm, which can come minutes late */
     int exact = 1;
-    jmethodID can = sdk >= 31 ? method_of(env, am, "canScheduleExactAlarms", "()Z") : NULL;
+    jmethodID can = method_of(env, am, "canScheduleExactAlarms", "()Z");
     if (can) {
         exact = J(CallBooleanMethod, am, can);
         if (threw(env, "canScheduleExactAlarms")) exact = 0;

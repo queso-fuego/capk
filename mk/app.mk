@@ -1,7 +1,7 @@
 # Shared rules for a capk app. An app Makefile sets APP, PKG, SRCS and includes this.
 # ABIS (default: every ABI the toolchain builds) picks the lib/ABI/libmain.so the APK carries.
 TOP      := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
-API      ?= 30
+API      ?= 31
 ADB      ?= adb
 OUT      ?= build
 include $(TOP)/mk/toolchain.mk

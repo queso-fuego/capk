@@ -66,8 +66,9 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
 - [x] **Image decoding** with `AImageDecoder` (API 30): `capk_image_decode` from bytes (an
       asset, a file or an http body) into a canvas, and `capk_image_draw`, scaled (bilinear)
       and blended. `apps/view` shows four samples; fetch shows image responses.
-- [ ] **Animated GIF and WebP**, maybe: AImageDecoder_advanceFrame is API 31, above the
-      minimum; it could be looked up at run time with dlsym.
+- [x] **Animated GIF and WebP**: the minimum is now API 31 (Android 12), for
+      AImageDecoder_advanceFrame. `capk_anim_open` and `capk_anim_frame` play one, each frame
+      decoded in place when it is due, a timerfd asking for the redraw. view's GIF plays.
 
 ## Example apps
 - [x] **paint**: finger painting with several fingers, smooth strokes from historical points,

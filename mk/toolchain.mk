@@ -1,6 +1,6 @@
 # capk target toolchain: compiler/linker flags and link-time stub libraries, per Android ABI.
 # Included by app.mk and tests/Makefile; the includer sets TOP.
-API      ?= 30
+API      ?= 31
 PLATFORM := $(TOP)/platform
 T        := $(TOP)/bin
 STUBROOT := $(T)/lib

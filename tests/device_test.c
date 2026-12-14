@@ -901,8 +901,8 @@ static void test_tuner(void)
     finish();
 }
 
-/* view: each sample decodes and shows; the GIF's colors come through exactly; 1:1 zooms in, a
-   drag moves the picture, and the image and zoom survive a restart */
+/* view: each sample decodes and shows; the GIF's colors come through exactly, and it plays;
+   1:1 zooms in, a drag moves the picture, and the image and zoom survive a restart */
 static void test_view(void)
 {
     static const char *const decoded[] = { "view: mandelbrot.jpg JPEG 1024x768",
@@ -927,6 +927,12 @@ static void test_view(void)
     for (int y = pic.y + pic.h / 3; y < pic.y + pic.h * 2 / 3; y += 7)
         for (int x = s.w / 4; x < s.w * 3 / 4; x += 7, n++) cream += at(&prev, x, y) == 0xeee8d5;
     CHECK(cream * 5 > n, "the GIF's colors: %d of %d points cream", cream, n);
+    /* and it plays: tiles flip with nothing touched, and it loops */
+    msleep(500);
+    shot later = take();
+    CHECK(changed(&prev, &later, pic) > 0, "the GIF does not play");
+    free(later.px);
+    CHECK(wait_log("image: animation of 32 frames", 6000), "the GIF does not loop");
     /* a swipe at fit goes on to the next, the first again */
     sh("logcat -c");
     sh("shell input swipe %d %d %d %d 300", s.w * 4 / 5, s.h / 2, s.w / 5, s.h / 2);
@@ -987,6 +993,19 @@ static void test_pad(void)
 static int requests;
 static char request[1024];
 static const char page[] = "capk device test\nline two\nline three\n";
+/* /capk-test.webp: an animated WebP, 48x48, RGB(200, 30, 150) then RGB(30, 160, 90), 300 ms each,
+   looping */
+static const unsigned char animation[] = {
+    0x52, 0x49, 0x46, 0x46, 0x88, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x58,
+    0x0a, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x2f, 0x00, 0x00, 0x2f, 0x00, 0x00, 0x41, 0x4e,
+    0x49, 0x4d, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x41, 0x4e, 0x4d, 0x46,
+    0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2f, 0x00, 0x00, 0x2f, 0x00, 0x00,
+    0x2c, 0x01, 0x00, 0x02, 0x56, 0x50, 0x38, 0x4c, 0x11, 0x00, 0x00, 0x00, 0x2f, 0x2f, 0xc0, 0x0b,
+    0x00, 0x07, 0x50, 0x8f, 0x22, 0xd7, 0xb2, 0xff, 0x81, 0x88, 0xe8, 0x7f, 0x00, 0x00, 0x41, 0x4e,
+    0x4d, 0x46, 0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2f, 0x00, 0x00, 0x2f,
+    0x00, 0x00, 0x2c, 0x01, 0x00, 0x00, 0x56, 0x50, 0x38, 0x4c, 0x11, 0x00, 0x00, 0x00, 0x2f, 0x2f,
+    0xc0, 0x0b, 0x00, 0x07, 0x50, 0xd0, 0x7a, 0x54, 0xab, 0xff, 0x81, 0x88, 0xe8, 0x7f, 0x00, 0x00,
+};
 /* /capk-test.png: a 48x48 PNG of one color, RGB(200, 30, 150), so scaling cannot change it */
 static const unsigned char picture[] = {
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
@@ -1016,13 +1035,15 @@ static void *server(void *arg)
         buf[n] = 0;
         memcpy(request, buf, n + 1);
         char resp[512];
-        int png = strstr(buf, ".png HTTP/") != NULL;
+        const char *type = "text/plain";
+        const void *body = page;
+        size_t size = sizeof page - 1;
+        if (strstr(buf, ".png HTTP/")) { type = "image/png"; body = picture; size = sizeof picture; }
+        if (strstr(buf, ".webp HTTP/")) { type = "image/webp"; body = animation; size = sizeof animation; }
         int len = snprintf(resp, sizeof resp, "HTTP/1.0 200 OK\r\nContent-Type: %s\r\n"
-                           "Content-Length: %zu\r\n\r\n", png ? "image/png" : "text/plain",
-                           png ? sizeof picture : sizeof page - 1);
+                           "Content-Length: %zu\r\n\r\n", type, size);
         send(fd, resp, (size_t)len, MSG_NOSIGNAL);
-        if (png) send(fd, picture, sizeof picture, MSG_NOSIGNAL);
-        else send(fd, page, sizeof page - 1, MSG_NOSIGNAL);
+        send(fd, body, size, MSG_NOSIGNAL);
         close(fd);
         __atomic_add_fetch(&requests, 1, __ATOMIC_SEQ_CST);
     }
@@ -1101,6 +1122,24 @@ static void test_fetch(void)
     int page_top = go.y + go.h + dp(&s, 66), page_bottom = s.h - s.bottom - dp(&s, 8);
     uint32_t mid = at(&d, s.w / 2, (page_top + page_bottom) / 2);
     CHECK(mid == 0xc81e96, "the picture shows, in its color: %06x", (unsigned)mid);
+    /* an animation: both of its frames show, in turn */
+    sh("logcat -c");
+    sh("shell input keyevent %s", keys);
+    sh("shell input text http://127.0.0.1:%d/capk-test.webp", port);
+    sh("shell input keyevent ENTER");
+    CHECK(wait_log("fetch: image 48x48, animated", 5000), "the WebP is not decoded as an animation");
+    int seen_a = 0, seen_b = 0;
+    for (int i = 0; i < 8 && !(seen_a && seen_b); i++) {
+        shot f = take();
+        uint32_t m = at(&f, s.w / 2, (page_top + page_bottom) / 2);
+        seen_a |= m == 0xc81e96;
+        seen_b |= m == 0x1ea05a;
+        free(f.px);
+        msleep(150);
+    }
+    CHECK(seen_a && seen_b, "the animation does not play: first frame %s, second %s",
+          seen_a ? "seen" : "not seen", seen_b ? "seen" : "not seen");
+    CHECK(wait_log("image: animation of 2 frames", 3000), "the animation does not loop");
     free(a.px); free(b.px); free(c.px); free(d.px);
     finish();
 done:

@@ -1,6 +1,7 @@
 /* view: an image viewer. Four pictures in the APK's assets, one in each format every Android
- * decodes (JPEG, PNG, WebP, GIF), decoded by capk_image_decode and drawn by capk_image_draw over
- * a checkerboard that shows through where they are see-through. An image starts fitted to the
+ * decodes (JPEG, PNG, WebP, GIF), opened with capk_anim_open, which also plays the animated GIF,
+ * and drawn by capk_image_draw over a checkerboard that shows through where they are
+ * see-through. An image starts fitted to the
  * screen; two fingers, a double tap, a mouse wheel or + and - zoom it, and a drag moves it.
  * PREV and NEXT, a swipe while it fits, or the arrow keys go to another. */
 #include "capk.h"
@@ -22,8 +23,9 @@ static struct {                         /* survives a restart: see capk_keep */
     float cx, cy;                       /* the image point at the middle of the view, 0..1 */
 } kept = { 0, 1, 0.5f, 0.5f };
 
-static capk_canvas img;                 /* the decoded image, or px NULL if it failed */
-static int loaded = -1;                 /* the index img holds */
+static capk_anim *anim;                 /* the image, or NULL if it did not decode */
+static capk_canvas img;                 /* its frame: the next is decoded into the same pixels */
+static int loaded = -1;                 /* the index anim holds */
 
 /* ------------------------------------------------------------------ layout */
 
@@ -67,20 +69,23 @@ static capk_box theme_box(capk_app *a)
 static void load(capk_app *a, int index)
 {
     if (loaded == index) return;
-    capk_image_free(&img);
+    capk_anim_close(anim);
+    anim = NULL;
+    img = (capk_canvas){ NULL, 0, 0, 0 };
     loaded = index;
     size_t size;
     void *data = capk_asset(a, images[index].file, &size);
     if (!data) { LOGE("view: no asset %s", images[index].file); return; }
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
-    int r = capk_image_decode(data, size, MAX_SIDE, MAX_SIDE, &img);
+    anim = capk_anim_open(a, data, size, MAX_SIDE, MAX_SIDE);
     clock_gettime(CLOCK_MONOTONIC, &t1);
     free(data);
     long ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
-    if (r) LOGE("view: %s did not decode", images[index].file);
-    else LOGI("view: %s %s %dx%d decoded in %ld ms", images[index].file, images[index].format,
-              img.w, img.h, ms);
+    if (!anim) { LOGE("view: %s did not decode", images[index].file); return; }
+    img = *capk_anim_frame(anim);
+    LOGI("view: %s %s %dx%d decoded in %ld ms%s", images[index].file, images[index].format,
+         img.w, img.h, ms, capk_anim_animated(anim) ? ", animated" : "");
 }
 
 static void go(capk_app *a, int index)
@@ -181,7 +186,8 @@ void app_draw(capk_app *a, capk_canvas *c)
     for (int y = v.y; y < v.y + v.h; y += sq)
         for (int x = v.x; x < v.x + v.w; x += sq)
             capk_rect(c, x, y, sq, sq, ((x - v.x) / sq + (y - v.y) / sq) % 2 ? p->check_b : p->check_a);
-    if (img.px) {
+    if (anim) {
+        capk_anim_frame(anim);                      /* on to the next frame, when it is time */
         float sc = fit(a) * kept.zoom;
         int w = (int)lroundf(img.w * sc), h = (int)lroundf(img.h * sc);
         int x = (int)lroundf(v.x + v.w / 2.0f - kept.cx * w + swipe);
@@ -199,8 +205,8 @@ void app_draw(capk_app *a, capk_canvas *c)
     char info[64], name[40];
     snprintf(name, sizeof name, "%d/%d %s", kept.index + 1, N_IMAGES, images[kept.index].file);
     if (img.px)
-        snprintf(info, sizeof info, "%s %dx%d AT %d%%", images[kept.index].format, img.w, img.h,
-                 (int)lroundf(fit(a) * kept.zoom * 100));
+        snprintf(info, sizeof info, "%s %dx%d%s AT %d%%", images[kept.index].format, img.w, img.h,
+                 capk_anim_animated(anim) ? " ANIMATED" : "", (int)lroundf(fit(a) * kept.zoom * 100));
     else
         snprintf(info, sizeof info, "%s", images[kept.index].format);
     int room = theme_box(a).x - tx - m;

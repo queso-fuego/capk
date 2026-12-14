@@ -18,7 +18,7 @@ whose code is one C shared library. Every APK step is a small C program:
 Nothing is downloaded: no NDK, no SDK. `platform/lib/*.syms` lists the symbols each system
 library provides; `stubgen` turns each list into a stub `.so` that the linker resolves against,
 and the phone's real libraries are used at run time. No `crtbegin`/`crtend` or compiler-rt
-either: an app links only `libmain.so`'s own objects. The apps run on Android 11 (API 30) and
+either: an app links only `libmain.so`'s own objects. The apps run on Android 12 (API 31) and
 later.
 
 The example apps `apps/hello` and `apps/bounce` (tap to add a ball, drag to fling one),
@@ -54,7 +54,7 @@ text as a web address, or buzz. Each of those is a Java API, called from C throu
 ![pad](docs/pad.png)
 
 `apps/fetch` fetches an `http://` address on a worker thread and shows the body or the headers,
-scrolled by dragging; an image body shows as the picture. It follows redirects to other
+scrolled by dragging; an image body shows as the picture, played if animated. It follows redirects to other
 `http://` addresses; capk has no TLS, so for `https://` OPEN hands the address to the browser.
 
 ![fetch](docs/fetch.png)
@@ -104,9 +104,10 @@ silence. The first start asks for the microphone; if refused, it says so and sho
 
 ![tuner](docs/tuner.png)
 
-`apps/view` is an image viewer. Its four pictures, a JPEG, a PNG, a WebP and a GIF, are
-assets that Android's own decoder reads (`capk_image_decode`), and the app draws them scaled
-and blended over a checkerboard that shows through where they are see-through. An image
+`apps/view` is an image viewer. Its four pictures, a JPEG, a PNG, a WebP and an animated GIF,
+are assets that Android's own decoder reads (`capk_anim_open`, which plays the GIF). The app
+draws them scaled and blended over a checkerboard that shows through where they are
+see-through. An image
 starts fitted to the screen. Two fingers, a double tap, a mouse wheel or + and - zoom it, and
 a drag moves it. PREV and NEXT, or a swipe while it fits, go to the others.
 
@@ -290,7 +291,7 @@ What the runtime offers, and an app that shows each:
   the struct with a magic number that changes with its layout, and check it and the values
   after loading. `apps/timer`, `apps/calc` and `apps/snake` keep their state this way.
 - **Images**: `capk_image_decode(data, size, max_w, max_h, &img)` decodes PNG, JPEG, WebP,
-  GIF (its first frame), HEIF and whatever else the device can, through Android's
+  GIF, HEIF and whatever else the device can, through Android's
   `AImageDecoder`. The bytes can come from `capk_asset`, `capk_load` or an http body.
   - The image is a `capk_canvas` with premultiplied alpha in sRGB, turned upright by its EXIF
     orientation. `capk_image_free` frees it.
@@ -299,6 +300,11 @@ What the runtime offers, and an app that shows each:
   - `capk_image_draw(c, &img, x, y, w, h)` stretches it over that box (bilinear) and blends
     it by its alpha. Only what lands on the canvas costs time: about 6 ns a pixel on a
     Pixel 8.
+  - An animated GIF or WebP plays with `capk_anim_open(a, data, size, max_w, max_h)`, which
+    takes still images too. In `app_draw`, `capk_anim_frame(m)` gives the frame to draw. It
+    decodes the next frame in place when its time comes, and a timer asks for a redraw just
+    then, so the app keeps drawing on demand. In the background the animation waits.
+    `capk_anim_close` frees it.
   - Decoding runs on the main thread: a phone photo takes a moment. `apps/view` shows it
     all, and `apps/fetch` shows an image response. An app that never decodes does not link
     `libjnigraphics`.

@@ -1,4 +1,4 @@
-# libaaudio.so: symbols capk's platform headers declare (all present at API 30).
+# libaaudio.so: symbols capk's platform headers declare (all present at API 31).
 # One per line; data objects: NAME object SIZE
 AAudioStreamBuilder_delete
 AAudioStreamBuilder_openStream
