@@ -11,14 +11,16 @@
 
 typedef struct { float x, y, vx, vy, r; uint32_t color; } ball;
 
-static ball balls[MAX_BALLS];
-static int nballs;
-static unsigned rng = 12345;
+static struct {                        /* survives a restart: see capk_keep */
+    ball balls[MAX_BALLS];
+    int nballs;
+    unsigned rng;
+} kept = { .rng = 12345 };
 static float fx0, fy0, fx1, fy1;   /* current fling gesture */
 static int dragging;
 static int64_t fps_t0; static int fps_frames; static float fps; static float draw_ms;
 
-static unsigned rnd(void) { rng = rng * 1103515245u + 12345u; return rng >> 16; }
+static unsigned rnd(void) { kept.rng = kept.rng * 1103515245u + 12345u; return kept.rng >> 16; }
 
 static int64_t now_ns(void)
 {
@@ -29,12 +31,12 @@ static int64_t now_ns(void)
 
 static void spawn(capk_app *a, float x, float y, float vx, float vy)
 {
-    if (nballs == MAX_BALLS) {             /* recycle the oldest */
-        for (int i = 1; i < MAX_BALLS; i++) balls[i - 1] = balls[i];
-        nballs--;
+    if (kept.nballs == MAX_BALLS) {        /* recycle the oldest */
+        for (int i = 1; i < MAX_BALLS; i++) kept.balls[i - 1] = kept.balls[i];
+        kept.nballs--;
     }
     float unit = a->dpi / 160.0f;
-    ball *b = &balls[nballs++];
+    ball *b = &kept.balls[kept.nballs++];
     b->x = x; b->y = y; b->vx = vx; b->vy = vy;
     b->r = (12 + rnd() % 20) * unit;
     b->color = RGB(80 + rnd() % 176, 80 + rnd() % 176, 80 + rnd() % 176);
@@ -42,7 +44,8 @@ static void spawn(capk_app *a, float x, float y, float vx, float vy)
 
 void app_init(capk_app *a)
 {
-    LOGI("bounce: init");
+    LOGI("bounce: init%s", capk_keep(a, &kept, sizeof kept) ? ", restarted" : "");
+    if (kept.nballs < 0 || kept.nballs > MAX_BALLS) kept.nballs = 0;
     capk_animate(a, 1);
 }
 
@@ -51,8 +54,8 @@ static void step(capk_app *a, float dt, int w, int h)
     float unit = a->dpi / 160.0f;
     float g = 1500 * unit;                 /* px/s^2 */
     int top = a->safe_top, bottom = h - a->safe_bottom;
-    for (int i = 0; i < nballs; i++) {
-        ball *b = &balls[i];
+    for (int i = 0; i < kept.nballs; i++) {
+        ball *b = &kept.balls[i];
         b->vy += g * dt;
         b->x += b->vx * dt;
         b->y += b->vy * dt;
@@ -74,21 +77,23 @@ void app_draw(capk_app *a, capk_canvas *c)
     int bar = a->safe_top + 18 * s;
     char line[64];
 
-    if (!nballs)                           /* first frame: we know the size now */
+    if (!kept.nballs)                      /* first frame: we know the size now */
         for (int i = 0; i < 6; i++)
             spawn(a, c->w * (i + 1) / 7.0f, c->h / 3.0f, (float)((int)(rnd() % 800) - 400), 0);
     if (a->animating) step(a, a->dt, c->w, c->h);
 
     capk_clear(c, RGB(12, 14, 24));
     capk_rect(c, 0, c->h - a->safe_bottom, c->w, 2, RGB(60, 70, 100));
-    for (int i = 0; i < nballs; i++)
-        capk_circle(c, (int)balls[i].x, (int)balls[i].y, (int)balls[i].r, balls[i].color);
+    for (int i = 0; i < kept.nballs; i++) {
+        const ball *b = &kept.balls[i];
+        capk_circle(c, (int)b->x, (int)b->y, (int)b->r, b->color);
+    }
     if (dragging)
         capk_line(c, (int)fx0, (int)fy0, (int)fx1, (int)fy1, s, RGB(255, 255, 255));
 
     capk_rect(c, 0, 0, c->w, bar, a->animating ? RGB(40, 130, 90) : RGB(130, 60, 40));
     snprintf(line, sizeof line, "%s %2.0f FPS  DRAW %.1f MS  BALLS %d",
-             a->animating ? "RUN" : "PAUSED", fps, draw_ms, nballs);
+             a->animating ? "RUN" : "PAUSED", fps, draw_ms, kept.nballs);
     int fs = s;
     while (fs > 1 && capk_text_width(fs, line) > c->w - 8 * s) fs--;
     capk_text(c, 4 * s, a->safe_top + 5 * s, fs, RGB(255, 255, 255), line);

@@ -4,8 +4,9 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
 
 ## Features
 - [x] **Assets**: pack `apps/NAME/assets/` into the APK; `capk_asset()` reads one.
-- [ ] **Saving state**: `capk_save()` / `capk_load()` (files in `internalDataPath`) are done.
-      Still to do: `onSaveInstanceState` and the `savedState` that `onCreate` receives.
+- [x] **Saving state**: `capk_save()` / `capk_load()` for files in `internalDataPath`, and
+      `capk_keep()` for a struct kept across a restart (`onSaveInstanceState` and the
+      `savedState` that `onCreate` receives); hello, bounce, tilt, keys and fetch use it.
 - [x] **Sound with AAudio**: `platform/include/aaudio/AAudio.h`, `libaaudio.syms`, and
       `capk_audio_start()` in the runtime. Waydroid plays sound when pulseaudio is installed
       (`scripts/waydroid.sh`), but only the phone gives the low-latency path. Later: audio input

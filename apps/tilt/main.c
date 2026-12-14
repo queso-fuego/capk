@@ -9,9 +9,11 @@
 #define MAX_MARBLES 40
 
 typedef struct { float x, y, vx, vy, r; uint32_t color; } marble;
-static marble m[MAX_MARBLES];
-static int n;
-static unsigned rng = 2024;
+static struct {                        /* survives a restart: see capk_keep */
+    marble marbles[MAX_MARBLES];
+    int count, seeded;
+    unsigned rng;
+} kept = { .rng = 2024 };
 
 static int have_sensor;
 static float tilt_x, tilt_y;           /* the board's slope as gravity along the screen, m/s^2 */
@@ -23,7 +25,7 @@ static float down_x, down_y, touch_x, touch_y;
 static int64_t down_ns;
 
 static float density(capk_app *a) { return (float)a->dpi / 160; }   /* pixels per dp */
-static unsigned rnd(void) { rng = rng * 1103515245u + 12345u; return rng >> 16; }
+static unsigned rnd(void) { kept.rng = kept.rng * 1103515245u + 12345u; return kept.rng >> 16; }
 
 /* ------------------------------------------------------------------ layout */
 
@@ -43,15 +45,15 @@ static capk_box clear_box(capk_app *a)
 
 static void add(capk_app *a, float x, float y)
 {
-    if (n == MAX_MARBLES) {             /* recycle the oldest */
-        for (int i = 1; i < n; i++) m[i - 1] = m[i];
-        n--;
+    if (kept.count == MAX_MARBLES) {    /* recycle the oldest */
+        for (int i = 1; i < kept.count; i++) kept.marbles[i - 1] = kept.marbles[i];
+        kept.count--;
     }
     static const uint32_t colors[] = {
         RGB(230, 70, 60), RGB(250, 170, 40), RGB(240, 220, 70), RGB(80, 190, 90),
         RGB(60, 150, 230), RGB(150, 90, 210), RGB(235, 235, 235)
     };
-    marble *k = &m[n++];
+    marble *k = &kept.marbles[kept.count++];
     k->r = (14 + rnd() % 10) * density(a);
     k->x = x; k->y = y; k->vx = k->vy = 0;
     k->color = colors[rnd() % (sizeof colors / sizeof *colors)];
@@ -62,8 +64,8 @@ static void step(capk_app *a, float dt)
     /* 9.8 m/s^2 of slope -> about 2500 dp/s^2: a full tilt crosses the screen in under 1 s */
     const float accel = 250 * density(a), drag = expf(-0.7f * dt), wall_bounce = 0.45f, bounce = 0.8f;
     float x0 = 0, x1 = (float)a->width, y0 = (float)top(a), y1 = (float)bottom(a);
-    for (int i = 0; i < n; i++) {
-        marble *k = &m[i];
+    for (int i = 0; i < kept.count; i++) {
+        marble *k = &kept.marbles[i];
         k->vx = (k->vx + tilt_x * accel * dt) * drag;
         k->vy = (k->vy + tilt_y * accel * dt) * drag;
         k->x += k->vx * dt;
@@ -75,9 +77,9 @@ static void step(capk_app *a, float dt)
     }
     /* marble against marble: push apart, then exchange momentum along the line between them
        (mass proportional to area) */
-    for (int i = 0; i < n; i++)
-        for (int j = i + 1; j < n; j++) {
-            marble *p = &m[i], *q = &m[j];
+    for (int i = 0; i < kept.count; i++)
+        for (int j = i + 1; j < kept.count; j++) {
+            marble *p = &kept.marbles[i], *q = &kept.marbles[j];
             float dx = q->x - p->x, dy = q->y - p->y, d2 = dx * dx + dy * dy, rr = p->r + q->r;
             if (d2 >= rr * rr || d2 == 0) continue;
             float d = sqrtf(d2), nx = dx / d, ny = dy / d;
@@ -110,6 +112,8 @@ void app_init(capk_app *a)
 {
     have_sensor = capk_sensor_start(a, ASENSOR_TYPE_ACCELEROMETER, 1000000 / 60, on_accel) == 0;
     tilt_x = tilt_y = 0;
+    if (capk_keep(a, &kept, sizeof kept) && (kept.count < 0 || kept.count > MAX_MARBLES))
+        kept.count = 0;
     capk_animate(a, 1);
 }
 
@@ -128,9 +132,8 @@ static void draw_marble(capk_canvas *c, const marble *k)
 
 void app_draw(capk_app *a, capk_canvas *c)
 {
-    static int seeded;
-    if (!seeded) {                                     /* a first handful, in the middle */
-        seeded = 1;
+    if (!kept.seeded) {                                /* a first handful, in the middle */
+        kept.seeded = 1;
         for (int i = 0; i < 8; i++)
             add(a, c->w / 2.0f + (float)(i % 4 - 1.5f) * 60 * density(a),
                 (top(a) + bottom(a)) / 2.0f + (float)(i / 4 - 0.5f) * 60 * density(a));
@@ -154,8 +157,8 @@ void app_draw(capk_app *a, capk_canvas *c)
         capk_line(c, cx, cy, (int)touch_x, (int)touch_y, th, RGB(70, 100, 85));
         capk_circle(c, cx, cy, capk_dp(a, 6), RGB(70, 100, 85));
     }
-    for (int i = 0; i < n; i++) draw_marble(c, &m[i]);
-    if (!n) {
+    for (int i = 0; i < kept.count; i++) draw_marble(c, &kept.marbles[i]);
+    if (!kept.count) {
         const char *hint = "TAP TO ADD A MARBLE";
         capk_text(c, (c->w - capk_text_width(s, hint)) / 2, (top(a) + bottom(a)) / 2, s,
                   RGB(120, 150, 130), hint);
@@ -183,7 +186,7 @@ int app_input(capk_app *a, const AInputEvent *e)
     float x = AMotionEvent_getX(e, idx), y = AMotionEvent_getY(e, idx);
     switch (action & AMOTION_EVENT_ACTION_MASK) {
     case AMOTION_EVENT_ACTION_DOWN: {
-        if (capk_inside(clear_box(a), x, y)) { n = 0; break; }
+        if (capk_inside(clear_box(a), x, y)) { kept.count = 0; break; }
         if (y < top(a)) break;
         if (have_sensor) { add(a, x, y); break; }
         touching = 1; dragging = 0;

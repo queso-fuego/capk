@@ -25,6 +25,14 @@ static int frame_posted;      /* a choreographer callback is outstanding */
 static int64_t last_frame_ns;
 static intptr_t frame_gen;    /* bumped per activity: stale callbacks are ignored */
 static void (*lifecycle_hooks[4])(int resumed);
+static void *keep_ptr;        /* capk_keep's struct */
+static size_t keep_size;
+static void *saved_copy;      /* the state onCreate received, until capk_keep takes it */
+static size_t saved_copy_size;
+
+#define KEEP_MAGIC 0x6b706163u  /* "capk" */
+#define KEEP_MAX (256 << 10)
+typedef struct { uint32_t magic, size; } keep_header;
 
 void capk__on_lifecycle(void (*fn)(int resumed))
 {
@@ -166,6 +174,44 @@ static void onPause(ANativeActivity *a)
     run_lifecycle_hooks(0);
 }
 
+/* the state to keep, with a header so a restart can tell it is the struct it expects. The
+   activity frees what this returns. */
+static void *onSaveInstanceState(ANativeActivity *a, size_t *out_size)
+{
+    *out_size = 0;
+    if (a != app.activity || !keep_ptr) return NULL;
+    keep_header h = { KEEP_MAGIC, (uint32_t)keep_size };
+    unsigned char *d = malloc(sizeof h + keep_size);
+    if (!d) { LOGE("no memory to save the state"); return NULL; }
+    memcpy(d, &h, sizeof h);
+    memcpy(d + sizeof h, keep_ptr, keep_size);
+    *out_size = sizeof h + keep_size;
+    LOGI("onSaveInstanceState: %zu bytes", keep_size);
+    return d;
+}
+
+int capk_keep(capk_app *a, void *state, size_t size)
+{
+    (void)a;
+    keep_ptr = NULL;
+    keep_size = 0;
+    if (!state || !size || size > KEEP_MAX) {
+        LOGE("capk_keep: %zu bytes is not a size it keeps (1 to %d)", size, KEEP_MAX);
+        return 0;
+    }
+    keep_ptr = state;
+    keep_size = size;
+    if (!saved_copy) return 0;
+    keep_header h;
+    memcpy(&h, saved_copy, sizeof h);
+    int ok = h.magic == KEEP_MAGIC && h.size == size && saved_copy_size == sizeof h + size;
+    if (ok) memcpy(state, (unsigned char *)saved_copy + sizeof h, size);
+    else LOGE("capk_keep: the saved state does not fit a %zu-byte struct: not restored", size);
+    free(saved_copy);
+    saved_copy = NULL;
+    return ok;
+}
+
 /* the redraw pipe stays: it belongs to the process, and another instance may be current */
 static void onDestroy(ANativeActivity *a) { (void)a; LOGI("onDestroy"); }
 
@@ -244,14 +290,21 @@ static void onConfigurationChanged(ANativeActivity *a)
 __attribute__((visibility("default")))
 void ANativeActivity_onCreate(ANativeActivity *activity, void *saved, size_t saved_size)
 {
-    (void)saved; (void)saved_size;
-    LOGI("onCreate (sdk %d)", activity->sdkVersion);
+    LOGI("onCreate (sdk %d)%s", activity->sdkVersion, saved_size ? ", restarting" : "");
     memset(&app, 0, sizeof app);
     frame_gen++;
     frame_posted = 0;
     last_frame_ns = 0;
     redraw_pending = 0;
     app.activity = activity;
+    keep_ptr = NULL;              /* app_init calls capk_keep again */
+    keep_size = 0;
+    free(saved_copy);             /* the saved state is only valid during this call: copy it */
+    saved_copy = NULL;
+    if (saved && saved_size >= sizeof(keep_header) && (saved_copy = malloc(saved_size))) {
+        memcpy(saved_copy, saved, saved_size);
+        saved_copy_size = saved_size;
+    }
 
     ANativeActivityCallbacks *cb = activity->callbacks;
     cb->onStart = onStart;
@@ -259,6 +312,7 @@ void ANativeActivity_onCreate(ANativeActivity *activity, void *saved, size_t sav
     cb->onPause = onPause;
     cb->onStop = onStop;
     cb->onDestroy = onDestroy;
+    cb->onSaveInstanceState = onSaveInstanceState;
     cb->onWindowFocusChanged = onWindowFocusChanged;
     cb->onNativeWindowCreated = onNativeWindowCreated;
     cb->onNativeWindowResized = onNativeWindowResized;
@@ -284,4 +338,6 @@ void ANativeActivity_onCreate(ANativeActivity *activity, void *saved, size_t sav
     if (app.dpi <= 0 || app.dpi == ACONFIGURATION_DENSITY_NONE) app.dpi = 160;
     app.safe_top = app.safe_bottom = 48 * app.dpi / 160;
     app_init(&app);
+    free(saved_copy);             /* not taken by capk_keep */
+    saved_copy = NULL;
 }

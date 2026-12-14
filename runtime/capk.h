@@ -4,7 +4,7 @@
  * No android_native_app_glue, no threads: everything runs on the activity's
  * main thread, driven by its ALooper. The app provides three functions:
  *
- *   void app_init(capk_app *a);                       once, at onCreate
+ *   void app_init(capk_app *a);                       at each onCreate
  *   void app_draw(capk_app *a, capk_canvas *c);       when a redraw is needed
  *   int  app_input(capk_app *a, const AInputEvent *e) return 1 if handled
  *
@@ -99,6 +99,18 @@ const char *capk_text_wrap(capk_canvas *c, capk_box b, int scale, uint32_t color
 void *capk_asset(capk_app *a, const char *name, size_t *size);
 void *capk_load(capk_app *a, const char *name, size_t *size);
 int   capk_save(capk_app *a, const char *name, const void *data, size_t size);
+
+/* state kept across a restart (runtime/capk.c). Android may stop an app in the background,
+   process and all, and start it again when the user comes back, expecting it to look as it
+   did; it also recreates the activity on some changes (dark mode, language). Put what should
+   survive in one struct with no pointers in it, and call capk_keep(a, &state, sizeof state)
+   from app_init: the runtime copies the struct out whenever Android saves the activity's
+   state, and capk_keep copies it back in on a restart. It returns 1 if it did (the struct
+   holds what was saved), or 0 if there was nothing to restore (a fresh start, or saved state
+   of another size, from another build). Keep it small: Android holds it in memory and passes
+   it between processes; more than 256 KiB is refused. Data that must outlive the app being
+   closed for good belongs in a file (capk_save). */
+int   capk_keep(capk_app *a, void *state, size_t size);
 
 /* audio (runtime/audio.c): one AAudio output stream of interleaved float samples, low
    latency. It plays while the activity is resumed (stopped on pause, started again on

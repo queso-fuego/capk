@@ -196,6 +196,13 @@ Files in the app's `assets/` directory go into the APK; `capk_asset(a, "name", &
 one. `capk_load` and `capk_save` read and write files in the app's private data directory
 (the save is atomic). `apps/paint` uses all three.
 
+Android stops apps in the background, process and all, and starts them again when the user
+comes back, expecting them to look as they did. For that, put the state in one struct with no
+pointers in it and call `capk_keep(a, &state, sizeof state)` in `app_init`: the runtime saves
+the struct when Android asks (`onSaveInstanceState`), and `capk_keep` copies it back after a
+restart, returning 1. `apps/tilt` keeps its marbles this way and `apps/fetch` its address
+and scroll position. Test it with Home, then `adb shell am kill PACKAGE`, then the launcher.
+
 `capk_audio_start(a, channels, fill, user)` opens a low-latency AAudio stream; `fill` writes
 float samples on AAudio's own thread. The runtime stops the stream on pause, starts it on
 resume, and reopens it when the output device changes. `apps/keys` shows how to share state

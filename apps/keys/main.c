@@ -31,7 +31,8 @@ static const char *wave_names[NWAVES] = {"SINE", "TRI", "SQUARE", "SAW"};
    speaker) favours; a sine has none */
 static const float wave_gain[NWAVES] = {0.45f, 0.45f, 0.2f, 0.25f};
 static int owner[VOICES], held_note[VOICES];
-static int wave = TRIANGLE, octave = 3, rate;   /* lowest key: C(octave) = MIDI 12 * (octave + 1) */
+static struct { int wave, octave; } kept = { TRIANGLE, 3 };  /* survives a restart: capk_keep */
+static int rate;                        /* lowest key: C(octave) = MIDI 12 * (octave + 1) */
 
 /* ------------------------------------------------------------------ audio thread */
 
@@ -156,8 +157,13 @@ static int is_held(int note)
 
 void app_init(capk_app *a)
 {
+    if (capk_keep(a, &kept, sizeof kept)
+        && (kept.wave < 0 || kept.wave >= NWAVES || kept.octave < 1 || kept.octave > 6)) {
+        kept.wave = TRIANGLE;
+        kept.octave = 3;
+    }
     for (int v = 0; v < VOICES; v++) { owner[v] = FREE; PUT(&ctl[v].gate, 0); }
-    PUT(&wave_ctl, wave);
+    PUT(&wave_ctl, kept.wave);
     rate = capk_audio_start(a, 2, fill, NULL);
     LOGI("keys: audio %s", rate > 0 ? "on" : "unavailable");
 }
@@ -201,7 +207,7 @@ static int white_x(capk_app *a, int i) { return i * a->width / nwhite(a); }
 static int white_note(int i)
 {
     static const int off[7] = {0, 2, 4, 5, 7, 9, 11};
-    return 12 * (octave + 1) + 12 * (i / 7) + off[i % 7];
+    return 12 * (kept.octave + 1) + 12 * (i / 7) + off[i % 7];
 }
 static int has_black(capk_app *a, int i)      /* a black key between white keys i and i+1 */
 {
@@ -230,8 +236,8 @@ static int hit(capk_app *a, int x, int y)
     return HIT_NONE;
 }
 
-static void set_octave(int o) { if (o >= 1 && o <= 6) octave = o; }
-static void set_wave(int w) { wave = w; PUT(&wave_ctl, w); }
+static void set_octave(int o) { if (o >= 1 && o <= 6) kept.octave = o; }
+static void set_wave(int w) { kept.wave = w; PUT(&wave_ctl, w); }
 
 /* ------------------------------------------------------------------ draw */
 
@@ -249,10 +255,10 @@ void app_draw(capk_app *a, capk_canvas *c)
     capk_text(c, m, status_y(a), s, rate > 0 ? RGB(150, 160, 180) : RGB(230, 90, 80), line);
 
     for (int i = 0; i < NWAVES; i++)
-        capk_button(c, wave_box(a, i), s, i == wave ? ON : BUTTON, FG, wave_names[i]);
+        capk_button(c, wave_box(a, i), s, i == kept.wave ? ON : BUTTON, FG, wave_names[i]);
     capk_button(c, oct_box(a, 0), s, BUTTON, FG, "OCT -");
     capk_button(c, oct_box(a, 2), s, BUTTON, FG, "OCT +");
-    snprintf(line, sizeof line, "C%d", octave);
+    snprintf(line, sizeof line, "C%d", kept.octave);
     capk_text_center(c, oct_box(a, 1), s, FG, line);
 
     /* the selected wave, two periods, in the space above the keys (if there is any) */
@@ -262,7 +268,7 @@ void app_draw(capk_app *a, capk_canvas *c)
         int thick = capk_dp(a, 3);
         for (int i = 0; i <= w; i += 2) {
             float t = (float)i * 2 / (float)w;
-            int x = 2 * m + i, y = mid_y - (int)(amp * osc(wave, t - (int)t, 2.0f / (float)w));
+            int x = 2 * m + i, y = mid_y - (int)(amp * osc(kept.wave, t - (int)t, 2.0f / (float)w));
             if (i) capk_line(c, px, py, x, y, thick, ON);
             px = x;
             py = y;
@@ -303,8 +309,8 @@ static int motion(capk_app *a, const AInputEvent *e)
     case AMOTION_EVENT_ACTION_POINTER_DOWN: {
         int h = hit(a, (int)AMotionEvent_getX(e, idx), (int)AMotionEvent_getY(e, idx));
         if (h >= HIT_WAVE) set_wave(h - HIT_WAVE);
-        else if (h == HIT_OCT_DOWN) set_octave(octave - 1);
-        else if (h == HIT_OCT_UP) set_octave(octave + 1);
+        else if (h == HIT_OCT_DOWN) set_octave(kept.octave - 1);
+        else if (h == HIT_OCT_UP) set_octave(kept.octave + 1);
         else if (h != HIT_NONE) press(id, h);
         break;
     }
@@ -338,7 +344,7 @@ static int key(const AInputEvent *e)
     }
     char ch = (char)('a' + code - AKEYCODE_A);
     if (ch == 'z' || ch == 'x') {
-        if (down && !AKeyEvent_getRepeatCount(e)) set_octave(octave + (ch == 'x' ? 1 : -1));
+        if (down && !AKeyEvent_getRepeatCount(e)) set_octave(kept.octave + (ch == 'x' ? 1 : -1));
         return 1;
     }
     const char *p = strchr(piano, ch);

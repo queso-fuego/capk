@@ -2,12 +2,12 @@
 #include "capk.h"
 #include <stdio.h>
 
-static int taps, tx = -1, ty = -1, down;
+static struct { int taps; } kept;      /* survives a restart: see capk_keep */
+static int tx = -1, ty = -1, down;
 
 void app_init(capk_app *a)
 {
-    (void)a;
-    LOGI("hello from C!");
+    LOGI("hello from C!%s", capk_keep(a, &kept, sizeof kept) ? " (restarted)" : "");
 }
 
 void app_draw(capk_app *a, capk_canvas *c)
@@ -26,7 +26,7 @@ void app_draw(capk_app *a, capk_canvas *c)
     capk_text(c, 4 * s, y, s, RGB(200, 200, 200), line);
     snprintf(line, sizeof line, "DENSITY %d DPI", a->dpi);
     capk_text(c, 4 * s, y + 12 * s, s, RGB(200, 200, 200), line);
-    snprintf(line, sizeof line, "TAPS: %d", taps);
+    snprintf(line, sizeof line, "TAPS: %d", kept.taps);
     capk_text(c, 4 * s, y + 24 * s, s, RGB(200, 200, 200), line);
     if (tx >= 0) {
         snprintf(line, sizeof line, "TOUCH %d,%d", tx, ty);
@@ -47,7 +47,7 @@ int app_input(capk_app *a, const AInputEvent *e)
     int action = AMotionEvent_getAction(e) & AMOTION_EVENT_ACTION_MASK;
     tx = (int)AMotionEvent_getX(e, 0);
     ty = (int)AMotionEvent_getY(e, 0);
-    if (action == AMOTION_EVENT_ACTION_DOWN) { down = 1; taps++; }
+    if (action == AMOTION_EVENT_ACTION_DOWN) { down = 1; kept.taps++; }
     if (action == AMOTION_EVENT_ACTION_UP || action == AMOTION_EVENT_ACTION_CANCEL) down = 0;
     capk_redraw(a);
     return 1;

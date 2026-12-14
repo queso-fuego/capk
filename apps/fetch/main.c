@@ -11,14 +11,19 @@
 #define MAX_SHOWN (256 << 10)           /* bytes of a body to show */
 #define MAX_REDIRECTS 5
 
-static char url[MAX_URL] = "http://example.com/";
+static struct {                        /* survives a restart: see capk_keep */
+    char url[MAX_URL];
+    int fetched;                        /* GO was tapped: fetch the page again on a restart */
+    int show_headers;
+    int scroll;                         /* lines scrolled past */
+} kept = { "http://example.com/", 0, 0, 0 };
 static size_t url_len;
-static int keyboard_up, show_headers;
+static int keyboard_up;
 static unsigned gen;                    /* the request whose response is wanted */
 static int loading, redirects;
 static char status[200] = "TAP GO TO FETCH THE ADDRESS";
 static char *body, *headers;            /* what is shown, cleaned up for the 5x7 font */
-static int scroll;                      /* lines scrolled past */
+static int restored_scroll;             /* where to scroll when the page comes back */
 static int total_lines, lines_width = -1;
 static float drag_y;
 static int drag_lines, dragging;
@@ -86,9 +91,9 @@ static void on_response(capk_app *a, void *user, const capk_http_response *r)
             snprintf(where, sizeof where, "%s", full);
         }
         if (!strncmp(where, "http://", 7) && redirects++ < MAX_REDIRECTS) {
-            snprintf(url, sizeof url, "%s", where);
-            url_len = strlen(url);
-            fetch(a, url);
+            snprintf(kept.url, sizeof kept.url, "%s", where);
+            url_len = strlen(kept.url);
+            fetch(a, kept.url);
             return;
         }
     }
@@ -96,7 +101,8 @@ static void on_response(capk_app *a, void *user, const capk_http_response *r)
     free(body); free(headers);
     body = clean(r->body, r->size);
     headers = clean(r->headers, strlen(r->headers));
-    scroll = 0;
+    kept.scroll = restored_scroll;      /* 0 but on a restart */
+    restored_scroll = 0;
     lines_width = -1;
     if (r->error) {
         snprintf(status, sizeof status, "%s", r->error);
@@ -129,15 +135,16 @@ static void fetch(capk_app *a, const char *address)
 static void go(capk_app *a)
 {
     if (!url_len) { snprintf(status, sizeof status, "TYPE AN ADDRESS FIRST"); capk_redraw(a); return; }
-    if (!strstr(url, "://")) {                      /* "example.com" means http://example.com */
-        memmove(url + 7, url, url_len + 1 < MAX_URL - 7 ? url_len + 1 : MAX_URL - 8);
-        memcpy(url, "http://", 7);
-        url[MAX_URL - 1] = 0;
-        url_len = strlen(url);
+    if (!strstr(kept.url, "://")) {                 /* "example.com" means http://example.com */
+        memmove(kept.url + 7, kept.url, url_len + 1 < MAX_URL - 7 ? url_len + 1 : MAX_URL - 8);
+        memcpy(kept.url, "http://", 7);
+        kept.url[MAX_URL - 1] = 0;
+        url_len = strlen(kept.url);
     }
     if (keyboard_up) { keyboard_up = 0; capk_keyboard(a, 0, NULL); }
     redirects = 0;
-    fetch(a, url);
+    kept.fetched = 1;
+    fetch(a, kept.url);
 }
 
 /* ------------------------------------------------------------------ editing the address */
@@ -146,9 +153,9 @@ static void insert(capk_app *a, const char *s)
 {
     for (; *s; s++) {
         if (*s == '\n') { go(a); return; }          /* enter on the keyboard */
-        if (url_len + 1 < MAX_URL && (unsigned char)*s >= 32) url[url_len++] = *s;
+        if (url_len + 1 < MAX_URL && (unsigned char)*s >= 32) kept.url[url_len++] = *s;
     }
-    url[url_len] = 0;
+    kept.url[url_len] = 0;
     capk_redraw(a);
 }
 
@@ -157,8 +164,8 @@ static void on_text(capk_app *a, const char *utf8) { insert(a, utf8); }
 static void delete_char(capk_app *a)
 {
     if (!url_len) return;
-    do url_len--; while (url_len && ((unsigned char)url[url_len] & 0xc0) == 0x80);
-    url[url_len] = 0;
+    do url_len--; while (url_len && ((unsigned char)kept.url[url_len] & 0xc0) == 0x80);
+    kept.url[url_len] = 0;
     capk_redraw(a);
 }
 
@@ -166,8 +173,15 @@ static void delete_char(capk_app *a)
 
 void app_init(capk_app *a)
 {
-    (void)a;
-    url_len = strlen(url);
+    if (capk_keep(a, &kept, sizeof kept)) {
+        kept.url[MAX_URL - 1] = 0;
+        if (kept.fetched) {                     /* the page was not kept: fetch it again */
+            restored_scroll = kept.scroll;
+            redirects = 0;
+            fetch(a, kept.url);
+        }
+    }
+    url_len = strlen(kept.url);
 }
 
 /* the text after n wrapped lines */
@@ -193,8 +207,8 @@ void app_draw(capk_app *a, capk_canvas *c)
     capk_rect(c, u.x, u.y, u.w, u.h, keyboard_up ? RGB(255, 255, 255) : RGB(250, 251, 253));
     capk_rect(c, u.x, u.y + u.h - capk_dp(a, 2), u.w, capk_dp(a, 2),
               keyboard_up ? RGB(50, 90, 170) : RGB(190, 196, 206));
-    int fit = in.w / (6 * s) - 1, n = capk_text_width(1, url) / 6;
-    const char *shown = url;
+    int fit = in.w / (6 * s) - 1, n = capk_text_width(1, kept.url) / 6;
+    const char *shown = kept.url;
     for (; n > fit; n--) capk_utf8_next(&shown);
     int ty = u.y + (u.h - 7 * s) / 2;
     capk_text(c, in.x, ty, s, RGB(30, 30, 30), shown);
@@ -203,14 +217,14 @@ void app_draw(capk_app *a, capk_canvas *c)
 
     uint32_t bg = RGB(205, 210, 220), fg = RGB(30, 30, 30);
     capk_button(c, button(a, 0), s, RGB(50, 90, 170), RGB(255, 255, 255), "GO");
-    capk_button(c, button(a, 1), s, bg, fg, show_headers ? "BODY" : "HEADERS");
+    capk_button(c, button(a, 1), s, bg, fg, kept.show_headers ? "BODY" : "HEADERS");
     capk_button(c, button(a, 2), s, bg, fg, "OPEN");
     capk_text_wrap(c, status_box(a), s, RGB(70, 76, 90), status, NULL, NULL);
 
     /* the response, scrolled */
     capk_box t = text_box(a);
     capk_rect(c, t.x, t.y, t.w, t.h, RGB(255, 255, 255));
-    const char *text = show_headers ? headers : body;
+    const char *text = kept.show_headers ? headers : body;
     if (!text) return;
     capk_box tin = capk_inset(t, capk_dp(a, 4));
     if (lines_width != tin.w) {                    /* count the lines once per text and width */
@@ -221,14 +235,14 @@ void app_draw(capk_app *a, capk_canvas *c)
         lines_width = tin.w;
     }
     int max_scroll = total_lines - visible_lines(a) + 1;
-    if (scroll > max_scroll) scroll = max_scroll;
-    if (scroll < 0) scroll = 0;
+    if (kept.scroll > max_scroll) kept.scroll = max_scroll;
+    if (kept.scroll < 0) kept.scroll = 0;
     if (!*text) { capk_text(c, tin.x, tin.y, s, RGB(150, 150, 155), "(EMPTY)"); return; }
-    capk_text_wrap(c, tin, s, RGB(30, 30, 30), skip_lines(tin, s, text, scroll), NULL, NULL);
+    capk_text_wrap(c, tin, s, RGB(30, 30, 30), skip_lines(tin, s, text, kept.scroll), NULL, NULL);
     if (total_lines > visible_lines(a)) {          /* a scroll bar */
         int h = t.h * visible_lines(a) / total_lines, w = capk_dp(a, 3);
         if (h < capk_dp(a, 16)) h = capk_dp(a, 16);
-        int y = t.y + (t.h - h) * scroll / (max_scroll > 0 ? max_scroll : 1);
+        int y = t.y + (t.h - h) * kept.scroll / (max_scroll > 0 ? max_scroll : 1);
         capk_rect(c, t.x + t.w - w, y, w, h, RGB(160, 166, 178));
     }
 }
@@ -238,8 +252,8 @@ void app_draw(capk_app *a, capk_canvas *c)
 static void press(capk_app *a, int i)
 {
     if (i == 0) go(a);
-    else if (i == 1) { show_headers = !show_headers; scroll = 0; lines_width = -1; }
-    else if (capk_open_url(a, url)) capk_toast(a, "No app opens that address");
+    else if (i == 1) { kept.show_headers = !kept.show_headers; kept.scroll = 0; lines_width = -1; }
+    else if (capk_open_url(a, kept.url)) capk_toast(a, "No app opens that address");
     capk_redraw(a);
 }
 
@@ -273,11 +287,11 @@ int app_input(capk_app *a, const AInputEvent *e)
         }
         for (int i = 0; i < 3; i++)
             if (capk_inside(button(a, i), x, y)) { press(a, i); return 1; }
-        if (capk_inside(text_box(a), x, y)) { dragging = 1; drag_y = y; drag_lines = scroll; }
+        if (capk_inside(text_box(a), x, y)) { dragging = 1; drag_y = y; drag_lines = kept.scroll; }
         return 1;
     }
     if (action == AMOTION_EVENT_ACTION_MOVE && dragging) {
-        scroll = drag_lines - (int)((y - drag_y) / (CAPK_LINE * scale(a)));
+        kept.scroll = drag_lines - (int)((y - drag_y) / (CAPK_LINE * scale(a)));
         capk_redraw(a);                            /* app_draw clamps it */
         return 1;
     }
