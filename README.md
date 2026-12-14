@@ -70,6 +70,8 @@ and through the phone's sleep. Away from the app, what runs shows as a notificat
 clock the system keeps going, a status bar chip on Android 16+. When the countdown ends in
 the background, an alert notification rings, and on the lock screen opens the app.
 
+![timer](docs/timer.png)
+
 ![the timer in the status bar](docs/timer-chip.png)
 
 `apps/calc` is a calculator in decimal, hexadecimal and binary. You type an expression, with
@@ -80,8 +82,6 @@ CPU does, with AND, OR, XOR, NOT, MOD and shifts. Under the value are its DEC, H
 forms; tap one to copy it. A hardware keyboard works too, with Ctrl+C and Ctrl+V.
 
 ![calc](docs/calc.png)
-
-![timer](docs/timer.png)
 
 Each app draws its own launcher icon in C (`icon.c`), at build time:
 
@@ -220,90 +220,94 @@ the runtime answers F12 by logging the screen size, the insets and each button t
 drew. About 80 seconds on Waydroid.
 
 ## New app
-Create `apps/NAME/{Makefile,AndroidManifest.xml,main.c}` (copy hello), implement
-`app_init`, `app_draw`, `app_input` (see `runtime/capk.h`). Drawing is on demand
-(`capk_redraw`); for animation call `capk_animate(a, 1)` and `app_draw` runs every vsync
-(AChoreographer), with `a->dt` = seconds since the last frame. `apps/bounce` is an example.
+1. Create `apps/NAME/{Makefile,AndroidManifest.xml,main.c}`: copy `apps/hello`.
+2. Implement `app_init`, `app_draw` and `app_input` (see `runtime/capk.h`).
+3. Drawing is on demand: call `capk_redraw` when something changes. For animation, call
+   `capk_animate(a, 1)`: `app_draw` then runs every vsync (AChoreographer), with `a->dt` the
+   seconds since the last frame. `apps/bounce` is an example.
 
-`runtime/ui.c` has the pieces the apps share: `capk_dp` (dp to pixels), a `capk_box` type with
-`capk_inside` for hit-testing, `capk_cell` (the i-th of n cells across a row),
-`capk_button`, `capk_text_center` and `capk_text_right`, `capk_text_fit` (the largest scale at
-which text fits a width), and `capk_text_wrap` (word-wrapped text in a box, which reports where a
-cursor goes). It keeps no state: work out the boxes from the screen size when
-drawing and again when a touch comes in. `capk_text` takes UTF-8 and draws a hollow box for
-what the 5x7 font lacks. `apps/pad` and `apps/keys` show the pattern.
+What the runtime offers, and an app that shows each:
 
-Files in the app's `assets/` directory go into the APK; `capk_asset(a, "name", &size)` reads
-one. `capk_load` and `capk_save` read and write files in the app's private data directory
-(the save is atomic). `apps/paint` uses all three.
-
-Android stops apps in the background, process and all, and starts them again when the user
-comes back, expecting them to look as they did. For that, put the state in one struct with no
-pointers in it and call `capk_keep(a, &state, sizeof state)` in `app_init`: the runtime saves
-the struct when Android asks (`onSaveInstanceState`), and `capk_keep` copies it back after a
-restart, returning 1. `apps/tilt` keeps its marbles this way and `apps/fetch` its address
-and scroll position. Test it with Home, then `adb shell am kill PACKAGE`, then the launcher.
-What must outlive the app being closed, like `apps/timer`'s running clocks, goes in a file
-instead.
-
-To wake up later without drawing, add a file descriptor to the main thread's looper:
-`ALooper_addFd(ALooper_forThread(), fd, ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, cb, NULL)`.
-A `timerfd` (`<sys/timerfd.h>`) on `CLOCK_BOOTTIME` makes a timer that also counts while the
-phone sleeps; `apps/timer` uses one for its countdown and one for its ring.
-
-Once the app leaves the screen, Android freezes its process within a minute or so, and its
-looper waits too. `capk_wake_at(a, when)` sets an exact alarm that thaws the process at `when`,
-so a timerfd due then runs on time. With no Java code the app has no receiver of its own, so
-the alarm's broadcast goes to a framework class that ignores it,
-`android.appwidget.AppWidgetProvider`, declared as a `<receiver>` in the manifest: the
-broadcast is what wakes the app. A process that Android killed meanwhile stays down, and so
-does its native code, until the user opens the app again. An alarm cannot open the app
-either: Android 13+ blocks activity starts from the background, except a notification's
-full-screen intent, which the system sends.
-
-`capk_on_lifecycle(fn)` calls `fn(1)` at each resume and `fn(0)` at each pause, for work to do
-when the app comes and goes. The process can also outlive its activity (Back closes it): then
-`a->activity` is NULL, files still work, and so do notifications.
-
-`capk_audio_start(a, channels, fill, user)` opens a low-latency AAudio stream; `fill` writes
-float samples on AAudio's own thread. The runtime stops the stream on pause, starts it on
-resume, and reopens it when the output device changes. `apps/keys` shows how to share state
-with the audio thread. An app that never calls it does not link `libaaudio`.
-
-`capk_sensor_start(a, ASENSOR_TYPE_ACCELEROMETER, period_us, fn)` calls `fn` with each sensor
-event on the main thread, only while the app is resumed (the sensor is off while paused). It
-returns -1 if the device has no such sensor. `<android/sensor.h>` follows the NDK, except that
-C99 has no anonymous unions: the NDK's `e->acceleration.x` is `e->u.vector.x` in capk.
-
-The launcher icon is an `icon.c` next to `main.c` that defines `app_icon(c)`: it draws on a
-canvas, like `app_draw`, but on the build machine. `tools/mkicon.c` renders it at 4x and
-scales it down, which smooths the edges, then writes `res/mipmap-xxxhdpi/icon_fg.png`. The
-manifest names the icon with `android:icon="@mipmap/icon"`. It is an adaptive icon, so the
-launcher crops it to its own shape: keep what matters inside the middle circle (see
-`runtime/capk.h`). An image works too: `icon.png`, square, with `ICON_BG := RRGGBB` in the
-Makefile for the color behind it.
-
-Features that only Java APIs offer are called through JNI (`runtime/jni.c`, `<jni.h>`), with no
-Java code in the APK: `capk_toast`, `capk_vibrate` (needs the `VIBRATE` permission),
-`capk_clipboard_set` / `capk_clipboard_get`, `capk_open_url`, `capk_key_char` (the character a
-key event types) and `capk_keyboard`, whose text arrives as UTF-8; `a->keyboard_up` and
-`a->keyboard_height` follow the keyboard, also when the user closes it. The runtime also asks the
-window for its real insets, so `a->safe_top`, `safe_bottom`, `safe_left` and `safe_right` fit
-the status bar, navigation bar and camera cutout. `apps/pad` uses them all.
-
-`capk_notify(a, id, &notice)` posts a notification: a title and text, a clock the system draws
-(counting up from a time, or down to one), and either quiet and ongoing (asking for a status
-bar chip on Android 16+) or an alert, which rings with the alarm sound until seen and opens
-the app over the lock screen (`capk_lock_screen` lets it show there). Its status bar icon is a
-canvas the app draws. `capk_permission` checks a runtime permission, and asks for it:
-notifications need `POST_NOTIFICATIONS` from Android 13. `apps/timer` uses them; see its
-manifest for the permissions.
-
-For the network, add `<uses-permission android:name="android.permission.INTERNET"/>` to the
-manifest. `capk_http_get(a, "http://...", fn, user)` does the request on a worker thread and
-calls `fn` on the main thread with the status, headers and body; `capk_http_header` finds one
-header. Only plain HTTP: there is no TLS. The BSD socket API (`<sys/socket.h>`, `<netdb.h>`,
-`<poll.h>`, `<pthread.h>`) is there too, for anything else.
+- **UI helpers** (`runtime/ui.c`): `capk_dp` (dp to pixels), a `capk_box` type with
+  `capk_inside` for hit-testing, `capk_cell` (the i-th of n cells across a row), `capk_button`,
+  `capk_text_center` and `capk_text_right`, `capk_text_fit` (the largest scale at which text
+  fits a width), and `capk_text_wrap` (word-wrapped text in a box, which reports where a cursor
+  goes). They keep no state: work out the boxes from the screen size when drawing, and again
+  when a touch comes in. `capk_text` takes UTF-8 and draws a hollow box for what the 5x7 font
+  lacks. `apps/pad` and `apps/keys` show the pattern.
+- **Assets and files**: files in the app's `assets/` directory go into the APK, and
+  `capk_asset(a, "name", &size)` reads one. `capk_load` and `capk_save` read and write files
+  in the app's private data directory (the save is atomic). `apps/paint` uses all three.
+- **Surviving a restart**: Android stops apps in the background, process and all, and starts
+  them again when the user comes back, expecting them to look as they did.
+  - Put the state in one struct with no pointers in it, and call
+    `capk_keep(a, &state, sizeof state)` in `app_init`. The runtime saves the struct when
+    Android asks (`onSaveInstanceState`), and `capk_keep` copies it back after a restart,
+    returning 1.
+  - `apps/tilt` keeps its marbles this way, and `apps/fetch` its address and scroll position.
+  - Test it with Home, then `adb shell am kill PACKAGE`, then the launcher.
+  - What must outlive the app being closed, like `apps/timer`'s running clocks, goes in a file
+    instead.
+- **Timers**: to wake up later without drawing, add a file descriptor to the main thread's
+  looper: `ALooper_addFd(ALooper_forThread(), fd, ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT,
+  cb, NULL)`. A `timerfd` (`<sys/timerfd.h>`) on `CLOCK_BOOTTIME` makes a timer that also
+  counts while the phone sleeps. `apps/timer` uses one for its countdown and one for its ring.
+- **Waking a frozen app**: once the app leaves the screen, Android freezes its process within
+  a minute or so, and its looper waits too.
+  - `capk_wake_at(a, when)` sets an exact alarm that thaws the process at `when`, so a timerfd
+    due then runs on time.
+  - With no Java code the app has no receiver of its own, so the alarm's broadcast goes to a
+    framework class that ignores it, `android.appwidget.AppWidgetProvider`, declared as a
+    `<receiver>` in the manifest: the broadcast is what wakes the app.
+  - A process that Android killed meanwhile stays down, and so does its native code, until the
+    user opens the app again.
+  - An alarm cannot open the app either: Android 13+ blocks activity starts from the
+    background, except a notification's full-screen intent, which the system sends.
+- **Coming and going**: `capk_on_lifecycle(fn)` calls `fn(1)` at each resume and `fn(0)` at
+  each pause. The process can also outlive its activity (Back closes it): then `a->activity`
+  is NULL, files still work, and so do notifications.
+- **Sound**: `capk_audio_start(a, channels, fill, user)` opens a low-latency AAudio stream;
+  `fill` writes float samples on AAudio's own thread. The runtime stops the stream on pause,
+  starts it on resume, and reopens it when the output device changes. `apps/keys` shows how to
+  share state with the audio thread. An app that never calls it does not link `libaaudio`.
+- **Sensors**: `capk_sensor_start(a, ASENSOR_TYPE_ACCELEROMETER, period_us, fn)` calls `fn`
+  with each sensor event on the main thread, only while the app is resumed (the sensor is off
+  while paused). It returns -1 if the device has no such sensor. `<android/sensor.h>` follows
+  the NDK, except that C99 has no anonymous unions: the NDK's `e->acceleration.x` is
+  `e->u.vector.x` in capk.
+- **The launcher icon**: an `icon.c` next to `main.c` that defines `app_icon(c)`.
+  - It draws on a canvas, like `app_draw`, but on the build machine. `tools/mkicon.c` renders
+    it at 4x and scales it down, which smooths the edges, then writes
+    `res/mipmap-xxxhdpi/icon_fg.png`. The manifest names it with
+    `android:icon="@mipmap/icon"`.
+  - It is an adaptive icon, so the launcher crops it to its own shape: keep what matters inside
+    the middle circle (see `runtime/capk.h`).
+  - An image works too: `icon.png`, square, with `ICON_BG := RRGGBB` in the Makefile for the
+    color behind it.
+- **Java APIs through JNI** (`runtime/jni.c`, `<jni.h>`), with no Java code in the APK:
+  - `capk_toast`, `capk_vibrate` (needs the `VIBRATE` permission), `capk_clipboard_set` /
+    `capk_clipboard_get`, `capk_open_url`, and `capk_key_char` (the character a key event
+    types).
+  - `capk_keyboard` opens the on-screen keyboard, whose text arrives as UTF-8;
+    `a->keyboard_up` and `a->keyboard_height` follow it, also when the user closes it.
+  - The runtime asks the window for its real insets, so `a->safe_top`, `safe_bottom`,
+    `safe_left` and `safe_right` fit the status bar, navigation bar and camera cutout.
+  - `apps/pad` uses them all.
+- **Notifications**: `capk_notify(a, id, &notice)` posts one.
+  - It has a title and text, and a clock the system draws, counting up from a time or down to
+    one.
+  - It is either quiet and ongoing (asking for a status bar chip on Android 16+), or an alert,
+    which rings with the alarm sound until seen and opens the app over the lock screen
+    (`capk_lock_screen` lets it show there).
+  - Its status bar icon is a canvas the app draws.
+  - `capk_permission` checks a runtime permission, and asks for it: notifications need
+    `POST_NOTIFICATIONS` from Android 13.
+  - `apps/timer` uses them; see its manifest for the permissions.
+- **The network**: add `<uses-permission android:name="android.permission.INTERNET"/>` to the
+  manifest. `capk_http_get(a, "http://...", fn, user)` does the request on a worker thread and
+  calls `fn` on the main thread with the status, headers and body; `capk_http_header` finds
+  one header. Only plain HTTP: there is no TLS. The BSD socket API (`<sys/socket.h>`,
+  `<netdb.h>`, `<poll.h>`, `<pthread.h>`) is there too, for anything else.
 
 Ideas for what to add next are in `TODO.md`.
 
