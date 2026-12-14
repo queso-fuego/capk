@@ -61,7 +61,12 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       `app_icon()`, or `icon_mono.png`, and every app has one. Checked on Waydroid's
       Launcher3, which themes home screen icons but not the app list.
 - [ ] **EGL/GLES**, maybe: GPU drawing for apps the software canvas is too slow for.
-- [ ] **The camera**, maybe (`libcamera2ndk`).
+- [x] **The camera** (`libcamera2ndk`, with `AImageReader` from `libmediandk`):
+      `capk_camera_start` streams YUV frames, turned into RGB and upright on the reader's own
+      thread, and `capk_camera_photo` takes a JPEG at the largest size whose shape the frames
+      share. `apps/camera` saves photos to DCIM/capk, and `capk_media_scan` puts them in the
+      gallery. Waydroid's webcam HAL cannot fill an image reader's buffers (YUV fails to map,
+      JPEG arrives cut off after 16 KiB), so there the app says the camera failed.
 - [ ] **TrueType text**, maybe, beside the 5x7 font.
 - [x] **Image decoding** with `AImageDecoder` (API 30): `capk_image_decode` from bytes (an
       asset, a file or an http body) into a canvas, and `capk_image_draw`, scaled (bilinear)
@@ -92,3 +97,5 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       bonus, and the game and best score saved
 - [x] **calc**: DEC (floating point), HEX and BIN (8 to 64 bits) with bitwise operators;
       expressions, a history, conversions, a hardware keyboard
+- [x] **camera**: the live picture and photos, saved to shared storage for the gallery; front
+      and back cameras, the last photo shown small and whole

@@ -168,6 +168,43 @@ const capk_canvas *capk_anim_frame(capk_anim *m);
 int  capk_anim_animated(const capk_anim *m);         /* 1 if it has more than one frame */
 void capk_anim_close(capk_anim *m);                   /* NULL is fine */
 
+/* the camera (runtime/camera.c, Android's camera2 NDK API). capk_camera_count lists the
+   cameras, which needs no permission; capk_camera_facing says which way camera i looks.
+   capk_camera_start(a, i, max_w, max_h) opens camera i for a live picture: frames no bigger
+   than max_w x max_h either way round (the screen's size is plenty), in the shape of its
+   photos, which are the largest it can take with frames of their shape. It needs
+   <uses-permission android:name="android.permission.CAMERA"/>: without it, it asks and
+   returns 0, and the camera opens when the activity resumes with it granted. The camera is
+   closed while the app is paused, for other apps to use, and opened again on resume.
+   capk_camera_frame gives the newest frame, NULL until the first: a canvas with alpha 255,
+   already turned upright for the screen as it is now, and mirrored for a front camera, as a
+   mirror would show it. Each frame asks for a redraw: draw it with capk_image_draw in
+   app_draw. It is converted from the camera's YUV on a thread of its own, and stays valid
+   until the next app_draw. Starting another camera replaces the first. */
+enum { CAPK_FACING_FRONT, CAPK_FACING_BACK, CAPK_FACING_EXTERNAL };
+enum {
+    CAPK_CAMERA_OFF,         /* not started, or stopped */
+    CAPK_CAMERA_WAITING,     /* for the CAMERA permission (capk_permission says if refused) */
+    CAPK_CAMERA_ON,          /* open (paused: opens again on resume) */
+    CAPK_CAMERA_BUSY,        /* another app has it; tried again at the next resume */
+    CAPK_CAMERA_FAILED       /* no such camera, disabled by policy, or an error: Waydroid's
+                                webcam fails, its camera HAL unable to fill the frames */
+};
+int  capk_camera_count(capk_app *a);
+int  capk_camera_facing(capk_app *a, int i);       /* CAPK_FACING_*, or -1 */
+int  capk_camera_start(capk_app *a, int i, int max_w, int max_h);   /* 1, 0 waiting, or -1 */
+int  capk_camera_state(capk_app *a);
+const capk_canvas *capk_camera_frame(capk_app *a);
+/* A photo, at the size capk_camera_start chose, turned as the screen is now (not mirrored): fn gets
+   the JPEG file on the main thread, valid until it returns, or NULL and 0 if it failed. One
+   at a time: -1 if one is on its way or the camera is not on. To keep it, write it with open
+   and write: an app can create images in shared storage's DCIM and Pictures directories
+   ("/storage/emulated/0/DCIM/...") with no permission, and read them back. Then
+   capk_media_scan, for the gallery to show it. */
+typedef void capk_photo_fn(capk_app *a, void *user, const void *jpeg, size_t size);
+int  capk_camera_photo(capk_app *a, capk_photo_fn *fn, void *user);
+void capk_camera_stop(capk_app *a);
+
 /* state kept across a restart (runtime/capk.c). Android may stop an app in the background,
    process and all, and start it again when the user comes back, expecting it to look as it
    did; it also recreates the activity on some changes (dark mode, language). Put what should
@@ -221,6 +258,10 @@ int   capk_clipboard_set(capk_app *a, const char *utf8);       /* 0 or -1 */
 char *capk_clipboard_get(capk_app *a);       /* malloc'd UTF-8, or NULL if empty or failed */
 /* show a web page (or any URI) in the app that handles it: 0, or -1 if none does */
 int   capk_open_url(capk_app *a, const char *url);
+/* tell the media store that a file in shared storage is new or changed, so the gallery and
+   other apps' pickers show it: a file an app writes there itself stays out of them until it
+   is scanned. 0, or -1 if the request failed; the scan itself runs later. */
+int   capk_media_scan(capk_app *a, const char *path);
 /* the Unicode character a key event types (shift and the keyboard's layout applied), or 0 */
 int   capk_key_char(capk_app *a, const AInputEvent *e);
 /* show or hide the on-screen keyboard. What it types comes to fn as UTF-8 (accented letters
@@ -299,6 +340,14 @@ const char *capk__data_dir(void);                         /* internalDataPath, k
 int  capk__read_insets(capk_app *a);
 int  capk__light_bars(capk_app *a, int light);           /* jni.c: dark icons on the bars */
 int  capk__read_config(capk_app *a, AConfiguration *cfg);  /* jni.c: the current one; 0 or -1 */
+int  capk__display_rotation(capk_app *a);     /* jni.c: degrees, 0 90 180 270; -1 */
+/* gfx.c: a YUV 4:2:0 frame (w and h even), turned clockwise by turn degrees, then mirrored
+   left to right if mirror, into c->px (room for w * h pixels): sets c->w, h and stride */
+typedef struct {
+    const uint8_t *y, *u, *v;
+    int w, h, y_stride, uv_stride, uv_step;      /* bytes; uv_step: 1 or 2 (interleaved) */
+} capk__yuv;
+void capk__yuv_to_canvas(const capk__yuv *f, int turn, int mirror, capk_canvas *c);
 void capk__ui_frame(void);                                /* ui.c: a frame starts */
 int  capk__ui_drawn(int i, capk_box *b, const char **label);  /* its i-th button, if any */
 

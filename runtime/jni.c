@@ -376,6 +376,28 @@ out:
     return ret;
 }
 
+int capk_media_scan(capk_app *a, const char *path)
+{
+    jobject ctx;
+    JNIEnv *env = begin_ctx(a, &ctx);
+    if (!env) return -1;
+    int ret = -1;
+    jclass scanner = cls(env, "android/media/MediaScannerConnection");
+    jclass str = cls(env, "java/lang/String");
+    jmethodID scan = static_method(env, scanner, "scanFile",
+        "(Landroid/content/Context;[Ljava/lang/String;[Ljava/lang/String;"
+        "Landroid/media/MediaScannerConnection$OnScanCompletedListener;)V");
+    jstring p = scan && str ? jstr(env, path) : NULL;
+    jobjectArray paths = p ? J(NewObjectArray, 1, str, p) : NULL;
+    if (paths && !threw(env, "NewObjectArray")) {
+        /* the scan runs on a thread of the framework's; no listener, no MIME types (guessed) */
+        J(CallStaticVoidMethod, scanner, scan, ctx, paths, NULL, NULL);
+        ret = threw(env, "MediaScannerConnection.scanFile") ? -1 : 0;
+    }
+    end(env);
+    return ret;
+}
+
 int capk_key_char(capk_app *a, const AInputEvent *e)
 {
     if (AInputEvent_getType(e) != AINPUT_EVENT_TYPE_KEY) return 0;
@@ -612,6 +634,24 @@ int capk__read_insets(capk_app *a)
     if (ret) return -1;
     a->safe_left = v[0]; a->safe_top = v[1]; a->safe_right = v[2]; a->safe_bottom = v[3];
     return 0;
+}
+
+/* how far the screen is turned from the device's natural orientation: getDisplay().
+   getRotation(). Turning a phone straight from one landscape to the other changes neither the
+   size nor the configuration, so ask each time. */
+int capk__display_rotation(capk_app *a)
+{
+    JNIEnv *env = begin(a);
+    if (!env) return -1;
+    jobject act = a->activity->clazz;
+    jmethodID gd = method_of(env, act, "getDisplay", "()Landroid/view/Display;");
+    jobject d = gd ? J(CallObjectMethod, act, gd) : NULL;
+    if (gd && threw(env, "getDisplay")) d = NULL;
+    jmethodID gr = method_of(env, d, "getRotation", "()I");
+    jint r = gr ? J(CallIntMethod, d, gr) : -1;
+    if (gr && threw(env, "getRotation")) r = -1;
+    end(env);
+    return r >= 0 && r <= 3 ? r * 90 : -1;
 }
 
 /* ------------------------------------------------------------------ permissions */

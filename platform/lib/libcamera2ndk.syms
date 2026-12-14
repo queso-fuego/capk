@@ -1,0 +1,32 @@
+# libcamera2ndk.so: the camera2 NDK API, as capk's platform headers declare it (all present at
+# API 24). One per line; data objects: NAME object SIZE
+ACameraCaptureSession_abortCaptures
+ACameraCaptureSession_capture
+ACameraCaptureSession_close
+ACameraCaptureSession_setRepeatingRequest
+ACameraCaptureSession_stopRepeating
+ACameraDevice_close
+ACameraDevice_createCaptureRequest
+ACameraDevice_createCaptureSession
+ACameraDevice_getId
+ACameraManager_create
+ACameraManager_delete
+ACameraManager_deleteCameraIdList
+ACameraManager_getCameraCharacteristics
+ACameraManager_getCameraIdList
+ACameraManager_openCamera
+ACameraMetadata_free
+ACameraMetadata_getConstEntry
+ACameraOutputTarget_create
+ACameraOutputTarget_free
+ACaptureRequest_addTarget
+ACaptureRequest_free
+ACaptureRequest_getConstEntry
+ACaptureRequest_removeTarget
+ACaptureRequest_setEntry_i32
+ACaptureRequest_setEntry_u8
+ACaptureSessionOutputContainer_add
+ACaptureSessionOutputContainer_create
+ACaptureSessionOutputContainer_free
+ACaptureSessionOutput_create
+ACaptureSessionOutput_free

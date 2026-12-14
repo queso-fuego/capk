@@ -115,6 +115,17 @@ go through its folder.
 
 ![view](docs/view.png)
 
+`apps/camera` shows the camera's live picture and takes photos, saved in `DCIM/capk` in shared
+storage, where the gallery finds them. The round shutter, a volume key or a hardware camera key
+takes one; the button beside it goes between the cameras (BACK, FRONT), and the last photo shows
+small on the other side, a tap on it showing it whole. The front camera's picture is mirrored,
+as a mirror would show it, and its photos are not. The first start asks for the camera; if
+refused, an ALLOW button. Waydroid passes a desktop webcam through, but its camera HAL cannot
+fill the frames an app reads, so there the app says the camera failed. Here it shows a photo
+it took, whole, on a Pixel 8:
+
+![camera](docs/camera.png)
+
 Each app draws its own launcher icon in C (`icon.c`), at build time:
 
 ![the launcher icons](docs/icons.png)
@@ -133,7 +144,7 @@ match the wallpaper (here in Waydroid's colors):
 | host | `adb` (optional: an APK can also be copied to the phone and tapped to install) | install / run |
 | host | `pulseaudio` (optional; run only for Waydroid by `scripts/waydroid.sh`) | sound under Waydroid |
 | host | `cmp`, `grep`, `sed`; `gcc -aux-info`; the compiler's ASan/UBSan runtime | `make check` only |
-| phone | Android: `NativeActivity` (the OS's Java class that loads `libmain.so`), the system `libc` / `libandroid` / `liblog` (and `libaaudio` for sound, `libjnigraphics` for images), and the package installer (verifies the signature) | running apps |
+| phone | Android: `NativeActivity` (the OS's Java class that loads `libmain.so`), the system `libc` / `libandroid` / `liblog` (and `libaaudio` for sound, `libjnigraphics` for images, `libcamera2ndk` and `libmediandk` for the camera), and the package installer (verifies the signature) | running apps |
 
 No NDK, SDK, Gradle, Java, Python or OpenSSL.
 
@@ -266,7 +277,9 @@ Two tests check a feature, not one app. `rotation` turns each app to landscape a
 button inside the safe area and none on another, and its theme button must work while turned.
 `sound`, on Waydroid only, holds a key in `apps/keys` and records it from a null sink loaded into
 Waydroid's PulseAudio daemon, so nothing plays aloud; the pitch must be a C within 5 cents. On
-Waydroid the tuner's test also plays it tones through a sine source in the same daemon.
+Waydroid the tuner's test also plays it tones through a sine source in the same daemon. On a
+phone the camera's test takes a photo, checks it is a JPEG the media store knows, and deletes
+it; on Waydroid, whose camera fails, it checks that the app says so.
 
 ## New app
 1. Create `apps/NAME/{Makefile,AndroidManifest.xml,main.c}`: copy `apps/hello`.
@@ -313,6 +326,26 @@ What the runtime offers, and an app that shows each:
   - Decoding runs on the main thread: a phone photo takes a moment. `apps/view` shows it
     all, and `apps/fetch` shows an image response. An app that never decodes does not link
     `libjnigraphics`.
+- **The camera**: `capk_camera_count` and `capk_camera_facing` list the cameras.
+  `capk_camera_start(a, i, max_w, max_h)` opens camera `i`, asking for the `CAMERA` permission
+  first if the app does not hold it, as `capk_audio_record` does.
+  - `capk_camera_frame(a)`, in `app_draw`, gives the newest frame, and each new frame asks for a
+    redraw. Frames are canvases turned upright for the screen as it is now, mirrored for a front
+    camera; `capk_image_draw` draws them. They are converted from the camera's YUV on the image
+    reader's own thread.
+  - The frame and photo sizes are a pair of the same shape, so the picture shows what the photo
+    will: the largest photo size with a frame size of its shape no bigger than `max_w` x
+    `max_h` (the screen's size is plenty).
+  - `capk_camera_photo(a, fn, user)` takes a photo, turned as the screen is, and gives `fn`
+    the JPEG file on the main thread. An app can write it into `DCIM` or `Pictures` in shared
+    storage with `open` and `write`, with no permission, then call `capk_media_scan` for the
+    gallery to show it: a file an app writes itself stays out of the media store until it is
+    scanned.
+  - The camera is closed while the app is paused, for other apps to use, and opened again on
+    resume. `capk_camera_state` says when it is waiting for the permission, or another app has
+    it.
+  - `apps/camera` uses it all. An app that never starts a camera does not link
+    `libcamera2ndk` or `libmediandk`.
 - **Surviving a restart**: Android stops apps in the background, process and all, and starts
   them again when the user comes back, expecting them to look as they did.
   - Put the state in one struct with no pointers in it, and call
@@ -389,8 +422,8 @@ What the runtime offers, and an app that shows each:
     icon, as `apps/timer` does, keeps the two in step.
 - **Java APIs through JNI** (`runtime/jni.c`, `<jni.h>`), with no Java code in the APK:
   - `capk_toast`, `capk_vibrate` (needs the `VIBRATE` permission), `capk_clipboard_set` /
-    `capk_clipboard_get`, `capk_open_url`, and `capk_key_char` (the character a key event
-    types).
+    `capk_clipboard_get`, `capk_open_url`, `capk_media_scan` (a new file in shared storage, into
+    the media store), and `capk_key_char` (the character a key event types).
   - `capk_keyboard` opens the on-screen keyboard, whose text arrives as UTF-8;
     `a->keyboard_up` and `a->keyboard_height` follow it, also when the user closes it.
   - The runtime asks the window for its real insets, so `a->safe_top`, `safe_bottom`,

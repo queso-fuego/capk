@@ -21,11 +21,14 @@ COMMON   := -std=c99 -O2 -fPIC -Wall -Wextra -Wpedantic -fvisibility=hidden -ffu
             -fdata-sections -nostdinc -isystem $(PLATFORM)/include -I$(TOP)/runtime
 LDCOMMON := -shared -nostdlib -Wl,-z,max-page-size=16384 -Wl,--gc-sections -Wl,--no-undefined \
             -Wl,--build-id=sha1 -Wl,-soname,libmain.so -s -Wl,--as-needed
+# arm64: atomic read-modify-writes inline, not calls to the __aarch64_* helpers in
+# compiler-rt or libgcc, which capk does not link
+ATOMICS   = $(if $(filter arm64-v8a,$(1)),-mno-outline-atomics)
 ifeq ($(TOOLCHAIN),clang)
 ACC      := clang
 ABIS     ?= $(ALL_ABIS)
 CLANG_INC := $(shell clang -print-resource-dir)/include
-acflags   = --target=$(TRIPLE_$(1))$(API) $(COMMON) -isystem $(CLANG_INC)
+acflags   = --target=$(TRIPLE_$(1))$(API) $(COMMON) $(call ATOMICS,$(1)) -isystem $(CLANG_INC)
 ALDFLAGS := -fuse-ld=lld $(LDCOMMON)
 else
 ACC      := gcc
@@ -33,7 +36,7 @@ GCC_INC  := $(shell gcc -print-file-name=include)
 GCC_ABI  := $(patsubst aarch64,arm64-v8a,$(firstword $(subst -, ,$(shell gcc -dumpmachine))))
 ABIS     ?= $(GCC_ABI)
 # Android's x86_64 long double is IEEE quad, not x87 extended
-acflags   = -D__ANDROID__ $(if $(filter x86_64,$(1)),-mlong-double-128) $(COMMON) \
+acflags   = -D__ANDROID__ $(if $(filter x86_64,$(1)),-mlong-double-128) $(COMMON) $(call ATOMICS,$(1)) \
             -isystem $(GCC_INC)
 ALDFLAGS := -Wl,--hash-style=gnu $(LDCOMMON)
 ifneq ($(filter-out $(GCC_ABI),$(ABIS)),)
@@ -44,7 +47,7 @@ ifneq ($(filter-out $(ALL_ABIS),$(ABIS)),)
 $(error unknown ABI $(filter-out $(ALL_ABIS),$(ABIS)); known: $(ALL_ABIS))
 endif
 
-STUBLIBS := libandroid liblog libc libm libdl libaaudio libjnigraphics
+STUBLIBS := libandroid liblog libc libm libdl libaaudio libjnigraphics libcamera2ndk libmediandk
 stubs     = $(STUBLIBS:%=$(STUBROOT)/$(1)/%.so)
 libs      = $(LIBS) -L$(STUBROOT)/$(1) $(STUBLIBS:lib%=-l%)
 

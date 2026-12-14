@@ -1,0 +1,22 @@
+# libmediandk.so: AImageReader and AImage, as capk's platform headers declare them (all present
+# at API 24). One per line; data objects: NAME object SIZE
+AImageReader_acquireLatestImage
+AImageReader_acquireNextImage
+AImageReader_delete
+AImageReader_getFormat
+AImageReader_getHeight
+AImageReader_getMaxImages
+AImageReader_getWidth
+AImageReader_getWindow
+AImageReader_new
+AImageReader_setImageListener
+AImage_delete
+AImage_getCropRect
+AImage_getFormat
+AImage_getHeight
+AImage_getNumberOfPlanes
+AImage_getPlaneData
+AImage_getPlanePixelStride
+AImage_getPlaneRowStride
+AImage_getTimestamp
+AImage_getWidth

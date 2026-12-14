@@ -202,3 +202,66 @@ void capk_image_draw(capk_canvas *c, const capk_canvas *img, int x, int y, int w
     free(col);
     free(fx);
 }
+
+/* Camera frames: YUV 4:2:0 into RGB, turned and mirrored as they are copied. Full-range
+   BT.601, as Android's cameras give it (JFIF), read in 2x2 blocks that share their U and V. */
+static uint32_t yuv_px(int y, int rv, int guv, int bu)
+{
+    y = (y << 16) + 32768;
+    int r = (y + rv) >> 16, g = (y + guv) >> 16, b = (y + bu) >> 16;
+    if ((unsigned)r > 255) r = r < 0 ? 0 : 255;
+    if ((unsigned)g > 255) g = g < 0 ? 0 : 255;
+    if ((unsigned)b > 255) b = b < 0 ? 0 : 255;
+    return RGB(r, g, b);
+}
+
+/* Sets c's size for a w x h picture turned clockwise by turn degrees and then mirrored left
+   to right if mirror, and where its pixel x, y goes in c->px: o + x * sx + y * sy. That is
+   linear in x and y, so one step across and one down cover every turn and mirror. */
+static void place(int w, int h, int turn, int mirror, capk_canvas *c, ptrdiff_t *o,
+                  ptrdiff_t *sx, ptrdiff_t *sy)
+{
+    int side = turn == 90 || turn == 270;
+    c->w = side ? h : w;
+    c->h = side ? w : h;
+    c->stride = c->w;
+    ptrdiff_t at[3];                               /* where (0, 0), (1, 0) and (0, 1) go */
+    static const int pts[3][2] = { { 0, 0 }, { 1, 0 }, { 0, 1 } };
+    for (int i = 0; i < 3; i++) {
+        int x = pts[i][0], y = pts[i][1], dx, dy;
+        switch (turn) {
+        case 90:  dx = h - 1 - y; dy = x; break;
+        case 180: dx = w - 1 - x; dy = h - 1 - y; break;
+        case 270: dx = y; dy = w - 1 - x; break;
+        default:  dx = x; dy = y; break;
+        }
+        if (mirror) dx = c->w - 1 - dx;
+        at[i] = (ptrdiff_t)dy * c->stride + dx;
+    }
+    *o = at[0];
+    *sx = at[1] - at[0];
+    *sy = at[2] - at[0];
+}
+
+void capk__yuv_to_canvas(const capk__yuv *f, int turn, int mirror, capk_canvas *c)
+{
+    int w = f->w & ~1, h = f->h & ~1;
+    ptrdiff_t o, sx, sy;
+    place(w, h, turn, mirror, c, &o, &sx, &sy);
+    uint32_t *px = c->px;
+    for (int j = 0; j < h; j += 2) {
+        const uint8_t *y0 = f->y + (size_t)j * f->y_stride, *y1 = y0 + f->y_stride;
+        const uint8_t *u = f->u + (size_t)(j / 2) * f->uv_stride;
+        const uint8_t *v = f->v + (size_t)(j / 2) * f->uv_stride;
+        ptrdiff_t d0 = o + j * sy, d1 = d0 + sy;
+        for (int i = 0; i < w; i += 2, u += f->uv_step, v += f->uv_step) {
+            int cu = *u - 128, cv = *v - 128;
+            int rv = 91881 * cv, guv = -22554 * cu - 46802 * cv, bu = 116130 * cu;
+            ptrdiff_t a = i * sx, b = a + sx;
+            px[d0 + a] = yuv_px(y0[i], rv, guv, bu);
+            px[d0 + b] = yuv_px(y0[i + 1], rv, guv, bu);
+            px[d1 + a] = yuv_px(y1[i], rv, guv, bu);
+            px[d1 + b] = yuv_px(y1[i + 1], rv, guv, bu);
+        }
+    }
+}

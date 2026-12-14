@@ -73,6 +73,7 @@ memcmp
 memcpy
 memmove
 memset
+mkdir
 mktime
 nanosleep
 open

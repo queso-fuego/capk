@@ -644,6 +644,8 @@ static void test_keys(void)
 /* ------------------------------------------------------------------ rotation */
 
 /* every button inside the safe area and none on another: one check, the first fault */
+#define CAMERA "android.permission.CAMERA"
+
 static void check_buttons(const screen *s, const char *how)
 {
     char fault[200] = "";
@@ -671,7 +673,7 @@ static void test_rotation(void)
 {
     static const char *const apps[] = { "hello", "bounce", "paint", "tilt", "keys", "pad",
                                          "fetch", "devinfo", "timer", "calc", "snake", "tuner",
-                                         "view" };
+                                         "view", "camera" };
     char *was = out(NULL, "shell wm user-rotation");               /* "lock 0" or "free" */
     was[strcspn(was, "\r\n")] = 0;
     sh("shell wm user-rotation lock 0");
@@ -680,6 +682,8 @@ static void test_rotation(void)
         if (!strcmp(apps[i], "tuner") &&
             !sh("install -r %s/apps/tuner/build/tuner.apk", top))  /* no permission dialog */
             sh("shell pm grant org.capk.tuner android.permission.RECORD_AUDIO");
+        if (!strcmp(apps[i], "camera") && !sh("install -r %s/apps/camera/build/camera.apk", top))
+            sh("shell pm grant org.capk.camera " CAMERA);
         if (start(apps[i], &s)) continue;
         int upright = !strcmp(apps[i], "tilt");
         printf(upright ? "kept upright " : "turned ");
@@ -909,6 +913,155 @@ static void test_tuner(void)
     }
     restart(&s);
     CHECK(wait_log("tuner: listening", 3000), "the tuner does not listen after a restart");
+    finish();
+}
+
+/* the text after `key` in the newest log line that has it, to the end of the line or the
+   first of `stop`, into buf; 0 if there is none */
+static int log_value(const char *key, const char *stop, char *buf, size_t n)
+{
+    char *log = out(NULL, "logcat -d -s capk:I"), *p, *last = NULL;
+    for (p = log; (p = strstr(p, key)); p++) last = p + strlen(key);
+    if (last) snprintf(buf, n, "%.*s", (int)strcspn(last, stop), last);
+    free(log);
+    return last != NULL;
+}
+
+/* camera: without the permission it waits; granted, the camera opens, and its frames come
+   upright for the screen, taller than wide in portrait and wider in landscape. A photo is
+   saved to DCIM/capk, a JPEG the media store knows, and shown small; a tap on it shows it
+   whole. Each camera opens; the camera is let go while paused, and the one in use is kept
+   across a restart. Waydroid's camera HAL cannot fill a reader's frames: there the app must
+   say the camera failed, and not crash. The photos are the test's, and removed. */
+static void test_camera(void)
+{
+    screen s;
+    app_name = "camera";
+    snprintf(pkg, sizeof pkg, "org.capk.camera");        /* for finish, before any start */
+    printf("%-7s ", "camera");
+    fflush(stdout);
+    if (sh("install -r %s/apps/camera/build/camera.apk", top)) {
+        printf("\nFAIL camera: cannot install\n");
+        failures++;
+        return;
+    }
+    sh("shell am force-stop org.capk.camera");
+    sh("shell pm clear org.capk.camera");               /* the camera chosen, the last photo */
+    sh("shell pm revoke org.capk.camera " CAMERA);
+    sh("shell pm clear-permission-flags org.capk.camera " CAMERA " user-set user-fixed");
+    sh("logcat -c");
+    sh("shell am start -W -n org.capk.camera/android.app.NativeActivity");
+    CHECK(wait_log("camera: waiting for the CAMERA permission", 5000),
+          "no wait for the permission");
+    sh("shell pm grant org.capk.camera " CAMERA);       /* the dialog goes, the app resumes */
+    char *brand = out(NULL, "shell getprop ro.product.brand");
+    int waydroid = !strncmp(brand, "waydroid", 8);
+    free(brand);
+    if (waydroid) {
+        printf("(Waydroid: its camera HAL fails) ");
+        CHECK(wait_log(": lost (", 5000), "granted, the camera does not open and fail");
+        msleep(500);
+        CHECK(!list(&s) && button(&s, "SHOOT", &(box){0}), "no screen after the failure");
+        finish();
+        return;
+    }
+    CHECK(wait_log(" on the screen", 5000), "granted, no frames come");
+    printf("\n");
+
+    if (start("camera", &s)) return;
+    char *lg = out(NULL, "logcat -d -s capk:I");
+    int ncams = count(lg, ": facing ");
+    free(lg);
+    char v[160];
+    int w = 0, h = 0;
+    CHECK(wait_log(" on the screen", 5000) && log_value(": frames ", " ", v, sizeof v)
+          && sscanf(v, "%dx%d", &w, &h) == 2 && h > w, "portrait: frames %dx%d", w, h);
+    box view = { 0, s.top + dp(&s, 48), s.w, s.h - s.top - s.bottom - dp(&s, 168) };
+    shot a = take();
+    msleep(300);
+    shot b = take();
+    CHECK(changed(&a, &b, view) > 0, "the picture does not move");
+    free(a.px);
+    free(b.px);
+
+    /* a photo: a JPEG in DCIM/capk, in the media store, and shown small */
+    char path[160] = "", name[96] = "";
+    sh("logcat -c");
+    CHECK(press("SHOOT") && wait_log("camera: saved ", 6000), "SHOOT saves no photo");
+    if (log_value("camera: saved ", ",", path, sizeof path) && strrchr(path, '/')) {
+        snprintf(name, sizeof name, "%s", strrchr(path, '/') + 1);
+        char *head = out(NULL, "shell od -An -tx1 -N3 %s", path);
+        CHECK(strstr(head, "ff d8 ff") != NULL, "%s is not a JPEG: %s", path, head);
+        free(head);
+        int known = 0;
+        for (int t = 0; t < 5000 && !known; t += 500) {
+            char *row = out(NULL, "shell \"content query --uri content://media/external/images/"
+                            "media --projection _display_name:owner_package_name --where "
+                            "\\\"_display_name='%s'\\\"\"", name);
+            known = strstr(row, "owner_package_name=org.capk.camera") != NULL;
+            free(row);
+            if (!known) msleep(500);
+        }
+        CHECK(known, "%s is not in the media store", name);
+    }
+    CHECK(button_now("LAST"), "the photo is not shown small");
+    shot live = take();
+    CHECK(press("LAST") && !button_now("SHOOT"), "LAST does not show the photo whole");
+    shot whole = take();
+    CHECK(changed(&live, &whole, view) > view.w * view.h / 4, "the photo does not show");
+    free(live.px);
+    free(whole.px);
+    tap(s.w / 2, s.h / 2);
+    msleep(500);
+    CHECK(button_now("SHOOT"), "a tap does not leave the photo");
+
+    /* landscape: frames wider than tall; the photo turned with them */
+    sh("logcat -c");
+    sh("shell wm user-rotation lock 1");
+    w = h = 0;
+    CHECK(wait_log(" on the screen", 5000) && log_value(": frames ", " ", v, sizeof v)
+          && sscanf(v, "%dx%d", &w, &h) == 2 && w > h, "landscape: frames %dx%d", w, h);
+    sh("shell wm user-rotation lock 0");
+    CHECK(wait_log(", portrait, ", 5000), "not back to portrait");
+    msleep(1000);
+
+    /* each camera in turn, round to the first; the camera button names the one in use */
+    char first[64] = "", prev[64], id[64] = "";
+    log_value("camera ", ":", first, sizeof first);
+    snprintf(prev, sizeof prev, "%s", first);
+    int opened = 0;
+    for (int i = 0; i < ncams && ncams > 1; i++) {
+        static const char *const names[] = { "BACK", "FRONT", "OTHER" };
+        screen t;
+        box cb;
+        int k = 0, listed = !list(&t);
+        while (listed && k < 3 && !button(&t, names[k], &cb)) k++;
+        if (!listed || k == 3) { CHECK(0, "no camera button"); break; }
+        sh("logcat -c");
+        tap_box(cb);
+        if (wait_log(" on the screen", 5000) && log_value("camera ", ":", id, sizeof id)
+            && strcmp(id, prev)) opened++;
+        snprintf(prev, sizeof prev, "%s", id);
+    }
+    CHECK(ncams < 2 || (opened == ncams && !strcmp(id, first)),
+          "%d of %d cameras opened, ending on %s (from %s)", opened, ncams, id, first);
+
+    /* paused, the camera is let go; resumed, it opens again */
+    sh("logcat -c");
+    sh("shell input keyevent HOME");
+    CHECK(wait_log("closed while paused", 3000), "the camera is kept while paused");
+    sh("shell am start -W -n org.capk.camera/android.app.NativeActivity");
+    CHECK(wait_log(" on the screen", 5000), "the camera does not open again on resume");
+    msleep(500);
+
+    /* the camera in use, kept across a restart */
+    char used[64] = "";
+    log_value("camera ", ":", used, sizeof used);
+    restart(&s);
+    char again[64] = "";
+    CHECK(wait_log(" on the screen", 5000) && log_value("camera ", ":", again, sizeof again)
+          && !strcmp(used, again), "after a restart: camera %s, not %s", again, used);
+    if (*name) sh("shell rm -f %s", path);
     finish();
 }
 
@@ -1250,8 +1403,8 @@ int main(int argc, char **argv)
         { "hello", test_hello }, { "bounce", test_bounce }, { "paint", test_paint },
         { "tilt", test_tilt }, { "keys", test_keys }, { "pad", test_pad }, { "fetch", test_fetch },
         { "devinfo", test_devinfo }, { "timer", test_timer }, { "calc", test_calc },
-        { "snake", test_snake }, { "tuner", test_tuner }, { "view", test_view }, { "sound", test_sound },
-        { "rotation", test_rotation },
+        { "snake", test_snake }, { "tuner", test_tuner }, { "view", test_view },
+        { "camera", test_camera }, { "sound", test_sound }, { "rotation", test_rotation },
     };
     for (size_t i = 0; i < sizeof tests / sizeof *tests; i++) {
         int wanted = argc == 2;

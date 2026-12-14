@@ -176,6 +176,53 @@ int main(void)
         CHECK(guards_intact(), "image %zu wrote outside canvas", i);
     }
 
+    /* camera frames: YUV 4:2:0 to RGB, turned and mirrored. Y numbers each pixel (gray, as U
+       and V are 128); the rows have padding, and U and V come planar and interleaved. */
+    enum { FW = 6, FH = 4, YS = 9, CS = 8 };
+    uint8_t ys[FH * YS], uvs[FH / 2 * CS * 2];
+    for (int y = 0; y < FH; y++)
+        for (int x = 0; x < FW; x++) ys[y * YS + x] = (uint8_t)(10 + x + 20 * y);
+    memset(uvs, 128, sizeof uvs);
+    for (int il = 0; il < 2; il++)
+        for (int turn = 0; turn < 360; turn += 90)
+            for (int mirror = 0; mirror < 2; mirror++) {
+                capk__yuv f = { ys, uvs, uvs + (il ? 1 : FH / 2 * CS), FW, FH, YS, CS, il ? 2 : 1 };
+                capk_canvas out = { malloc(FW * FH * sizeof(uint32_t)), 0, 0, 0 };
+                capk__yuv_to_canvas(&f, turn, mirror, &out);
+                int side = turn % 180 != 0, bad = 0;
+                CHECK(out.w == (side ? FH : FW) && out.h == (side ? FW : FH) && out.stride == out.w,
+                      "turned %d: %dx%d", turn, out.w, out.h);
+                for (int dy = 0; dy < out.h; dy++)
+                    for (int dx = 0; dx < out.w; dx++) {
+                        int ux = mirror ? out.w - 1 - dx : dx, sx, sy;   /* back to the frame */
+                        if (turn == 90) { sx = dy; sy = FH - 1 - ux; }
+                        else if (turn == 180) { sx = FW - 1 - ux; sy = FH - 1 - dy; }
+                        else if (turn == 270) { sx = FW - 1 - dy; sy = ux; }
+                        else { sx = ux; sy = dy; }
+                        int g = 10 + sx + 20 * sy;
+                        bad += out.px[dy * out.stride + dx] != RGB(g, g, g);
+                    }
+                CHECK(!bad, "frame turned %d, mirror %d, interleaved %d: %d pixels wrong", turn,
+                      mirror, il, bad);
+                free(out.px);
+            }
+    /* colors: BT.601 full range, clamped */
+    static const struct { uint8_t y, u, v, r, g, b; } col[] = {
+        { 76, 85, 255, 255, 0, 0 }, { 150, 44, 21, 0, 255, 0 }, { 29, 255, 107, 0, 0, 255 },
+        { 255, 128, 128, 255, 255, 255 }, { 0, 128, 128, 0, 0, 0 }, { 0, 255, 255, 178, 0, 225 },
+    };
+    for (size_t i = 0; i < sizeof col / sizeof *col; i++) {
+        uint8_t y4[4] = { col[i].y, col[i].y, col[i].y, col[i].y };
+        capk__yuv f = { y4, &col[i].u, &col[i].v, 2, 2, 2, 1, 1 };
+        uint32_t o[4];
+        capk_canvas out = { o, 0, 0, 0 };
+        capk__yuv_to_canvas(&f, 0, 0, &out);
+        int r = o[3] & 0xff, g = o[3] >> 8 & 0xff, b = o[3] >> 16 & 0xff;
+        CHECK(abs(r - col[i].r) <= 2 && abs(g - col[i].g) <= 2 && abs(b - col[i].b) <= 2
+              && o[3] >> 24 == 0xff, "YUV %d %d %d: RGB %d %d %d", col[i].y, col[i].u, col[i].v,
+              r, g, b);
+    }
+
     if (fails) { printf("%d gfx check(s) failed\n", fails); return 1; }
     printf("gfx: all checks passed\n");
     return 0;

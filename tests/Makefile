@@ -139,13 +139,14 @@ endif
 # ---- needs the phone on adb
 DEVLIBS := /apex/com.android.runtime/lib64/bionic/libc.so /apex/com.android.runtime/lib64/bionic/libm.so \
            /apex/com.android.runtime/lib64/bionic/libdl.so /system/lib64/liblog.so /system/lib64/libandroid.so \
-           /system/lib64/libaaudio.so /system/lib64/libjnigraphics.so
+           /system/lib64/libaaudio.so /system/lib64/libjnigraphics.so /system/lib64/libcamera2ndk.so \
+           /system/lib64/libmediandk.so
 device-syms: $(CHECK)
 	@mkdir -p $(B)/device
 	@for p in $(DEVLIBS); do $(ADB) pull $$p $(B)/device/ >/dev/null || exit 1; done
 	@for l in $(STUBLIBS); do $(CHECK) -l $(B)/device/$$l.so $(PLATFORM)/lib/$$l.syms || exit 1; done
 
-DEVICE_APPS := hello bounce paint tilt keys pad fetch devinfo timer calc snake tuner view
+DEVICE_APPS := hello bounce paint tilt keys pad fetch devinfo timer calc snake tuner view camera
 $(B)/device_test: device_test.c | $(B)
 	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -D_GNU_SOURCE -o $@ $< -lpthread -lm
 device: $(B)/device_test
