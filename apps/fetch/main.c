@@ -34,9 +34,8 @@ static int bar_h(capk_app *a) { return capk_dp(a, 48); }
 static int margin(capk_app *a) { return capk_dp(a, 8); }
 static capk_box url_box(capk_app *a)
 {
-    int m = margin(a);
-    capk_box b = { a->safe_left + m, a->safe_top + bar_h(a) + m,
-                   a->width - a->safe_left - a->safe_right - 2 * m, capk_dp(a, 44) };
+    capk_box s = capk_inset(capk_safe(a), margin(a));
+    capk_box b = { s.x, s.y + bar_h(a), s.w, capk_dp(a, 44) };
     return b;
 }
 static capk_box button(capk_app *a, int i)      /* 0 go, 1 headers/body, 2 open */
@@ -52,9 +51,9 @@ static capk_box status_box(capk_app *a)
 }
 static capk_box text_box(capk_app *a)
 {
-    capk_box s = status_box(a);
+    capk_box s = status_box(a), in = capk_inset(capk_safe(a), margin(a));
     int y = s.y + s.h + margin(a);
-    capk_box b = { s.x, y, s.w, a->height - a->safe_bottom - margin(a) - y };
+    capk_box b = { s.x, y, s.w, in.y + in.h - y };
     return b;
 }
 

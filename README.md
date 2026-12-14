@@ -239,7 +239,9 @@ drew. About 80 seconds on Waydroid.
 What the runtime offers, and an app that shows each:
 
 - **UI helpers** (`runtime/ui.c`): `capk_dp` (dp to pixels), a `capk_box` type with
-  `capk_inside` for hit-testing, `capk_cell` (the i-th of n cells across a row), `capk_button`,
+  `capk_inside` for hit-testing, `capk_safe` (the screen inside the system bars and the camera
+  cutout) and `capk_inset` (a box with a margin taken off), `capk_cell` (the i-th of n cells
+  across a row), `capk_button`,
   `capk_text_center` and `capk_text_right`, `capk_text_fit` (the largest scale at which text
   fits a width), and `capk_text_wrap` (word-wrapped text in a box, which reports where a cursor
   goes). They keep no state: work out the boxes from the screen size when drawing, and again
@@ -301,7 +303,8 @@ What the runtime offers, and an app that shows each:
   - `capk_keyboard` opens the on-screen keyboard, whose text arrives as UTF-8;
     `a->keyboard_up` and `a->keyboard_height` follow it, also when the user closes it.
   - The runtime asks the window for its real insets, so `a->safe_top`, `safe_bottom`,
-    `safe_left` and `safe_right` fit the status bar, navigation bar and camera cutout.
+    `safe_left` and `safe_right` fit the status bar, navigation bar and camera cutout;
+    `capk_safe(a)` is the box inside them.
   - `apps/pad` uses them all.
 - **Notifications**: `capk_notify(a, id, &notice)` posts one.
   - It has a title and text, and a clock the system draws, counting up from a time or down to

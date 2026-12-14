@@ -753,9 +753,7 @@ static layout lay(capk_app *a)
 {
     layout L;
     int m = capk_dp(a, 12), g = gap(a);
-    capk_box ar = { a->safe_left + m, a->safe_top + m / 2,
-                    a->width - a->safe_left - a->safe_right - 2 * m,
-                    a->height - a->safe_top - a->safe_bottom - m - m / 2 };
+    capk_box s = capk_safe(a), ar = { s.x + m, s.y + m / 2, s.w - 2 * m, s.h - m - m / 2 };
     int tab_h = capk_dp(a, 44), wide = ar.w > ar.h * 11 / 10;
     capk_box disp = ar;
     if (wide) {                                     /* keys on the right, the rest left */

@@ -293,14 +293,7 @@ static int scale(capk_app *a) { return capk_dp(a, 2.5f); }
 static int margin(capk_app *a) { return capk_dp(a, 16); }
 static int gap(capk_app *a) { return capk_dp(a, 8); }
 static int button_h(capk_app *a) { return capk_dp(a, 56); }
-static capk_box area(capk_app *a)              /* inside the insets and the margin */
-{
-    int m = margin(a);
-    capk_box b = { a->safe_left + m, a->safe_top + m,
-                   a->width - a->safe_left - a->safe_right - 2 * m,
-                   a->height - a->safe_top - a->safe_bottom - 2 * m };
-    return b;
-}
+static capk_box area(capk_app *a) { return capk_inset(capk_safe(a), margin(a)); }
 static capk_box tab(capk_app *a, int i)
 {
     capk_box r = area(a);

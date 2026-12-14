@@ -219,9 +219,7 @@ static layout lay(capk_app *a)
 {
     layout L;
     int m = capk_dp(a, 12), bar = capk_dp(a, 32), small = capk_dp(a, 44), big = capk_dp(a, 80);
-    capk_box A = { a->safe_left + m, a->safe_top + m / 2,
-                   a->width - a->safe_left - a->safe_right - 2 * m,
-                   a->height - a->safe_top - a->safe_bottom - m };
+    capk_box s = capk_safe(a), A = { s.x + m, s.y + m / 2, s.w - 2 * m, s.h - m };
     L.bar = (capk_box){ A.x, A.y, A.w, bar };
     capk_box R = { A.x, A.y + bar + m / 2, A.w, A.h - bar - m / 2 };  /* board and pad */
     int tall = R.h - R.w >= 3 * small + m, side, key;

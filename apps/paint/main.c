@@ -174,8 +174,9 @@ static int bar_bottom(capk_app *a) { return a->safe_top + 2 * row_h(a) + 3 * mar
 /* the bar: a row of color swatches, and under it the size, undo and clear buttons */
 static capk_box bar_row(capk_app *a, int r)
 {
+    capk_box s = capk_safe(a);
     int m = margin(a);
-    capk_box row = { m, a->safe_top + m + r * (row_h(a) + m), a->width - 2 * m, row_h(a) };
+    capk_box row = { s.x + m, s.y + m + r * (row_h(a) + m), s.w - 2 * m, row_h(a) };
     return row;
 }
 static capk_box color_box(capk_app *a, int i) { return capk_cell(bar_row(a, 0), i, ncolors, margin(a)); }

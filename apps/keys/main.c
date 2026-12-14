@@ -190,8 +190,9 @@ static int kb_top(capk_app *a)
 
 static capk_box cell(capk_app *a, int y, int i, int n)
 {
+    capk_box s = capk_safe(a);
     int m = margin(a);
-    capk_box row = { m, y, a->width - 2 * m, row_h(a) };
+    capk_box row = { s.x + m, y, s.w - 2 * m, row_h(a) };
     return capk_cell(row, i, n, m);
 }
 static capk_box wave_box(capk_app *a, int i) { return cell(a, row1_y(a), i, NWAVES); }
@@ -252,7 +253,7 @@ void app_draw(capk_app *a, capk_canvas *c)
     char line[64];
     if (rate > 0) snprintf(line, sizeof line, "KEYS   %d HZ", rate);
     else snprintf(line, sizeof line, "KEYS   NO AUDIO OUTPUT");
-    capk_text(c, m, status_y(a), s, rate > 0 ? RGB(150, 160, 180) : RGB(230, 90, 80), line);
+    capk_text(c, capk_safe(a).x + m, status_y(a), s, rate > 0 ? RGB(150, 160, 180) : RGB(230, 90, 80), line);
 
     for (int i = 0; i < NWAVES; i++)
         capk_button(c, wave_box(a, i), s, i == kept.wave ? ON : BUTTON, FG, wave_names[i]);

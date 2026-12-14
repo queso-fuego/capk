@@ -65,9 +65,9 @@ static void delete_char(capk_app *a)
 static int bar_h(capk_app *a) { return capk_dp(a, 48); }
 static capk_box text_box(capk_app *a)
 {
-    int m = capk_dp(a, 12), y = a->safe_top + bar_h(a) + m;
-    capk_box b = { a->safe_left + m, y, a->width - a->safe_left - a->safe_right - 2 * m,
-                   (a->height - a->safe_bottom - y) * 45 / 100 };
+    capk_box s = capk_safe(a);
+    int m = capk_dp(a, 12), y = s.y + bar_h(a) + m;
+    capk_box b = { s.x + m, y, s.w - 2 * m, (s.y + s.h - y) * 45 / 100 };
     return b;
 }
 static capk_box button(capk_app *a, int i)       /* two rows of three under the text */

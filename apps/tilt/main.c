@@ -36,8 +36,9 @@ static int scale(capk_app *a) { return capk_dp(a, 2.5f); }
 
 static capk_box clear_box(capk_app *a)
 {
+    capk_box s = capk_safe(a);
     int m8 = capk_dp(a, 8), w = capk_text_width(scale(a), "CLEAR") + 2 * m8;
-    capk_box b = { a->width - a->safe_right - w - m8, a->safe_top + m8, w, bar_h(a) - 2 * m8 };
+    capk_box b = { s.x + s.w - w - m8, s.y + m8, w, bar_h(a) - 2 * m8 };
     return b;
 }
 

@@ -83,6 +83,9 @@ int      capk_inside(capk_box b, float x, float y);
 /* the i-th of n equal cells across row, gap pixels apart; together they fill the row */
 capk_box capk_cell(capk_box row, int i, int n, int gap);
 capk_box capk_inset(capk_box b, int d);         /* d pixels smaller on every side */
+/* the screen inside the system bars and the camera cutout (a->safe_*): where buttons and text
+   can go. capk_inset(capk_safe(a), m) adds a margin. */
+capk_box capk_safe(const capk_app *a);
 void     capk_text_center(capk_canvas *c, capk_box b, int scale, uint32_t color, const char *s);
 /* text at the top right of b */
 void     capk_text_right(capk_canvas *c, capk_box b, int scale, uint32_t color, const char *s);

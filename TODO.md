@@ -37,8 +37,10 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       match (`WindowInsetsController.setSystemBarsAppearance` on API 30+,
       `setSystemUiVisibility` before), and apps draw with the theme's colors. Today the bar
       icons are always light, so timer and calc paint a dark strip under the status bar.
-- [ ] **The safe area as a box**: a `capk_box` inside the screen's insets and a margin. timer,
-      pad, fetch, devinfo and calc each work it out with the same four sums.
+- [x] **The safe area as a box**: `capk_safe(a)`, the screen inside the insets, with
+      `capk_inset` for a margin. timer, pad, fetch, devinfo, calc and snake use it in place of
+      the same four sums; paint, keys, hello and bounce now keep their buttons and text out of
+      a side cutout in landscape too.
 - [ ] **Loading a saved struct**: one call for `capk_load` + size check + magic number +
       copy, which timer and calc both write out. Worth it once a third app needs it.
 - [ ] **Audio input**: recording through AAudio, with an example.

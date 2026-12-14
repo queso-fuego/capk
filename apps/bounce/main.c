@@ -94,8 +94,9 @@ void app_draw(capk_app *a, capk_canvas *c)
     capk_rect(c, 0, 0, c->w, bar, a->animating ? RGB(40, 130, 90) : RGB(130, 60, 40));
     snprintf(line, sizeof line, "%s %2.0f FPS  DRAW %.1f MS  BALLS %d",
              a->animating ? "RUN" : "PAUSED", fps, draw_ms, kept.nballs);
-    int fs = capk_text_fit(s, 1, c->w - 8 * s, line);
-    capk_text(c, 4 * s, a->safe_top + 5 * s, fs, RGB(255, 255, 255), line);
+    capk_box safe = capk_safe(a);
+    int fs = capk_text_fit(s, 1, safe.w - 8 * s, line);
+    capk_text(c, safe.x + 4 * s, safe.y + 5 * s, fs, RGB(255, 255, 255), line);
 
     /* stats: averaged over ~0.5 s */
     float ms = (float)(now_ns() - t0) * 1e-6f;

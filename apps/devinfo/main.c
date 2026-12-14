@@ -238,7 +238,8 @@ void app_init(capk_app *a)
 void app_draw(capk_app *a, capk_canvas *c)
 {
     int s = scale(a), m = capk_dp(a, 12), lh = CAPK_LINE * s;
-    int left = a->safe_left + m, right = a->width - a->safe_right - m;
+    capk_box safe = capk_inset(capk_safe(a), m);
+    int left = safe.x, right = safe.x + safe.w;
     int label_w = 11 * 6 * s;          /* "NAVIGATION " */
     build_rows(a);
 

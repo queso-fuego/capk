@@ -24,6 +24,13 @@ capk_box capk_cell(capk_box row, int i, int n, int gap)
     return b;
 }
 
+capk_box capk_safe(const capk_app *a)
+{
+    capk_box b = { a->safe_left, a->safe_top, a->width - a->safe_left - a->safe_right,
+                   a->height - a->safe_top - a->safe_bottom };
+    return b;
+}
+
 capk_box capk_inset(capk_box b, int d)
 {
     capk_box r = { b.x + d, b.y + d, b.w - 2 * d, b.h - 2 * d };
