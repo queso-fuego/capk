@@ -501,9 +501,14 @@ static void test_timer(void)
     CHECK(changed(&c, &d, digits) == 0, "stopped: %ld pixels changed", changed(&c, &d, digits));
     CHECK(press("RESET"), "no RESET button when stopped");
 
+    /* hours: +1 H on the 5 minutes it starts with */
+    sh("logcat -c");
+    CHECK(press("TIMER") && press("+1 H") && press("START"), "the timer's hour buttons");
+    CHECK(wait_log("timer: started, 1:05:00", 3000), "+1 H does not add an hour");
+    CHECK(press("RESET"), "no RESET while the timer runs");
+
     /* a 10 s countdown: its end is a timerfd on the looper */
-    CHECK(press("TIMER") && press("1 MIN") && press("-1 MIN") && press("+10 S"),
-          "the timer's buttons");
+    CHECK(press("1 MIN") && press("-1 MIN") && press("+10 S"), "the timer's buttons");
     sh("logcat -c");
     CHECK(press("START"), "no START button on the timer");
     CHECK(wait_log("timer: done", 15000), "the timer ends");
@@ -532,6 +537,20 @@ static void test_timer(void)
     notes = out(NULL, "shell dumpsys notification");
     CHECK(strstr(notes, "pkg=org.capk.timer") == NULL, "its notifications are still there");
     free(notes);
+
+    /* the alarm: RESET makes it the next whole minute, when it rings; SNOOZE sets it 10
+       minutes on, a restart keeps it, and CANCEL stops it */
+    sh("logcat -c");
+    CHECK(press("ALARM") && press("RESET") && press("SET"), "the alarm's buttons");
+    CHECK(wait_log("timer: alarm set for ", 3000), "the alarm is not set");
+    CHECK(wait_log("timer: alarm done", 70000), "the alarm does not go off");
+    CHECK(log_has("timer: ringing"), "the alarm does not ring");
+    CHECK(press("SNOOZE") && wait_log("timer: alarm snoozed to ", 3000), "no SNOOZE");
+    restart(&s);
+    CHECK(log_has("alarm state 1"), "the snoozed alarm is not kept");
+    CHECK(press("CANCEL") && wait_log("timer: alarm cancelled", 3000), "no CANCEL");
+    CHECK(!list(&s) && button(&s, "SET", &(box){0}),
+          "cancelled, the alarm can be set again");
     free(a.px); free(b.px); free(c.px); free(d.px);
     finish();
 }

@@ -67,12 +67,14 @@ mode and it updates at once; drag to scroll.
 
 ![devinfo](docs/devinfo.png)
 
-`apps/timer` is a stopwatch with laps and a countdown timer that beeps, vibrates and flashes
-when it runs out. The countdown's end is a `timerfd` on the main thread's `ALooper`, so it
+`apps/timer` is a stopwatch with laps, a countdown timer of up to 99 hours, and an alarm for
+a time of day on a chosen day, with SNOOZE. The timer and the alarm beep, vibrate and flash
+when they go off. Each countdown's end is a `timerfd` on the main thread's `ALooper`, so it
 fires whether or not anything is drawing. Times are `CLOCK_BOOTTIME` instants saved to a file
-at each change: a running stopwatch or timer keeps going while the app is closed or killed,
-and through the phone's sleep. Away from the app, a running clock shows as a notification
-whose clock the system keeps going, as a status bar chip on Android 16+. When the countdown
+at each change: a running stopwatch, timer or alarm keeps going while the app is closed or
+killed, and through the phone's sleep; the alarm is kept as the wall-clock time it is for, so
+it also survives a reboot. Away from the app, each running clock shows as a notification
+whose clock the system keeps going, as a status bar chip on Android 16+. When a countdown
 ends in the background, an alert notification rings; on the lock screen it opens the app.
 
 ![timer](docs/timer.png)

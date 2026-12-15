@@ -105,7 +105,8 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
 - [x] **fetch**: fetches an http:// address and shows the response
 - [x] **devinfo**: the device, screen and configuration (`AConfiguration`), ABI, CPUs, memory,
       kernel and sensors
-- [x] **timer**: a stopwatch and a countdown; timerfd on the looper, state in a file.
+- [x] **timer**: a stopwatch, a countdown of up to 99 hours, and an alarm for a time of day
+      on a chosen day, with snooze; timerfd on the looper, state in a file.
       Done since: notifications with a running clock (a status bar chip on Android 16+), and
       a ring in the background, by an alarm that thaws the frozen app and an alert
       notification. Not possible without Java code: ringing once Android killed the app
