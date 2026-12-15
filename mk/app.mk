@@ -116,8 +116,11 @@ $(OUT):
 
 install: $(OUT)/$(APP).apk
 	$(ADB) install -r $<
+# as the launcher starts it: started any other way, the launcher's icon would later open a
+# second activity on top of this one, without its saved state
 run:
-	$(ADB) shell am start -n $(PKG)/android.app.NativeActivity
+	$(ADB) shell am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
+	    -n $(PKG)/android.app.NativeActivity
 # Waydroid: like run, but the app gets its own desktop window (scripts/waydroid.sh)
 wrun:
 	$(TOP)/scripts/waydroid.sh run $(PKG)
