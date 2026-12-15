@@ -49,7 +49,10 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       on underruns) checked on a Pixel 8's MMAP path: 96 frames (2 ms) and no underruns, over
       8 starts, 20 s of sliding notes, and with every core kept busy (AAudio's callback thread
       is real-time). It grows only under Waydroid, 960 to 1080 frames after one underrun.
-- [ ] **TLS for https** in `capk_http_get`: a large job without a TLS library.
+- [x] **TLS for https** in `capk_http_get`, through Android's own TLS: Java's SSLSocket by
+      JNI, from net.c's worker thread, with the system's CAs and the default hostname check.
+      capk's C still makes the request and reads the response; fetch follows redirects to
+      https and shows the TLS version. Later, if wanted: HTTP/1.1 keep-alive, POST
 - [x] **Device tests for rotation**: each app turned to landscape and back, redrawn in the
       same process with its buttons in the safe area and the theme button working. It found
       that `activity->assetManager` keeps the configuration of the start (devinfo said

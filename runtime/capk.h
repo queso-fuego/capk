@@ -339,9 +339,10 @@ int   capk_wake_at(capk_app *a, int64_t when);
 /* show the activity over the lock screen, turning the screen on (on 1), or not (0) */
 int   capk_lock_screen(capk_app *a, int show);
 
-/* HTTP (runtime/net.c): capk_http_get fetches a plain http:// URL (no https: capk has no TLS)
-   on a worker thread, and calls fn on the main thread with the response, which is valid until
-   fn returns. Returns 0, or -1 if it could not start (fn is then not called); a bad URL or a
+/* HTTP (runtime/net.c): capk_http_get fetches an http:// or https:// URL on a worker thread,
+   and calls fn on the main thread with the response, which is valid until fn returns. https
+   goes through Android's own TLS (Java's SSLSocket, by JNI): the certificate must chain to a
+   CA the system trusts and be for the host, or the request fails with an error. Returns 0, or -1 if it could not start (fn is then not called); a bad URL or a
    failed request still calls fn, with status 0 and an error. The app needs
    <uses-permission android:name="android.permission.INTERNET"/>. Redirects are not followed:
    look at the Location header. */
@@ -353,6 +354,7 @@ typedef struct {
     const char *body;        /* 0-terminated, though it may also contain 0 bytes: see size */
     size_t size;
     int ms;                  /* from the request to the end of the response */
+    const char *tls;         /* https: the protocol and cipher, "TLSv1.3 TLS_AES_..."; else NULL */
 } capk_http_response;
 typedef void capk_http_fn(capk_app *a, void *user, const capk_http_response *r);
 int capk_http_get(capk_app *a, const char *url, capk_http_fn *fn, void *user);
@@ -389,6 +391,15 @@ int  capk__read_insets(capk_app *a);
 int  capk__light_bars(capk_app *a, int light);           /* jni.c: dark icons on the bars */
 int  capk__read_config(capk_app *a, AConfiguration *cfg);  /* jni.c: the current one; 0 or -1 */
 int  capk__display_rotation(capk_app *a);     /* jni.c: degrees, 0 90 180 270; -1 */
+/* jni.c: https for net.c, through Android's TLS, on its worker thread (attached from open to
+   close); errors are put in err */
+typedef struct capk__tls capk__tls;
+int  capk__tls_ready(capk_app *a);       /* on the main thread first: 0, or -1 if no Java */
+capk__tls *capk__tls_open(const char *host, int port, int timeout_ms, char *err, size_t n,
+                          char *proto, size_t pn);
+int  capk__tls_write(capk__tls *t, const void *p, size_t n, const char *host, char *err, size_t en);
+long capk__tls_read(capk__tls *t, void *p, size_t n, const char *host, char *err, size_t en);
+void capk__tls_close(capk__tls *t);
 /* gfx.c: a YUV 4:2:0 frame (w and h even), turned clockwise by turn degrees, then mirrored
    left to right if mirror, into c->px (room for w * h pixels): sets c->w, h and stride */
 typedef struct {

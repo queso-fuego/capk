@@ -7,6 +7,7 @@
 #include <android/asset_manager_jni.h>
 #include <android/choreographer.h>
 #include <jni.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -973,4 +974,228 @@ int capk_lock_screen(capk_app *a, int show)
     }
     end(env);
     return ret;
+}
+
+/* ------------------------------------------------------------------ TLS, for https */
+
+/* capk_http_get's worker thread talks https through Android's own TLS: a java.net.Socket
+   connects, an SSLSocket from the default factory is layered over it (the host's name goes
+   with it, for SNI), the handshake checks the chain against the system's trusted CAs, and
+   the default HostnameVerifier checks that the certificate is for the host. net.c's C code
+   still makes the request and reads the response; this only moves the bytes. Everything
+   here runs on that worker thread, attached to the JavaVM from open to close. */
+struct capk__tls {
+    JNIEnv *env;
+    jobject sock, in, out;
+    jbyteArray buf;
+    jmethodID read, write, flush, close;
+};
+#define TLS_BUF 16384
+
+int capk__tls_ready(capk_app *a)
+{
+    JNIEnv *env = begin(a);                          /* keeps the JavaVM for the worker */
+    if (env) end(env);
+    return vm ? 0 : -1;
+}
+
+/* the pending exception, cleared, as a message in err: what it was is found down its causes */
+static void why_in(JNIEnv *env, jthrowable e, const char *host, char *err, size_t n);
+static void why(JNIEnv *env, const char *host, char *err, size_t n)
+{
+    jthrowable e = (*env)->ExceptionOccurred(env);
+    (*env)->ExceptionClear(env);
+    snprintf(err, n, "TLS: failed with %s", host);
+    if (!e || J(PushLocalFrame, 64) < 0) { (*env)->ExceptionClear(env); return; }
+    why_in(env, e, host, err, n);
+    J(PopLocalFrame, NULL);
+}
+static void why_in(JNIEnv *env, jthrowable e, const char *host, char *err, size_t n)
+{
+    static const struct { const char *cls, *say; } kinds[] = {
+        { "java/net/UnknownHostException", "cannot look up %s" },
+        { "java/net/SocketTimeoutException", "timed out with %s" },
+        { "java/net/ConnectException", "cannot connect to %s" },
+        { "java/net/NoRouteToHostException", "cannot connect to %s" },
+        { "java/security/cert/CertificateException", "TLS: bad certificate from %s" },
+        { "java/security/cert/CertPathValidatorException", "TLS: certificate of %s not trusted" },
+    };                                    /* the last of these in the causes says it */
+    jclass T = (*env)->FindClass(env, "java/lang/Throwable");
+    jmethodID cause = T ? (*env)->GetMethodID(env, T, "getCause", "()Ljava/lang/Throwable;") : NULL;
+    jmethodID str = T ? (*env)->GetMethodID(env, T, "toString", "()Ljava/lang/String;") : NULL;
+    if ((*env)->ExceptionCheck(env) || !cause || !str) { (*env)->ExceptionClear(env); return; }
+    int kind = -1;
+    jthrowable root = e;
+    for (int depth = 0; e && depth < 8; depth++) {
+        for (int k = 0; k < (int)(sizeof kinds / sizeof *kinds); k++) {
+            jclass c = (*env)->FindClass(env, kinds[k].cls);
+            if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); continue; }
+            if ((*env)->IsInstanceOf(env, e, c) && (kind < 0 || k > kind)) kind = k;
+        }
+        root = e;
+        e = (*env)->CallObjectMethod(env, e, cause);
+        if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); e = NULL; }
+    }
+    jstring s = (*env)->CallObjectMethod(env, root, str);
+    char *msg = s && !(*env)->ExceptionCheck(env) ? cstr(env, s) : NULL;
+    (*env)->ExceptionClear(env);
+    int k = 0;
+    if (kind >= 0) k = snprintf(err, n, kinds[kind].say, host);
+    else k = snprintf(err, n, "TLS: failed with %s", host);
+    if (msg && kind != 0 && kind != 1 && k > 0 && (size_t)k < n)   /* lookups, timeouts: clear */
+        snprintf(err + k, n - (size_t)k, " (%s)", msg);
+    free(msg);
+}
+
+capk__tls *capk__tls_open(const char *host, int port, int timeout_ms, char *err, size_t n,
+                          char *proto, size_t pn)
+{
+    JNIEnv *env = NULL;
+    if (!vm || (*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK || !env) {
+        snprintf(err, n, "TLS: no Java VM");
+        return NULL;
+    }
+    capk__tls *t = calloc(1, sizeof *t);
+    if (!t || J(PushLocalFrame, 32) < 0) {
+        (*env)->ExceptionClear(env);
+        snprintf(err, n, "out of memory");
+        free(t);
+        (*vm)->DetachCurrentThread(vm);
+        return NULL;
+    }
+    t->env = env;
+    jobject plain = NULL, sock = NULL;
+#define OK(x) ((x), !(*env)->ExceptionCheck(env))
+    jclass Socket = J(FindClass, "java/net/Socket");
+    jclass Addr = Socket ? J(FindClass, "java/net/InetSocketAddress") : NULL;
+    jclass Factory = Addr ? J(FindClass, "javax/net/ssl/SSLSocketFactory") : NULL;
+    jclass Https = Factory ? J(FindClass, "javax/net/ssl/HttpsURLConnection") : NULL;
+    jclass Ssl = Https ? J(FindClass, "javax/net/ssl/SSLSocket") : NULL;
+    jclass Session = Ssl ? J(FindClass, "javax/net/ssl/SSLSession") : NULL;
+    jclass Verifier = Session ? J(FindClass, "javax/net/ssl/HostnameVerifier") : NULL;
+    jclass In = Verifier ? J(FindClass, "java/io/InputStream") : NULL;
+    jclass Out = In ? J(FindClass, "java/io/OutputStream") : NULL;
+    if (!Out) goto failed;
+    jmethodID close = J(GetMethodID, Socket, "close", "()V");
+    if (!OK(plain = J(NewObject, Socket, J(GetMethodID, Socket, "<init>", "()V")))) goto failed;
+    jstring jhost = jstr(env, host);
+    jobject addr = jhost ? J(NewObject, Addr, J(GetMethodID, Addr, "<init>", "(Ljava/lang/String;I)V"),
+                             jhost, (jint)port) : NULL;
+    if ((*env)->ExceptionCheck(env) || !addr) goto failed;
+    if (!OK(J(CallVoidMethod, plain, J(GetMethodID, Socket, "connect", "(Ljava/net/SocketAddress;I)V"),
+              addr, (jint)timeout_ms)))
+        goto failed;
+    if (!OK(J(CallVoidMethod, plain, J(GetMethodID, Socket, "setSoTimeout", "(I)V"), (jint)timeout_ms)))
+        goto failed;
+    jobject factory;
+    if (!OK(factory = J(CallStaticObjectMethod, Factory,
+                        J(GetStaticMethodID, Factory, "getDefault", "()Ljavax/net/SocketFactory;"))))
+        goto failed;
+    if (!OK(sock = J(CallObjectMethod, factory,
+                     J(GetMethodID, Factory, "createSocket",
+                       "(Ljava/net/Socket;Ljava/lang/String;IZ)Ljava/net/Socket;"),
+                     plain, jhost, (jint)port, JNI_TRUE)))
+        goto failed;
+    if (!OK(J(CallVoidMethod, sock, J(GetMethodID, Ssl, "startHandshake", "()V")))) goto failed;
+    jobject session, verifier;
+    if (!OK(session = J(CallObjectMethod, sock,
+                        J(GetMethodID, Ssl, "getSession", "()Ljavax/net/ssl/SSLSession;"))))
+        goto failed;
+    if (!OK(verifier = J(CallStaticObjectMethod, Https,
+                         J(GetStaticMethodID, Https, "getDefaultHostnameVerifier",
+                           "()Ljavax/net/ssl/HostnameVerifier;"))))
+        goto failed;
+    jboolean match = J(CallBooleanMethod, verifier,
+                       J(GetMethodID, Verifier, "verify",
+                         "(Ljava/lang/String;Ljavax/net/ssl/SSLSession;)Z"), jhost, session);
+    if ((*env)->ExceptionCheck(env)) goto failed;
+    if (!match) {
+        J(CallVoidMethod, sock, close);
+        (*env)->ExceptionClear(env);
+        snprintf(err, n, "TLS: the certificate is not for %s", host);
+        goto out;
+    }
+    const char *getter[2] = { "getProtocol", "getCipherSuite" };
+    proto[0] = 0;
+    for (int i = 0; i < 2; i++) {
+        jstring s = J(CallObjectMethod, session, J(GetMethodID, Session, getter[i], "()Ljava/lang/String;"));
+        char *c = s && !(*env)->ExceptionCheck(env) ? cstr(env, s) : NULL;
+        (*env)->ExceptionClear(env);
+        size_t k = strlen(proto);
+        snprintf(proto + k, pn - k, "%s%s", i ? " " : "", c ? c : "?");
+        free(c);
+    }
+    jobject in, out;
+    if (!OK(in = J(CallObjectMethod, sock, J(GetMethodID, Socket, "getInputStream", "()Ljava/io/InputStream;")))
+        || !OK(out = J(CallObjectMethod, sock,
+                       J(GetMethodID, Socket, "getOutputStream", "()Ljava/io/OutputStream;"))))
+        goto failed;
+    jbyteArray buf = J(NewByteArray, TLS_BUF);
+    t->read = J(GetMethodID, In, "read", "([BII)I");
+    t->write = J(GetMethodID, Out, "write", "([BII)V");
+    t->flush = J(GetMethodID, Out, "flush", "()V");
+    t->close = close;
+    if ((*env)->ExceptionCheck(env) || !buf || !t->read || !t->write || !t->flush || !close)
+        goto failed;
+    t->sock = J(NewGlobalRef, sock);
+    t->in = J(NewGlobalRef, in);
+    t->out = J(NewGlobalRef, out);
+    t->buf = J(NewGlobalRef, buf);
+    J(PopLocalFrame, NULL);
+    return t;
+#undef OK
+
+failed:
+    why(env, host, err, n);
+    {
+        jobject s = sock ? sock : plain;   /* the SSLSocket closes the plain one with it */
+        jclass c = s ? J(GetObjectClass, s) : NULL;
+        jmethodID m = c ? J(GetMethodID, c, "close", "()V") : NULL;
+        if (m) J(CallVoidMethod, s, m);
+        (*env)->ExceptionClear(env);
+    }
+out:
+    J(PopLocalFrame, NULL);
+    free(t);
+    (*vm)->DetachCurrentThread(vm);
+    return NULL;
+}
+
+int capk__tls_write(capk__tls *t, const void *p, size_t n, const char *host, char *err, size_t en)
+{
+    JNIEnv *env = t->env;
+    for (size_t done = 0; done < n;) {
+        jint k = (jint)(n - done < TLS_BUF ? n - done : TLS_BUF);
+        J(SetByteArrayRegion, t->buf, 0, k, (const jbyte *)p + done);
+        J(CallVoidMethod, t->out, t->write, t->buf, 0, k);
+        if ((*env)->ExceptionCheck(env)) { why(env, host, err, en); return -1; }
+        done += (size_t)k;
+    }
+    J(CallVoidMethod, t->out, t->flush);
+    if ((*env)->ExceptionCheck(env)) { why(env, host, err, en); return -1; }
+    return 0;
+}
+
+long capk__tls_read(capk__tls *t, void *p, size_t n, const char *host, char *err, size_t en)
+{
+    JNIEnv *env = t->env;
+    jint k = J(CallIntMethod, t->in, t->read, t->buf, 0, (jint)(n < TLS_BUF ? n : TLS_BUF));
+    if ((*env)->ExceptionCheck(env)) { why(env, host, err, en); return -1; }
+    if (k <= 0) return 0;
+    J(GetByteArrayRegion, t->buf, 0, k, p);
+    return k;
+}
+
+void capk__tls_close(capk__tls *t)
+{
+    if (!t) return;
+    JNIEnv *env = t->env;
+    J(CallVoidMethod, t->sock, t->close);
+    (*env)->ExceptionClear(env);
+    J(DeleteGlobalRef, t->sock);
+    J(DeleteGlobalRef, t->in);
+    J(DeleteGlobalRef, t->out);
+    J(DeleteGlobalRef, t->buf);
+    free(t);
+    (*vm)->DetachCurrentThread(vm);
 }

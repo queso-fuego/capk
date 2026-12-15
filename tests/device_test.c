@@ -15,6 +15,7 @@
 #include <math.h>
 #include <netinet/in.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1451,7 +1452,7 @@ static void *server(void *arg)
         while (n < sizeof buf - 1 && (k = recv(fd, buf + n, sizeof buf - 1 - n, 0)) > 0) {
             n += (size_t)k;
             buf[n] = 0;
-            if (strstr(buf, "\r\n\r\n")) break;
+            if (strstr(buf, "\r\n\r\n") || (n >= 5 && buf[0] == 0x16)) break;   /* or TLS */
         }
         buf[n] = 0;
         memcpy(request, buf, n + 1);
@@ -1463,6 +1464,11 @@ static void *server(void *arg)
         if (strstr(buf, ".webp HTTP/")) { type = "image/webp"; body = animation; size = sizeof animation; }
         int len = snprintf(resp, sizeof resp, "HTTP/1.0 200 OK\r\nContent-Type: %s\r\n"
                            "Content-Length: %zu\r\n\r\n", type, size);
+        if (strstr(buf, "/capk-to-https HTTP/")) {
+            len = snprintf(resp, sizeof resp, "HTTP/1.0 301 Moved\r\n"
+                           "Location: https://example.com/\r\nContent-Length: 0\r\n\r\n");
+            size = 0;
+        }
         send(fd, resp, (size_t)len, MSG_NOSIGNAL);
         send(fd, body, size, MSG_NOSIGNAL);
         close(fd);
@@ -1477,6 +1483,88 @@ static int wait_requests(int n)
         msleep(100);
     }
     return 0;
+}
+
+/* type url into fetch's address field (keys erase what is there) and fetch it */
+static void fetch_url(const char *keys, const char *url)
+{
+    sh("logcat -c");
+    sh("shell input keyevent %s", keys);
+    sh("shell input text '%s'", url);
+    sh("shell input keyevent ENTER");
+}
+
+/* https: an untrusted certificate (openssl s_server's own, made here) and TLS to a plain http
+   server fail with errors; then, if the device reaches the internet, an http:// redirect to
+   https://example.com/ is followed and fetched, and a certificate for another host is
+   refused */
+static void fetch_https(screen *s, const char *keys, int http_port)
+{
+    char dir[600], cmd[2048], url[128], want[256];
+    snprintf(dir, sizeof dir, "%s/tests/build/tls", top);
+    snprintf(cmd, sizeof cmd, "mkdir -p '%s' && openssl req -x509 -newkey ec -pkeyopt "
+             "ec_paramgen_curve:prime256v1 -nodes -keyout '%s/key.pem' -out '%s/cert.pem' "
+             "-days 2 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 >/dev/null 2>&1",
+             dir, dir, dir);
+    int made = system(cmd) == 0;
+    CHECK(made, "openssl cannot make a certificate");
+    /* a free port for s_server: the kernel's choice, let go of just before */
+    int fd = socket(AF_INET, SOCK_STREAM, 0), port = 0;
+    struct sockaddr_in sa = { 0 };
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t len = sizeof sa;
+    if (fd >= 0 && !bind(fd, (struct sockaddr *)&sa, sizeof sa)
+        && !getsockname(fd, (struct sockaddr *)&sa, &len))
+        port = ntohs(sa.sin_port);
+    if (fd >= 0) close(fd);
+    long pid = 0;
+    if (made && port) {
+        snprintf(cmd, sizeof cmd, "cd '%s' && { openssl s_server -accept 127.0.0.1:%d -cert "
+                 "cert.pem -key key.pem -www -quiet </dev/null >/dev/null 2>&1 & echo $!; }",
+                 dir, port);
+        FILE *f = popen(cmd, "r");
+        if (f) { if (fscanf(f, "%ld", &pid) != 1) pid = 0; pclose(f); }
+    }
+    CHECK(pid > 0 && !sh("reverse tcp:%d tcp:%d", port, port), "no TLS server");
+    if (pid > 0) {
+        msleep(500);
+        snprintf(url, sizeof url, "https://127.0.0.1:%d/", port);
+        fetch_url(keys, url);
+        snprintf(want, sizeof want, "http: %s: TLS: certificate of 127.0.0.1 not trusted", url);
+        CHECK(wait_log(want, 8000), "a self-signed certificate is not refused");
+        kill((pid_t)pid, SIGTERM);
+        sh("reverse --remove tcp:%d", port);
+    }
+    snprintf(url, sizeof url, "https://127.0.0.1:%d/capk-test", http_port);
+    fetch_url(keys, url);
+    snprintf(want, sizeof want, "http: %s: TLS: failed with 127.0.0.1", url);
+    CHECK(wait_log(want, 8000), "TLS to a plain http server does not fail as it should");
+
+    /* the internet: an http:// page that moves to https://example.com/ */
+    snprintf(url, sizeof url, "http://127.0.0.1:%d/capk-to-https", http_port);
+    fetch_url(keys, url);
+    const char *ok = "http: https://example.com/: 200, ";
+    for (int t = 0; t < 15000 && !log_has(ok) && !log_has("http: https://example.com/: "); t += 200)
+        msleep(200);
+    char *log = out(NULL, "logcat -d -s capk:I");
+    char *line = strstr(log, "http: https://example.com/: ");
+    if (line && !strncmp(line, ok, strlen(ok))) {
+        CHECK(strstr(line, " ms, TLSv1.") != NULL, "no TLS protocol: %.120s", line);
+        shot a = take();
+        CHECK(colors(&a, (box){ 0, s->h / 3, s->w, s->h / 3 }) > 1, "the https page does not show");
+        free(a.px);
+        fetch_url(keys, "https://wrong.host.badssl.com/");
+        CHECK(wait_log("TLS: the certificate is not for wrong.host.badssl.com", 15000)
+              || wait_log("http: https://wrong.host.badssl.com/: cannot", 100)
+              || wait_log("http: https://wrong.host.badssl.com/: timed out", 100),
+              "a certificate for another host is not refused");
+    } else if (line && (!strncmp(line + 28, "cannot ", 7) || !strncmp(line + 28, "timed out", 9))) {
+        printf("fetch   (https to the internet skipped: %.*s)\n", (int)strcspn(line, "\n"), line);
+    } else {
+        CHECK(0, "the redirect to https://example.com/ is not followed: %.150s", line ? line : "");
+    }
+    free(log);
 }
 
 static void test_fetch(void)
@@ -1562,6 +1650,7 @@ static void test_fetch(void)
           seen_a ? "seen" : "not seen", seen_b ? "seen" : "not seen");
     CHECK(wait_log("image: animation of 2 frames", 3000), "the animation does not loop");
     free(a.px); free(b.px); free(c.px); free(d.px);
+    fetch_https(&s, keys, port);
     finish();
 done:
     sh("reverse --remove tcp:%d", port);

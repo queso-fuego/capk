@@ -53,9 +53,10 @@ text as a web address, or buzz. Each of those is a Java API, called from C throu
 
 ![pad](docs/pad.png)
 
-`apps/fetch` fetches an `http://` address on a worker thread and shows the body or the headers,
-scrolled by dragging; an image body shows as the picture, played if animated. It follows redirects to other
-`http://` addresses; capk has no TLS, so for `https://` OPEN hands the address to the browser.
+`apps/fetch` fetches an `http://` or `https://` address on a worker thread and shows the body
+or the headers, scrolled by dragging, with the TLS version for https; an image body shows as
+the picture, played if animated. It follows redirects, and OPEN hands the address to the
+browser.
 
 ![fetch](docs/fetch.png)
 
@@ -269,7 +270,9 @@ it, and delete the two overlay files.
   composites), both cmap formats, metrics and wrapping; then the font cut short at every length
   and changed at random, which must be refused or drawn without a bad read
 - `tests/net_test.c` runs `runtime/net.c` on the host against a server in the test, on
-  127.0.0.1: headers, bodies with 0 bytes, 1 MiB in pieces, bad addresses, failures
+  127.0.0.1: headers, bodies with 0 bytes, 1 MiB in pieces, bad addresses, failures; and
+  https through a fake TLS layer, including a connection cut instead of closed (the end only
+  if Content-Length is all there)
 - `tests/png_test.c` decodes what `tools/png.c` writes, with its own inflate, and compares
   every pixel
 - `checkapk -t` corrupts hello.apk in memory 8 ways; each must be rejected for the right reason
@@ -288,7 +291,9 @@ On a device (Waydroid, or an unlocked phone), with `ANDROID_SERIAL` set:
 
 `tests/device_test.c` installs each app and uses it through adb: taps, swipes and typing; a
 restart after its process is killed in the background (the state must come back); for fetch, a
-page from a server in the test, reached through `adb reverse`. It checks screenshots (did this
+page from a server in the test, reached through `adb reverse`, and https: a self-signed
+certificate from `openssl s_server` must be refused, and, if the device reaches the internet,
+a redirect to https://example.com/ is fetched and wrong.host.badssl.com refused. It checks screenshots (did this
 part of the screen change, or stay the same) and the app's log, and keeps the screenshots, a
 quarter size, in `tests/build/shots/`. To find buttons it sets `debug.capk.test=1`, in which
 the runtime answers F12 by logging the screen size, the insets and each button the last frame
@@ -492,9 +497,13 @@ What the runtime offers, and an app that shows each:
     `POST_NOTIFICATIONS` from Android 13.
   - `apps/timer` uses them; see its manifest for the permissions.
 - **The network**: add `<uses-permission android:name="android.permission.INTERNET"/>` to the
-  manifest. `capk_http_get(a, "http://...", fn, user)` does the request on a worker thread and
+  manifest. `capk_http_get(a, "https://...", fn, user)` does the request on a worker thread and
   calls `fn` on the main thread with the status, headers and body; `capk_http_header` finds
-  one header. Only plain HTTP: there is no TLS. The BSD socket API (`<sys/socket.h>`,
+  one header. https goes through Android's own TLS, Java's `SSLSocket` called by JNI: TLS 1.2
+  and 1.3, the certificate checked against the CAs the system trusts and the host's name, and
+  fixes that come with the OS. capk's C code still writes the request and reads the response
+  (HTTP/1.0, GET); `r->tls` says what was spoken, such as "TLSv1.3 TLS_AES_128_GCM_SHA256".
+  The BSD socket API (`<sys/socket.h>`,
   `<netdb.h>`, `<poll.h>`, `<pthread.h>`) is there too, for anything else.
 
 Ideas for what to add next are in `TODO.md`.

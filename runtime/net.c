@@ -1,6 +1,7 @@
-/* capk HTTP: GET a plain http:// URL on a worker thread (name lookup and a slow server
+/* capk HTTP: GET an http:// or https:// URL on a worker thread (name lookup and a slow server
  * block, and the main thread must not), then give the response to the app on the main
- * thread, through a pipe its ALooper watches. No TLS, so no https://. The app needs
+ * thread, through a pipe its ALooper watches. https's bytes go through Android's TLS, by JNI
+ * (jni.c); the request and the response are made and read here all the same. The app needs
  * <uses-permission android:name="android.permission.INTERNET"/>. */
 #include "capk.h"
 #include <android/looper.h>
@@ -27,6 +28,9 @@ typedef struct job {
     capk_http_fn *fn;
     void *user;
     char *url, *host, *port, *path;
+    int https;
+    capk__tls *tls;                       /* https's connection, while there is one */
+    char proto[96];                       /* and what it spoke */
     char *data;                           /* the raw response, then cut into headers and body */
     size_t size;
     int64_t start_ns;
@@ -52,13 +56,13 @@ static void fail(job *j, const char *fmt, ...)
     va_end(ap);
 }
 
-/* http://host[:port][/path], host may be [v6 address] */
+/* http[s]://host[:port][/path], host may be [v6 address] */
 static int parse_url(job *j)
 {
     const char *u = j->url;
-    if (!strncmp(u, "https://", 8)) { fail(j, "https is not supported (capk has no TLS)"); return -1; }
-    if (strncmp(u, "http://", 7)) { fail(j, "not an http:// address: %s", u); return -1; }
-    u += 7;
+    j->https = !strncmp(u, "https://", 8);
+    if (!j->https && strncmp(u, "http://", 7)) { fail(j, "not an http:// address: %s", u); return -1; }
+    u += j->https ? 8 : 7;
     const char *host_end, *rest;
     if (*u == '[') {
         host_end = strchr(u, ']');
@@ -75,7 +79,7 @@ static int parse_url(job *j)
         j->port = strndup(rest + 1, n);
         rest += 1 + n;
     } else {
-        j->port = strdup("80");
+        j->port = strdup(j->https ? "443" : "80");
     }
     if (*rest && !strchr("/?#", *rest)) { fail(j, "bad address: %s", j->url); return -1; }
     /* the path, "/" first if it starts with "?"; spaces, control bytes and non-ASCII are sent
@@ -110,16 +114,22 @@ static int wait_for(int fd, short events)
     return n > 0 ? 0 : -1;
 }
 
-static int connect_to(job *j)
+/* without the INTERNET permission the lookup only says "no address" and socket() fails with
+   EPERM or EACCES, so ask for a socket first, to say what is wrong */
+static int no_permission(job *j)
 {
-    /* without the INTERNET permission the lookup only says "no address" and socket() fails
-       with EPERM or EACCES, so ask for a socket first, to say what is wrong */
     int probe = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (probe < 0 && (errno == EPERM || errno == EACCES)) {
         fail(j, "no network access: the manifest needs the INTERNET permission");
-        return -1;
+        return 1;
     }
     if (probe >= 0) close(probe);
+    return 0;
+}
+
+static int connect_to(job *j)
+{
+    if (no_permission(j)) return -1;
     struct addrinfo hints, *list = NULL;
     memset(&hints, 0, sizeof hints);
     hints.ai_family = AF_UNSPEC;
@@ -148,23 +158,61 @@ static int connect_to(job *j)
     return fd;
 }
 
-static int exchange(job *j, int fd)
+/* send n bytes, over TLS or not; 0, or -1 with the error set */
+static int put(job *j, int fd, const char *p, int n)
 {
-    char req[4096];
-    /* HTTP/1.0: the server sends the body as is (never chunked) and then closes */
-    int v6 = strchr(j->host, ':') != NULL, port80 = !strcmp(j->port, "80");
-    int n = snprintf(req, sizeof req, "GET %s HTTP/1.0\r\nHost: %s%s%s%s%s\r\n"
-                     "User-Agent: capk\r\nAccept: */*\r\nAccept-Encoding: identity\r\n\r\n",
-                     j->path, v6 ? "[" : "", j->host, v6 ? "]" : "", port80 ? "" : ":",
-                     port80 ? "" : j->port);
-    if (n < 0 || n >= (int)sizeof req) { fail(j, "address too long"); return -1; }
+    if (j->tls) return capk__tls_write(j->tls, p, (size_t)n, j->host, j->error, sizeof j->error);
     for (int sent = 0; sent < n;) {
-        ssize_t k = send(fd, req + sent, (size_t)(n - sent), MSG_NOSIGNAL);
+        ssize_t k = send(fd, p + sent, (size_t)(n - sent), MSG_NOSIGNAL);
         if (k > 0) { sent += (int)k; continue; }
         if (k < 0 && (errno == EINTR || (errno == EAGAIN && wait_for(fd, POLLOUT) == 0))) continue;
         fail(j, "cannot send to %s: %s", j->host, strerror(k < 0 ? errno : EPIPE));
         return -1;
     }
+    return 0;
+}
+
+/* receive up to n bytes: how many, 0 when the server has closed, or -1 with the error set */
+static long get(job *j, int fd, char *p, size_t n)
+{
+    if (j->tls) return capk__tls_read(j->tls, p, n, j->host, j->error, sizeof j->error);
+    for (;;) {
+        ssize_t k = recv(fd, p, n, 0);
+        if (k >= 0) return (long)k;
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN && wait_for(fd, POLLIN) == 0) continue;
+        fail(j, "cannot receive from %s: %s", j->host, strerror(errno));
+        return -1;
+    }
+}
+
+/* 1 if the response has all the body its Content-Length says: a server that closes without
+   TLS's close_notify cuts the connection, and that is then the end all the same */
+static int complete(job *j)
+{
+    j->data[j->size] = 0;
+    char *end = strstr(j->data, "\r\n\r\n");
+    if (!end) return 0;
+    for (char *h = strstr(j->data, "\r\n"); h && h < end; h = strstr(h + 2, "\r\n")) {
+        if (strncasecmp(h + 2, "Content-Length:", 15)) continue;
+        char *e;
+        unsigned long long n = strtoull(h + 17, &e, 10);
+        return e != h + 17 && n == (unsigned long long)(j->data + j->size - (end + 4));
+    }
+    return 0;
+}
+
+static int exchange(job *j, int fd)
+{
+    char req[4096];
+    /* HTTP/1.0: the server sends the body as is (never chunked) and then closes */
+    int v6 = strchr(j->host, ':') != NULL, usual_port = !strcmp(j->port, j->https ? "443" : "80");
+    int n = snprintf(req, sizeof req, "GET %s HTTP/1.0\r\nHost: %s%s%s%s%s\r\n"
+                     "User-Agent: capk\r\nAccept: */*\r\nAccept-Encoding: identity\r\n\r\n",
+                     j->path, v6 ? "[" : "", j->host, v6 ? "]" : "", usual_port ? "" : ":",
+                     usual_port ? "" : j->port);
+    if (n < 0 || n >= (int)sizeof req) { fail(j, "address too long"); return -1; }
+    if (put(j, fd, req, n)) return -1;
     size_t cap = 0;
     for (;;) {
         if (j->size + 4096 + 1 > cap) {
@@ -175,12 +223,10 @@ static int exchange(job *j, int fd)
             j->data = d;
             cap = c;
         }
-        ssize_t k = recv(fd, j->data + j->size, cap - j->size - 1, 0);
+        long k = get(j, fd, j->data + j->size, cap - j->size - 1);
         if (k > 0) { j->size += (size_t)k; continue; }
         if (k == 0) break;                            /* the server closed: all there */
-        if (errno == EINTR) continue;
-        if (errno == EAGAIN && wait_for(fd, POLLIN) == 0) continue;
-        fail(j, "cannot receive from %s: %s", j->host, strerror(errno));
+        if (j->tls && j->size && complete(j)) { j->error[0] = 0; break; }
         return -1;
     }
     if (!j->size) { fail(j, "empty response from %s", j->host); return -1; }
@@ -207,10 +253,21 @@ static void parse_response(job *j)
 static void *worker(void *arg)
 {
     job *j = arg;
-    int fd = connect_to(j);
-    if (fd >= 0) {
-        if (!exchange(j, fd)) parse_response(j);
-        close(fd);
+    if (j->https) {
+        if (!no_permission(j)
+            && (j->tls = capk__tls_open(j->host, atoi(j->port), TIMEOUT_MS, j->error,
+                                        sizeof j->error, j->proto, sizeof j->proto))) {
+            if (!exchange(j, -1)) parse_response(j);
+            capk__tls_close(j->tls);
+            j->tls = NULL;
+            j->r.tls = j->proto;
+        }
+    } else {
+        int fd = connect_to(j);
+        if (fd >= 0) {
+            if (!exchange(j, fd)) parse_response(j);
+            close(fd);
+        }
     }
     if (write(done_pipe[1], &j, sizeof j) != (ssize_t)sizeof j)
         LOGE("http: cannot hand back the response to %s", j->url);
@@ -227,10 +284,14 @@ static int on_done(int fd, int events, void *data)
             j->r.error = j->error;
             j->r.headers = j->r.body = "";
             j->r.size = 0;
+            j->r.tls = NULL;
             LOGE("http: %s: %s", j->url, j->error);
         }
         j->r.url = j->url;
         j->r.ms = (int)((now_ns() - j->start_ns) / 1000000);
+        if (!j->error[0])
+            LOGI("http: %s: %d, %zu bytes in %d ms%s%s", j->url, j->r.status, j->r.size, j->r.ms,
+                 j->r.tls ? ", " : "", j->r.tls ? j->r.tls : "");
         j->fn(j->app, j->user, &j->r);
         free(j->url); free(j->host); free(j->port); free(j->path); free(j->data);
         free(j);
@@ -253,7 +314,9 @@ int capk_http_get(capk_app *a, const char *url, capk_http_fn *fn, void *user)
     j->user = user;
     j->start_ns = now_ns();
     pthread_t t;
-    if (parse_url(j)) {                                 /* answer through the pipe all the same */
+    if (!parse_url(j) && j->https && capk__tls_ready(a))
+        fail(j, "https needs Java, and there is none");
+    if (j->error[0]) {                                  /* answer through the pipe all the same */
         if (write(done_pipe[1], &j, sizeof j) == (ssize_t)sizeof j) return 0;
     } else if (pthread_create(&t, NULL, worker, j) == 0) {
         pthread_detach(t);

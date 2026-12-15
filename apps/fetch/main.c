@@ -1,7 +1,8 @@
-/* fetch: type an http:// address, GO fetches it with capk_http_get and shows the response,
- * the body or the headers, scrolled by dragging. A body whose Content-Type is an image is
- * decoded (capk_anim_open) and shown as the picture, played if it is animated. Redirects to http:// are followed;
- * https:// is not (capk has no TLS), but OPEN hands the address to the browser. */
+/* fetch: type an http:// or https:// address, GO fetches it with capk_http_get and shows the
+ * response, the body or the headers, scrolled by dragging, with the TLS protocol for https.
+ * A body whose Content-Type is an image is decoded (capk_anim_open) and shown as the
+ * picture, played if it is animated. Redirects are followed; OPEN hands the address to the
+ * browser. */
 #include "capk.h"
 #include <ctype.h>
 #include <stdint.h>
@@ -19,7 +20,7 @@ static struct {                        /* survives a restart: see capk_keep */
     int fetched;                        /* GO was tapped: fetch the page again on a restart */
     int show_headers;
     int scroll;                         /* lines scrolled past */
-} kept = { "http://example.com/", 0, 0, 0 };
+} kept = { "https://example.com/", 0, 0, 0 };
 static size_t url_len;
 static unsigned gen;                    /* the request whose response is wanted */
 static int loading, redirects;
@@ -93,7 +94,8 @@ static void on_response(capk_app *a, void *user, const capk_http_response *r)
             snprintf(full, sizeof full, "%.*s%s", n, r->url, where);
             snprintf(where, sizeof where, "%s", full);
         }
-        if (!strncmp(where, "http://", 7) && redirects++ < MAX_REDIRECTS) {
+        if ((!strncmp(where, "http://", 7) || !strncmp(where, "https://", 8))
+            && redirects++ < MAX_REDIRECTS) {
             snprintf(kept.url, sizeof kept.url, "%s", where);
             url_len = strlen(kept.url);
             fetch(a, kept.url);
@@ -118,8 +120,9 @@ static void on_response(capk_app *a, void *user, const capk_http_response *r)
         const char *reason = strchr(r->headers, ' ');
         reason = reason ? strchr(reason + 1, ' ') : NULL;
         int rn = reason ? (int)strcspn(reason + 1, "\r\n") : 0;
-        snprintf(status, sizeof status, "%d %.*s  %zu BYTES  %d MS\n%s", r->status, rn,
-                 reason ? reason + 1 : "", r->size, r->ms, type);
+        snprintf(status, sizeof status, "%d %.*s  %zu BYTES  %d MS\n%.*s%s%s", r->status, rn,
+                 reason ? reason + 1 : "", r->size, r->ms, r->tls ? (int)strcspn(r->tls, " ") : 0,
+                 r->tls ? r->tls : "", r->tls ? "  " : "", type);
         static const char image[] = "image/";
         int is_image = 1;
         for (int i = 0; image[i]; i++) is_image &= tolower((unsigned char)type[i]) == image[i];
@@ -129,9 +132,6 @@ static void on_response(capk_app *a, void *user, const capk_http_response *r)
             size_t n = strlen(status);
             snprintf(status + n, sizeof status - n, "  %dx%d", picture.w, picture.h);
         }
-        if (r->status >= 300 && r->status < 400 && where[0] && !strncmp(where, "https://", 8))
-            snprintf(status, sizeof status, "%d: MOVED TO HTTPS, WHICH CAPK CANNOT FETCH.\n"
-                     "OPEN SHOWS IT IN THE BROWSER", r->status);
     }
     capk_redraw(a);
 }

@@ -36,6 +36,47 @@ int __android_log_print(int prio, const char *tag, const char *fmt, ...)
     return 0;
 }
 
+/* TLS (jni.c's, on a device) as a plain socket to the test's server: net.c's https path,
+   with "TLSv1.3 FAKE" as what it spoke. With tls_cut, the server's close comes as an error,
+   as from a server that closes without TLS's close_notify. */
+struct capk__tls { int fd; };
+static int tls_cut, tls_port;
+int capk__tls_ready(capk_app *a) { (void)a; return 0; }
+capk__tls *capk__tls_open(const char *host, int port, int timeout_ms, char *err, size_t n,
+                          char *proto, size_t pn)
+{
+    (void)timeout_ms;
+    tls_port = port;
+    struct sockaddr_in sa = { 0 };
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    sa.sin_port = htons((uint16_t)port);
+    int fd = strcmp(host, "127.0.0.1") || port == 443 ? -1 : socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0 || connect(fd, (struct sockaddr *)&sa, sizeof sa)) {
+        if (fd >= 0) close(fd);
+        snprintf(err, n, "fake: no TLS to %s port %d", host, port);
+        return NULL;
+    }
+    capk__tls *t = malloc(sizeof *t);
+    t->fd = fd;
+    snprintf(proto, pn, "TLSv1.3 FAKE");
+    return t;
+}
+int capk__tls_write(capk__tls *t, const void *p, size_t n, const char *host, char *err, size_t en)
+{
+    if (send(t->fd, p, n, MSG_NOSIGNAL) == (ssize_t)n) return 0;
+    snprintf(err, en, "fake: cannot send to %s", host);
+    return -1;
+}
+long capk__tls_read(capk__tls *t, void *p, size_t n, const char *host, char *err, size_t en)
+{
+    ssize_t k = recv(t->fd, p, n, 0);
+    if (k > 0 || (k == 0 && !tls_cut)) return (long)k;
+    snprintf(err, en, "TLS: failed with %s (cut)", host);
+    return -1;
+}
+void capk__tls_close(capk__tls *t) { close(t->fd); free(t); }
+
 /* ------------------------------------------------------------------ the server */
 
 static int port;
@@ -59,6 +100,10 @@ static void respond(int fd, const char *path)
             memset(buf, 'a' + i % 26, 1024);
             send(fd, buf, 1024, MSG_NOSIGNAL);
         }
+    } else if (!strcmp(path, "/sized") || !strcmp(path, "/short")) {
+        snprintf(buf, sizeof buf, "HTTP/1.0 200 OK\r\nContent-length: %d\r\n\r\nhello",
+                 path[2] == 'i' ? 5 : 10);
+        send(fd, buf, strlen(buf), MSG_NOSIGNAL);
     } else if (!strcmp(path, "/junk")) {
         send(fd, "hello there", 11, MSG_NOSIGNAL);
     } else if (!strcmp(path, "/nothing")) {
@@ -96,7 +141,7 @@ static capk_app app;
 static int answered;
 static capk_http_response got;
 static char got_xtest[64], got_location[64];
-static char got_url[256], got_error[256], got_headers[1024], *got_body;
+static char got_url[256], got_error[256], got_headers[1024], got_tls[64], *got_body;
 
 static void on_response(capk_app *a, void *user, const capk_http_response *r)
 {
@@ -106,6 +151,7 @@ static void on_response(capk_app *a, void *user, const capk_http_response *r)
     snprintf(got_url, sizeof got_url, "%s", r->url);
     snprintf(got_error, sizeof got_error, "%s", r->error ? r->error : "");
     snprintf(got_headers, sizeof got_headers, "%s", r->headers);
+    snprintf(got_tls, sizeof got_tls, "%s", r->tls ? r->tls : "(none)");
     free(got_body);
     got_body = malloc(r->size + 1);
     memcpy(got_body, r->body, r->size + 1);       /* the 0 after the body is part of the deal */
@@ -205,7 +251,7 @@ int main(void)
               "%s: status %d error [%s]", bad[i].path, got.status, got_error);
     }
     static const struct { const char *url, *error; } bad_urls[] = {
-        { "https://example.com/", "https is not supported" },
+        { "https://127.0.0.1/", "fake: no TLS to 127.0.0.1 port 443" },
         { "ftp://example.com/", "not an http:// address" },
         { "example.com", "not an http:// address" },
         { "http://", "bad address" },
@@ -224,6 +270,35 @@ int main(void)
               bad_urls[i].url, got.status, got_error);
         CHECK(!strcmp(got_url, bad_urls[i].url), "url %s", got_url);
     }
+
+    /* https, through the fake TLS: the same response, with what TLS spoke; http has none */
+    snprintf(url, sizeof url, "https://127.0.0.1:%d/hello", port);
+    get(url);
+    CHECK(got.status == 200 && got.size == 11 && !memcmp(got_body, "hello\0world", 12)
+          && !strcmp(got_tls, "TLSv1.3 FAKE") && tls_port == port,
+          "https: status %d size %zu tls %s port %d error [%s]", got.status, got.size, got_tls,
+          tls_port, got_error);
+    CHECK(!strncmp(last_request, "GET /hello HTTP/1.0\r\n", 21), "https request [%.40s]", last_request);
+    snprintf(url, sizeof url, "http://127.0.0.1:%d/hello", port);
+    get(url);
+    CHECK(got.status == 200 && !strcmp(got_tls, "(none)"), "http has no tls: %s", got_tls);
+    /* the connection cut instead of closed: the end if Content-Length is all there, or else
+       an error */
+    tls_cut = 1;
+    static const struct { const char *path; int ok; } cut[] = {
+        { "/sized", 1 }, { "/short", 0 }, { "/hello", 0 },
+    };
+    for (size_t i = 0; i < sizeof cut / sizeof *cut; i++) {
+        snprintf(url, sizeof url, "https://127.0.0.1:%d%s", port, cut[i].path);
+        get(url);
+        if (cut[i].ok)
+            CHECK(got.status == 200 && got.size == 5 && !strcmp(got_body, "hello") && !*got_error,
+                  "%s cut: status %d size %zu error [%s]", cut[i].path, got.status, got.size, got_error);
+        else
+            CHECK(got.status == 0 && strstr(got_error, "(cut)") && !strcmp(got_tls, "(none)"),
+                  "%s cut: status %d error [%s]", cut[i].path, got.status, got_error);
+    }
+    tls_cut = 0;
 
     /* several at once: each answers once */
     answered = 0;
