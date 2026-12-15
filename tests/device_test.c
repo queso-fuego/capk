@@ -1334,7 +1334,7 @@ static int warm(const shot *s, box r)
 
 /* gltests: a GLES 3 context, particles that move under bars that stay; MORE and LESS; a burst
    where the scene is tapped; the theme; home and back keeps the context; a restart keeps the
-   count */
+   count. Then the shapes: lit, turning, stopped, dragged, and kept. */
 static void test_gltests(void)
 {
     screen s;
@@ -1404,6 +1404,38 @@ static void test_gltests(void)
     restart(&s);
     CHECK(wait_log("gltests: PARTICLES, 50000 particles,", 5000), "50000 is not kept");
     free(a.px); free(b.px); free(c.px); free(d.px); free(e.px); free(f.px);
+
+    /* the shapes: lit and turning; SHAPE goes through them; STOP holds it still, and a drag
+       turns it; the shape and how it is turned are kept across a restart */
+    sh("logcat -c");
+    CHECK(press("SHAPES") && wait_log("gltests: SHAPES, TORUS, 9216 triangles, spinning,", 4000),
+          "no turning torus");
+    box mid = { 0, scene.y + scene.h / 2 - dp(&s, 20), s.w, dp(&s, 40) };   /* across it */
+    shot g = take();
+    msleep(200);
+    shot h = take();
+    CHECK(changed(&g, &h, scene) > 1000, "the torus does not turn");
+    CHECK(colors(&g, mid) > 50, "the torus has %d colors: not lit", colors(&g, mid));
+    CHECK(press("SHAPE") && wait_log("gltests: CUBE, 12 triangles", 2000), "no cube");
+    CHECK(press("SHAPE") && wait_log("gltests: KNOT, 15360 triangles", 2000), "no knot");
+    CHECK(press("STOP") && wait_log("gltests: KNOT, 15360 triangles, still", 2000),
+          "STOP does not stop it");
+    msleep(300);
+    shot i = take();
+    msleep(300);
+    shot j = take();
+    CHECK(changed(&i, &j, scene) == 0, "stopped, %ld pixels changed", changed(&i, &j, scene));
+    sh("shell input swipe %d %d %d %d 300", s.w / 4, mid.y, s.w * 3 / 4, mid.y + dp(&s, 40));
+    msleep(400);
+    shot k = take();
+    CHECK(changed(&j, &k, scene) > 1000, "a drag does not turn it");
+    restart(&s);
+    CHECK(wait_log("gltests: SHAPES, KNOT, 15360 triangles, still,", 5000),
+          "the knot, still, is not kept");
+    shot l = take();
+    CHECK(changed(&k, &l, scene) == 0, "the turn is not kept: %ld pixels changed",
+          changed(&k, &l, scene));
+    free(g.px); free(h.px); free(i.px); free(j.px); free(k.px); free(l.px);
     finish();
 }
 

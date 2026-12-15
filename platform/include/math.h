@@ -28,6 +28,10 @@ __capk_m1(floor) __capk_m1(ceil) __capk_m1(round) __capk_m1(trunc)
 __capk_m2(atan2) __capk_m2(pow) __capk_m2(fmod) __capk_m2(hypot) __capk_m2(fmin) __capk_m2(fmax)
 long lround(double x);
 long lroundf(float x);
+/* both at once (a GNU extension Bionic has): compilers call these for sin and cos of the same
+   angle, whether or not they are declared */
+void sincos(double x, double *s, double *c);
+void sincosf(float x, float *s, float *c);
 #undef __capk_m1
 #undef __capk_m2
 #endif

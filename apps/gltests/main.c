@@ -7,7 +7,7 @@
 #include <string.h>
 #include <time.h>
 
-static const gl_scene *const scenes[] = { &particles_scene };
+static const gl_scene *const scenes[] = { &particles_scene, &shapes_scene };
 #define NSCENES (int)(sizeof scenes / sizeof *scenes)
 
 gl_kept kept;
@@ -59,6 +59,28 @@ capk_box gl_bottom_bar(const capk_app *a)
     return b;
 }
 
+capk_box gl_top(const capk_app *a)
+{
+    capk_box t = tab((capk_app *)a, 0), b = { 0, 0, a->width, t.y + t.h };
+    return b;
+}
+
+capk_box gl_cell(capk_box bar, int i) { return capk_cell(bar, i, 3, bar.h / 4); }
+
+void gl_label(capk_app *a, capk_canvas *c, capk_box cell, const char *text)
+{
+    const gl_palette *p = gl_colors(a);
+    int s = gl_scale(a);
+    char fps[16];
+    if (gl_fps > 0) snprintf(fps, sizeof fps, "%.0f FPS", (double)gl_fps);
+    else snprintf(fps, sizeof fps, "- FPS");
+    int s1 = capk_text_fit(s, 1, cell.w, text), s2 = capk_text_fit(s * 2 / 3, 1, cell.w, fps);
+    int h = 7 * s1 + 4 * s2 + 7 * s2, y = cell.y + (cell.h - h) / 2;
+    capk_box l1 = { cell.x, y, cell.w, 7 * s1 }, l2 = { cell.x, y + 7 * s1 + 4 * s2, cell.w, 7 * s2 };
+    capk_text_center(c, l1, s1, p->ink, text);
+    capk_text_center(c, l2, s2, p->ink, fps);
+}
+
 /* ------------------------------------------------------------------ GL */
 
 static void scene(capk_app *a, int fresh)
@@ -96,7 +118,8 @@ void app_init(capk_app *a)
 {
     if (!capk_keep(a, &kept, sizeof kept) || kept.magic != KEPT_MAGIC || kept.scene < 0
         || kept.scene >= NSCENES) {
-        kept = (gl_kept){ KEPT_MAGIC, 0, 0 };
+        memset(&kept, 0, sizeof kept);
+        kept.magic = KEPT_MAGIC;
     }
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
@@ -139,10 +162,20 @@ void app_draw(capk_app *a, capk_canvas *c)
 
 int app_input(capk_app *a, const AInputEvent *e)
 {
-    if (AInputEvent_getType(e) != AINPUT_EVENT_TYPE_MOTION
-        || (AMotionEvent_getAction(e) & AMOTION_EVENT_ACTION_MASK) != AMOTION_EVENT_ACTION_DOWN)
-        return 0;
+    static int dragging;              /* the scene took the tap: moves go to its drag */
+    static float last_x, last_y;
+    if (AInputEvent_getType(e) != AINPUT_EVENT_TYPE_MOTION) return 0;
+    int action = AMotionEvent_getAction(e) & AMOTION_EVENT_ACTION_MASK;
     float x = AMotionEvent_getX(e, 0), y = AMotionEvent_getY(e, 0);
+    if (action == AMOTION_EVENT_ACTION_MOVE && dragging) {
+        if (scenes[kept.scene]->drag) scenes[kept.scene]->drag(a, x - last_x, y - last_y);
+        last_x = x;
+        last_y = y;
+        return 1;
+    }
+    if (action == AMOTION_EVENT_ACTION_UP || action == AMOTION_EVENT_ACTION_CANCEL) dragging = 0;
+    if (action != AMOTION_EVENT_ACTION_DOWN) return 0;
+    dragging = 0;
     if (capk_inside(theme_box(a), x, y)) { capk_set_theme(a, a->theme + 1); return 1; }
     if (!gl_ok) return 0;
     for (int i = 0; i < NSCENES; i++)
@@ -151,7 +184,10 @@ int app_input(capk_app *a, const AInputEvent *e)
             capk_redraw(a);
             return 1;
         }
-    capk_box top = { 0, 0, a->width, tab(a, 0).y + tab(a, 0).h };
-    if (capk_inside(top, x, y)) return 1;            /* the bar, between its buttons */
-    return scenes[kept.scene]->tap(a, capk_inset(gl_bottom_bar(a), capk_dp(a, 8)), x, y, now_t);
+    if (capk_inside(gl_top(a), x, y)) return 1;      /* the bar, between its buttons */
+    int taken = scenes[kept.scene]->tap(a, capk_inset(gl_bottom_bar(a), capk_dp(a, 8)), x, y, now_t);
+    dragging = taken && y < gl_bottom_bar(a).y;
+    last_x = x;
+    last_y = y;
+    return taken;
 }

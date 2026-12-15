@@ -45,6 +45,8 @@ powf
 round
 roundf
 sin
+sincos
+sincosf
 sinf
 sinh
 sinhf

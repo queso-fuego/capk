@@ -133,10 +133,11 @@ stay in the 5x7 font, as in every capk app:
 ![fonts](docs/fonts.png)
 
 `apps/gltests` draws with the GPU (OpenGL ES 3), one scene at a time, behind bars still drawn
-by the CPU in the 5x7 font. The first scene is a fountain of particles, worked out by the
-vertex shader from each point's index and the time, with nothing uploaded per frame. LESS and
-MORE go from 1000 to 200000 particles, and a tap starts a burst there. On a Pixel 8, all
-200000 draw at 60 fps:
+by the CPU in the 5x7 font. PARTICLES is a fountain, worked out by the vertex shader from each
+point's index and the time, with nothing uploaded per frame. LESS and MORE go from 1000 to
+200000 particles, and a tap starts a burst there; on a Pixel 8, all 200000 draw at 60 fps.
+SHAPES is a torus, a cube or a trefoil knot, lit in each pixel and turning; a drag turns it,
+STOP holds it still. It draws into a 4x multisampled framebuffer, for smooth edges:
 
 ![gltests](docs/gltests.png)
 

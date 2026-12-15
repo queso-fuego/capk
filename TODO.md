@@ -118,6 +118,7 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       and back cameras, the last photo shown small and whole
 - [x] **fonts**: text in the phone's own fonts, sans, serif and mono, from 8 to 72dp, with
       samples in several scripts and the user's own text typed in
-- [x] **gltests**: GPU scenes behind 5x7 bars; first a fountain of up to 200000 particles,
-      worked out in the vertex shader, with bursts where tapped. More scenes to come when
-      wanted, a lit, spinning 3D object first
+- [x] **gltests**: GPU scenes behind 5x7 bars: a fountain of up to 200000 particles, worked
+      out in the vertex shader, with bursts where tapped; and a lit torus, cube or trefoil
+      knot that turns by itself or with a drag, drawn with 4x multisampling. More scenes can
+      come as tabs

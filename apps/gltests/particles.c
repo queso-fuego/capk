@@ -125,36 +125,27 @@ static void draw(capk_app *a, float t)
 }
 
 /* LESS, the count and frame rate, MORE */
-static capk_box cell(capk_box bar, int i) { return capk_cell(bar, i, 3, bar.h / 4); }
-
 static void bar(capk_app *a, capk_canvas *c, capk_box b)
 {
     const gl_palette *p = gl_colors(a);
     int s = gl_scale(a), k = step_of(kept.particles);
     static const char *const label[2] = { "LESS", "MORE" };
     for (int i = 0; i < 2; i++) {
-        capk_box bb = cell(b, i * 2);
+        capk_box bb = gl_cell(b, i * 2);
         int can = i ? k < NSTEPS - 1 : k > 0;
         capk_button(c, bb, capk_text_fit(s, 1, bb.w - capk_dp(a, 8), label[i]), p->key,
                     can ? p->key_ink : p->bar, label[i]);
     }
-    capk_box mid = cell(b, 1);
-    char n[16], fps[16];
+    char n[16];
     snprintf(n, sizeof n, "%d", kept.particles);
-    if (gl_fps > 0) snprintf(fps, sizeof fps, "%.0f FPS", (double)gl_fps);
-    else snprintf(fps, sizeof fps, "- FPS");
-    int s1 = capk_text_fit(s, 1, mid.w, n), s2 = capk_text_fit(s * 2 / 3, 1, mid.w, fps);
-    int h = 7 * s1 + 4 * s2 + 7 * s2, y = mid.y + (mid.h - h) / 2;
-    capk_box l1 = { mid.x, y, mid.w, 7 * s1 }, l2 = { mid.x, y + 7 * s1 + 4 * s2, mid.w, 7 * s2 };
-    capk_text_center(c, l1, s1, p->ink, n);
-    capk_text_center(c, l2, s2, p->ink, fps);
+    gl_label(a, c, gl_cell(b, 1), n);
 }
 
 static int tap(capk_app *a, capk_box b, float x, float y, float t)
 {
     int k = step_of(kept.particles);
     for (int i = 0; i < 2; i++)
-        if (capk_inside(cell(b, i * 2), x, y)) {
+        if (capk_inside(gl_cell(b, i * 2), x, y)) {
             int to = k + (i ? 1 : -1);
             if (to >= 0 && to < NSTEPS) {
                 kept.particles = steps[to];
@@ -179,4 +170,4 @@ static const char *info(void)
     return s;
 }
 
-const gl_scene particles_scene = { "PARTICLES", init, fresh, draw, bar, tap, info };
+const gl_scene particles_scene = { "PARTICLES", init, fresh, draw, bar, tap, NULL, info };
