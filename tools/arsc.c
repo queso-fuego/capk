@@ -12,18 +12,10 @@
  * appear. -i writes them as lines "TYPE/NAME 0x7f010000", which axml -r reads to turn
  * "@TYPE/NAME" into an id.
  */
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <stdint.h>
+#define TOOL "arsc"
+#include "util.h"
 
 #define MAXRES 64
-
-static void die(const char *m, const char *a)
-{
-    fprintf(stderr, "arsc: %s%s\n", m, a ? a : "");
-    exit(1);
-}
 
 /* ---------------- input ---------------- */
 typedef struct {
@@ -107,21 +99,10 @@ static void parse(char *arg)
 }
 
 /* ---------------- output ---------------- */
-typedef struct { uint8_t *p; size_t n, cap; } buf;
 static buf out;
-static void need(size_t k)
-{
-    if (out.n + k <= out.cap) return;
-    while (out.n + k > out.cap) out.cap = out.cap ? out.cap * 2 : 4096;
-    if (!(out.p = realloc(out.p, out.cap))) die("out of memory", NULL);
-}
-static void b8(uint32_t v) { need(1); out.p[out.n++] = (uint8_t)v; }
-static void b16(uint32_t v) { b8(v); b8(v >> 8); }
-static void b32(uint32_t v) { b16(v); b16(v >> 16); }
-static void set32(size_t at, uint32_t v)
-{
-    for (int i = 0; i < 4; i++) out.p[at + i] = (uint8_t)(v >> 8 * i);
-}
+static void b8(uint32_t v) { put8(&out, v); }
+static void b16(uint32_t v) { put16(&out, v); }
+static void b32(uint32_t v) { put32(&out, v); }
 
 static size_t chunk_start(uint16_t type, uint16_t header)
 {
@@ -129,7 +110,7 @@ static size_t chunk_start(uint16_t type, uint16_t header)
     b16(type); b16(header); b32(0);
     return at;
 }
-static void chunk_end(size_t at) { set32(at + 4, (uint32_t)(out.n - at)); }
+static void chunk_end(size_t at) { set32(&out, at + 4, (uint32_t)(out.n - at)); }
 
 /* a UTF-8 string pool (ResStringPool) */
 static void string_pool(const char **s, int n)
@@ -140,7 +121,7 @@ static void string_pool(const char **s, int n)
     size_t offs = out.n, data = offs + 4 * (size_t)n;
     for (int i = 0; i < n; i++) b32(0);
     for (int i = 0; i < n; i++) {
-        set32(offs + 4 * (size_t)i, (uint32_t)(out.n - data));
+        set32(&out, offs + 4 * (size_t)i, (uint32_t)(out.n - data));
         size_t len = strlen(s[i]), u16 = 0;
         for (size_t k = 0; k < len; k++) {             /* length in UTF-16 units */
             unsigned char ch = (unsigned char)s[i][k];
@@ -179,9 +160,9 @@ static void package(const char *name)
     size_t key_strings = out.n;
     b32(0); b32((uint32_t)nkeys);                     /* key strings, last public key */
     b32(0);                                           /* type id offset */
-    set32(type_strings, (uint32_t)(out.n - at));
+    set32(&out, type_strings, (uint32_t)(out.n - at));
     string_pool(types, ntypes);
-    set32(key_strings, (uint32_t)(out.n - at));
+    set32(&out, key_strings, (uint32_t)(out.n - at));
     string_pool(keys, nkeys);
 
     for (int t = 0; t < ntypes; t++) {
@@ -215,7 +196,7 @@ static void package(const char *name)
             for (int j = i; j < nres; j++) {
                 const res *r = &rs[j];
                 if (r->type != t || r->density != rs[i].density || r->sdk != rs[i].sdk) continue;
-                set32(offs + 4 * (size_t)key_entry[r->key], (uint32_t)at_entry);
+                set32(&out, offs + 4 * (size_t)key_entry[r->key], (uint32_t)at_entry);
                 b16(8); b16(0); b32((uint32_t)r->key);  /* ResTable_entry */
                 b16(8); b8(0); b8(r->vtype); b32(r->data); /* Res_value */
                 at_entry = out.n - entries;
@@ -249,10 +230,9 @@ int main(int argc, char **argv)
     package(pkg);
     chunk_end(at);
 
-    FILE *f = fopen(outname, "wb");
-    if (!f || fwrite(out.p, 1, out.n, f) != out.n || fclose(f)) { perror(outname); return 1; }
+    write_file(outname, out.p, out.n);
     if (idsname) {
-        f = fopen(idsname, "w");
+        FILE *f = fopen(idsname, "w");
         if (!f) { perror(idsname); return 1; }
         for (int k = 0; k < nkeys; k++)
             fprintf(f, "%s/%s 0x7f%02x%04x\n", types[key_type[k]], keys[k], key_type[k] + 1,

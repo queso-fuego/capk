@@ -1,6 +1,8 @@
 /* Host-side test of runtime/gfx.c under ASan/UBSan: every primitive, drawn
  * fully or partly off-canvas, must stay inside the canvas (guard rows/columns
  * around it must stay untouched) and pixel results must match expectations. */
+#define TEST "gfx"
+#include "check.h"
 #include "capk.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,10 +15,6 @@
 #define GUARD 0xdeadbeefu
 static uint32_t mem[(H + 2 * PAD) * STRIDE];
 static capk_canvas cv = { mem + PAD * STRIDE + PAD, W, H, STRIDE };
-static int fails;
-
-#define CHECK(cond, ...) do { if (!(cond)) { printf("FAIL %s:%d: ", __FILE__, __LINE__); \
-    printf(__VA_ARGS__); printf("\n"); fails++; } } while (0)
 
 static void reset(void)
 {

@@ -10,6 +10,8 @@
  *                              apps named, or all of them. The screenshots are kept, a
  *                              quarter size, in TOP/tests/build/shots/NN-APP.ppm
  * Environment: ADB (default adb), ANDROID_SERIAL as for adb. */
+#define TEST app_name
+#include "check.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <math.h>
@@ -28,14 +30,10 @@
 #include "books.h"
 
 static const char *adb = "adb", *top, *shots_dir;  /* every screenshot, a quarter size */
-static int failures, checks;
 static const char *app_name = "";
 /* the tests asked for (argv after CAPK_TOP); none: all of them */
 static char **asked;
 static int nasked;
-
-#define CHECK(cond, ...) do { checks++; if (!(cond)) { failures++; \
-    printf("FAIL %s: ", app_name); printf(__VA_ARGS__); printf("  (%s:%d)\n", __FILE__, __LINE__); } } while (0)
 
 static void msleep(int ms)
 {
@@ -227,7 +225,7 @@ static shot take(void)
         }
     }
     free(d);
-    if (!s.px) { printf("FAIL: no screenshot\n"); failures++; return s; }
+    if (!s.px) { printf("FAIL: no screenshot\n"); fails++; return s; }
     static int taken;
     char path[512];
     snprintf(path, sizeof path, "%s/%02d-%s.ppm", shots_dir, ++taken, app_name);
@@ -276,7 +274,7 @@ static int start(const char *name, screen *s)
     fflush(stdout);
     if (sh("install -r %s/apps/%s/build/%s.apk", top, name, name)) {
         printf("\nFAIL %s: cannot install\n", name);
-        failures++;
+        fails++;
         return -1;
     }
     sh("shell am force-stop %s", pkg);
@@ -288,7 +286,7 @@ static int start(const char *name, screen *s)
         msleep(500);
     }
     printf("\nFAIL %s: no frame drawn (is test mode on, the screen awake?)\n", name);
-    failures++;
+    fails++;
     return -1;
 }
 
@@ -925,7 +923,7 @@ static void test_tuner(void)
     fflush(stdout);
     if (sh("install -r %s/apps/tuner/build/tuner.apk", top)) {
         printf("\nFAIL tuner: cannot install\n");
-        failures++;
+        fails++;
         return;
     }
     sh("shell am force-stop org.capk.tuner");
@@ -993,7 +991,7 @@ static void test_camera(void)
     fflush(stdout);
     if (sh("install -r %s/apps/camera/build/camera.apk", top)) {
         printf("\nFAIL camera: cannot install\n");
-        failures++;
+        fails++;
         return;
     }
     sh("shell am force-stop org.capk.camera");
@@ -1867,7 +1865,7 @@ static void test_fetch(void)
     if (ls < 0 || bind(ls, (struct sockaddr *)&sa, sizeof sa) || listen(ls, 4)
         || getsockname(ls, (struct sockaddr *)&sa, &len)) {
         printf("FAIL fetch: no server socket: %s\n", strerror(errno));
-        failures++;
+        fails++;
         return;
     }
     int port = ntohs(sa.sin_port);
@@ -1876,7 +1874,7 @@ static void test_fetch(void)
     pthread_detach(t);
     if (sh("reverse tcp:%d tcp:%d", port, port)) {
         printf("FAIL fetch: adb reverse failed\n");
-        failures++;
+        fails++;
         return;
     }
 
@@ -1992,7 +1990,7 @@ int main(int argc, char **argv)
     sh("shell setprop debug.capk.test 0");
     sh("shell rm -f /data/local/tmp/capk-test.raw");
     sh("shell input keyevent HOME");
-    if (failures) { printf("device: %d of %d checks failed\n", failures, checks); return 1; }
+    if (fails) { printf("device: %d of %d checks failed\n", fails, checks); return 1; }
     printf("device: all %d checks passed\n", checks);
     return 0;
 }

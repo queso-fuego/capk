@@ -3,6 +3,8 @@
  * curves (one with on-curve points, one with none), and composites. Then it checks the
  * coverage the rasterizer fills, the cmap lookups, the metrics and wrapping, and that a
  * truncated or corrupted font is refused or drawn without a bad read. */
+#define TEST "font"
+#include "check.h"
 #include "capk.h"
 #include <android/font_matcher.h>
 #include <math.h>
@@ -11,10 +13,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-
-static int fails;
-#define CHECK(cond, ...) do { if (!(cond)) { fails++; printf("FAIL font: "); printf(__VA_ARGS__); \
-    printf("  (%s:%d)\n", __FILE__, __LINE__); } } while (0)
 
 int __android_log_print(int prio, const char *tag, const char *fmt, ...)
 {
@@ -279,7 +277,7 @@ static void cuts(capk_font *f, const char *how)
     CHECK(!memcmp(px, whole, sizeof whole), "%s: text that is cut is not drawn as \"A...\"", how);
 }
 
-static void checks(capk_font *f, const char *how)
+static void all_checks(capk_font *f, const char *how)
 {
     CHECK(capk_font_ascent(f, 100) == 80 && capk_font_line(f, 100) == 100,
           "%s: ascent %d, line %d at 100 px", how, capk_font_ascent(f, 100), capk_font_line(f, 100));
@@ -354,7 +352,7 @@ int main(void)
     capk_font *f = capk_font_open(ttf, n);
     CHECK(f != NULL, "the font does not open");
     if (f) {
-        checks(f, "format 12, short loca");
+        all_checks(f, "format 12, short loca");
         CHECK(capk_font_width(f, 100, "\xf0\x9f\x98\x80") == 120, "U+1F600 is %d wide",
               capk_font_width(f, 100, "\xf0\x9f\x98\x80"));
         for (int i = 0; i < 1000; i++) {               /* past the cache's size: it empties */
@@ -369,7 +367,7 @@ int main(void)
     f = capk_font_open(ttf, n);
     CHECK(f != NULL, "the font with only format 4 does not open");
     if (f) {
-        checks(f, "format 4, long loca");
+        all_checks(f, "format 4, long loca");
         CHECK(capk_font_width(f, 100, "\xf0\x9f\x98\x80") == 60, "U+1F600 is not .notdef in format 4");
         capk_font_free(f);
     }

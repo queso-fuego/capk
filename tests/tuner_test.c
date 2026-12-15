@@ -2,12 +2,10 @@
  * through take(), as AAudio would deliver it, and listen() must name the pitch within a few
  * cents, or none for silence and noise. Runs at 48, 44.1 and 16 kHz (the phone's rate,
  * another common one, and Waydroid's). */
+#define TEST "tuner"
+#include "check.h"
 #include "../apps/tuner/main.c"
 #include <stdlib.h>
-
-static int fails, checks;
-#define CHECK(cond, ...) do { checks++; if (!(cond)) { printf("FAIL %s:%d: ", __FILE__, \
-    __LINE__); printf(__VA_ARGS__); printf("\n"); fails++; } } while (0)
 
 /* ---- what main.c calls in the runtime and Android, unused here */
 int __android_log_print(int prio, const char *tag, const char *fmt, ...)

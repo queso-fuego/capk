@@ -12,34 +12,14 @@
  * Symbol list: one name per line, `#` comments; a data object is `NAME object SIZE`.
  */
 #define _POSIX_C_SOURCE 200809L   /* POSIX.1-2008 on top of C99: strdup */
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
-static void die(const char *m, const char *a) { fprintf(stderr, "stubgen: %s%s\n", m, a ? a : ""); exit(1); }
+#define TOOL "stubgen"
+#include "util.h"
 
 typedef struct { char *name; int is_obj; uint64_t size, value; uint32_t stroff; } sym;
 static sym *syms;
 static int nsyms;
 
-/* growable byte buffer; output is little-endian, written byte by byte */
-typedef struct { uint8_t *p; size_t n, cap; } buf;
-static void put(buf *b, const void *d, size_t n)
-{
-    if (b->n + n > b->cap) {
-        b->cap = (b->n + n) * 2 + 256;
-        if (!(b->p = realloc(b->p, b->cap))) die("out of memory", NULL);
-    }
-    memcpy(b->p + b->n, d, n);
-    b->n += n;
-}
-static void zeros(buf *b, size_t n) { static const uint8_t z[64]; while (n) { size_t k = n < 64 ? n : 64; put(b, z, k); n -= k; } }
-static void pad(buf *b, size_t align) { zeros(b, (align - b->n % align) % align); }
-static void wle(buf *b, uint64_t v, int n) { uint8_t t[8]; for (int i = 0; i < n; i++) t[i] = (uint8_t)(v >> 8 * i); put(b, t, n); }
-static void w16(buf *b, uint64_t v) { wle(b, v, 2); }
-static void w32(buf *b, uint64_t v) { wle(b, v, 4); }
-static void w64(buf *b, uint64_t v) { wle(b, v, 8); }
+static void pad(buf *b, size_t align) { put_zeros(b, (align - b->n % align) % align); }
 static size_t addstr(buf *b, const char *s) { size_t o = b->n; put(b, s, strlen(s) + 1); return o; }
 
 static void read_syms(const char *path)
@@ -104,10 +84,10 @@ int main(int argc, char **argv)
     for (int i = 0; i < nsyms; i++) {
         sym *s = &syms[i];
         s->stroff = (uint32_t)addstr(&dynstr, s->name);
-        if (s->is_obj) { pad(&data, 8); s->value = data.n; zeros(&data, s->size); }
-        else { s->value = text.n; w32(&text, abis[a].ret); }
+        if (s->is_obj) { pad(&data, 8); s->value = data.n; put_zeros(&data, s->size); }
+        else { s->value = text.n; put32(&text, abis[a].ret); }
     }
-    if (!data.n) zeros(&data, 8);
+    if (!data.n) put_zeros(&data, 8);
 
     /* layout (file offset == address):
        [ehdr][phdr x3][.hash][.dynsym][.dynstr][.text]  page  [.data][.dynamic][.shstrtab][shdrs] */
@@ -125,11 +105,11 @@ int main(int argc, char **argv)
     buf f = {0};
     static const uint8_t ident[16] = {0x7f, 'E', 'L', 'F', 2, 1, 1};   /* 64-bit, LE, v1 */
     put(&f, ident, 16);
-    w16(&f, 3); w16(&f, abis[a].machine); w32(&f, 1); /* ET_DYN, e_machine, EV_CURRENT */
-    w64(&f, 0); w64(&f, 64);                        /* e_entry, e_phoff */
-    size_t shoff_at = f.n; w64(&f, 0);              /* e_shoff, patched below */
-    w32(&f, 0); w16(&f, 64); w16(&f, 56); w16(&f, 3);
-    w16(&f, 64); w16(&f, SH_COUNT); w16(&f, SH_SHSTRTAB);
+    put16(&f, 3); put16(&f, abis[a].machine); put32(&f, 1); /* ET_DYN, e_machine, EV_CURRENT */
+    put64(&f, 0); put64(&f, 64);                        /* e_entry, e_phoff */
+    size_t shoff_at = f.n; put64(&f, 0);              /* e_shoff, patched below */
+    put32(&f, 0); put16(&f, 64); put16(&f, 56); put16(&f, 3);
+    put16(&f, 64); put16(&f, SH_COUNT); put16(&f, SH_SHSTRTAB);
 
     const struct { uint32_t type, flags; uint64_t off, size, align; } ph[3] = {
         {1, 5, 0, end_rx, PAGE},                    /* PT_LOAD R+X */
@@ -137,9 +117,9 @@ int main(int argc, char **argv)
         {2, 6, off_dynamic, sz_dynamic, 8},         /* PT_DYNAMIC */
     };
     for (int i = 0; i < 3; i++) {
-        w32(&f, ph[i].type); w32(&f, ph[i].flags);
-        w64(&f, ph[i].off); w64(&f, ph[i].off); w64(&f, ph[i].off);
-        w64(&f, ph[i].size); w64(&f, ph[i].size); w64(&f, ph[i].align);
+        put32(&f, ph[i].type); put32(&f, ph[i].flags);
+        put64(&f, ph[i].off); put64(&f, ph[i].off); put64(&f, ph[i].off);
+        put64(&f, ph[i].size); put64(&f, ph[i].size); put64(&f, ph[i].align);
     }
 
     /* .hash */
@@ -151,22 +131,22 @@ int main(int argc, char **argv)
         bucket[b] = i;
     }
     if (f.n != off_hash) die("layout error: .hash", NULL);
-    w32(&f, nbucket); w32(&f, nchain);
-    for (uint64_t i = 0; i < nbucket; i++) w32(&f, bucket[i]);
-    for (uint64_t i = 0; i < nchain; i++) w32(&f, chain[i]);
+    put32(&f, nbucket); put32(&f, nchain);
+    for (uint64_t i = 0; i < nbucket; i++) put32(&f, bucket[i]);
+    for (uint64_t i = 0; i < nchain; i++) put32(&f, chain[i]);
 
     /* .dynsym */
     pad(&f, 8);
     if (f.n != off_dynsym) die("layout error: .dynsym", NULL);
-    zeros(&f, 24);
+    put_zeros(&f, 24);
     for (int i = 0; i < nsyms; i++) {
         const sym *s = &syms[i];
-        w32(&f, s->stroff);
+        put32(&f, s->stroff);
         uint8_t info[2] = {(uint8_t)(1 << 4 | (s->is_obj ? 1 : 2)), 0};   /* GLOBAL OBJECT/FUNC, default vis */
         put(&f, info, 2);
-        w16(&f, s->is_obj ? SH_DATA : SH_TEXT);
-        w64(&f, s->value + (s->is_obj ? off_data : off_text));
-        w64(&f, s->size);
+        put16(&f, s->is_obj ? SH_DATA : SH_TEXT);
+        put64(&f, s->value + (s->is_obj ? off_data : off_text));
+        put64(&f, s->size);
     }
 
     /* .dynstr, .text, .data, .dynamic */
@@ -174,13 +154,13 @@ int main(int argc, char **argv)
     pad(&f, 16);
     if (f.n != off_text) die("layout error: .text", NULL);
     put(&f, text.p, text.n);
-    zeros(&f, off_data - f.n);
+    put_zeros(&f, off_data - f.n);
     put(&f, data.p, data.n);
     pad(&f, 8);
     if (f.n != off_dynamic) die("layout error: .dynamic", NULL);
     const uint64_t dyn[7][2] = {{14, soname_off}, {4, off_hash}, {5, off_dynstr}, {6, off_dynsym},
                                 {10, dynstr.n}, {11, 24}, {0, 0}};   /* SONAME HASH STRTAB SYMTAB STRSZ SYMENT */
-    for (int i = 0; i < 7; i++) { w64(&f, dyn[i][0]); w64(&f, dyn[i][1]); }
+    for (int i = 0; i < 7; i++) { put64(&f, dyn[i][0]); put64(&f, dyn[i][1]); }
 
     /* .shstrtab + section headers (linkers read .dynsym/.dynstr/.dynamic through these) */
     static const char *names[SH_COUNT] = {"", ".hash", ".dynsym", ".dynstr", ".text", ".data", ".dynamic", ".shstrtab"};
@@ -201,13 +181,12 @@ int main(int argc, char **argv)
         [SH_SHSTRTAB] = {3,  0, 0, off_shstr, shstr.n, 0, 0, 1, 0},
     };
     for (int i = 0; i < SH_COUNT; i++) {
-        w32(&f, nm[i]); w32(&f, sh[i].type); w64(&f, sh[i].flags); w64(&f, sh[i].addr);
-        w64(&f, sh[i].off); w64(&f, sh[i].size); w32(&f, sh[i].link); w32(&f, sh[i].info);
-        w64(&f, sh[i].align); w64(&f, sh[i].entsize);
+        put32(&f, nm[i]); put32(&f, sh[i].type); put64(&f, sh[i].flags); put64(&f, sh[i].addr);
+        put64(&f, sh[i].off); put64(&f, sh[i].size); put32(&f, sh[i].link); put32(&f, sh[i].info);
+        put64(&f, sh[i].align); put64(&f, sh[i].entsize);
     }
 
-    FILE *o = fopen(out, "wb");
-    if (!o || fwrite(f.p, 1, f.n, o) != f.n || fclose(o)) die("cannot write ", out);
+    write_file(out, f.p, f.n);
     printf("wrote %s: %d symbols, %zu bytes\n", out, nsyms, f.n);
     return 0;
 }

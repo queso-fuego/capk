@@ -1,6 +1,8 @@
 /* Host-side test of runtime/files.c under ASan/UBSan. The asset manager is faked: it serves
  * files from a directory, and returns at most 3 bytes per read, so the read loop is tested.
  * Usage: files_test DIR (an empty scratch directory). */
+#define TEST "files"
+#include "check.h"
 #include "capk.h"
 #include <android/asset_manager.h>
 #include <stdio.h>
@@ -8,14 +10,9 @@
 #include <string.h>
 #include <unistd.h>
 
-static int fails;
-
 /* capk.c keeps the activity's data directory, for after the activity is gone */
 static const char *data_dir;
 const char *capk__data_dir(void) { return data_dir; }
-#define CHECK(cond, ...) do { if (!(cond)) { printf("FAIL %s:%d: ", __FILE__, __LINE__); \
-    printf(__VA_ARGS__); printf("\n"); fails++; } } while (0)
-
 /* ---- fakes for the Android libraries files.c uses */
 struct AAssetManager { const char *dir; };
 struct AAsset { FILE *f; };

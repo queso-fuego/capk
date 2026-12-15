@@ -1,6 +1,8 @@
 /* runtime/net.c on the host: capk_http_get against a small server in this program, on
  * 127.0.0.1. The ALooper is faked: the test waits on the fd net.c registers and calls its
  * callback, as the main thread's looper would. */
+#define TEST "net"
+#include "check.h"
 #include "capk.h"
 #include <android/looper.h>
 #include <errno.h>
@@ -13,10 +15,6 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
-
-static int failures;
-#define CHECK(cond, ...) do { if (!(cond)) { printf("FAIL %s:%d: ", __FILE__, __LINE__); \
-    printf(__VA_ARGS__); printf("\n"); failures++; } } while (0)
 
 /* ------------------------------------------------------------------ fakes */
 
@@ -171,7 +169,7 @@ static int get(const char *url)
     if (capk_http_get(&app, url, on_response, &app)) return -1;
     while (!answered) {
         struct pollfd p = { loop_fd, POLLIN, 0 };
-        if (poll(&p, 1, 20000) != 1) { printf("FAIL: no answer for %s\n", url); failures++; return -1; }
+        if (poll(&p, 1, 20000) != 1) { printf("FAIL: no answer for %s\n", url); fails++; return -1; }
         loop_cb(loop_fd, ALOOPER_EVENT_INPUT, loop_data);
     }
     CHECK(answered == 1, "one answer for %s, got %d", url, answered);
@@ -240,7 +238,7 @@ int main(void)
     for (size_t i = 0; ok && i < got.size; i++) ok = got_body[i] == 'a' + (int)(i / 1024) % 26;
     CHECK(ok, "1 MiB body, got %zu bytes", got.size);
 
-    /* failures still answer, with status 0 and a reason */
+    /* fails still answer, with status 0 and a reason */
     static const struct { const char *path, *error; } bad[] = {
         { "/junk", "not an HTTP response" },
         { "/nothing", "empty response" },
@@ -316,7 +314,7 @@ int main(void)
     CHECK(asked == 8 && answered == 8, "asked %d, answered %d", asked, answered);
 
     free(got_body);
-    if (failures) { printf("net: %d failures\n", failures); return 1; }
+    if (fails) { printf("net: %d fails\n", fails); return 1; }
     printf("net: all checks passed\n");
     return 0;
 }

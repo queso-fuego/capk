@@ -10,7 +10,7 @@ all: tools
 tools: $(TOOLS)
 
 # each tool is tools/NAME.c; the two that sign also use the SHA-256 and RSA code
-$(BIN)/%: tools/%.c | $(BIN)
+$(BIN)/%: tools/%.c tools/util.h | $(BIN)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^)
 $(BIN)/apksign $(BIN)/mkkey: tools/sha256.c tools/rsa.c tools/sha256.h tools/rsa.h
 

@@ -10,11 +10,9 @@
  * is needed; modular exponentiation is tools/rsa.c's Montgomery code.
  */
 #define _POSIX_C_SOURCE 200809L   /* POSIX.1-2008 on top of C99: fdopen, gmtime_r */
+#define TOOL "mkkey"
+#include "util.h"
 #include <fcntl.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include <time.h>
 #include <unistd.h>
 #include "rsa.h"
@@ -23,8 +21,6 @@
 #define PB 128                 /* prime size in bytes (1024 bits) */
 #define NB (2 * PB)            /* modulus size in bytes */
 #define E 65537u
-
-static void die(const char *m, const char *a) { fprintf(stderr, "mkkey: %s%s\n", m, a ? a : ""); exit(1); }
 
 static FILE *urandom;
 static void rnd(uint8_t *p, size_t n)
@@ -159,15 +155,6 @@ static void gen_prime(uint8_t *p)
 
 /* ---------- DER writer ---------- */
 
-typedef struct { uint8_t p[4096]; size_t n; } buf;
-
-static void put(buf *b, const void *d, size_t n)
-{
-    if (b->n + n > sizeof b->p) die("internal error: DER buffer full", NULL);
-    memcpy(b->p + b->n, d, n);
-    b->n += n;
-}
-
 static void tlv(buf *b, uint8_t tag, const void *v, size_t n)
 {
     uint8_t h[4] = {tag};
@@ -228,7 +215,7 @@ static void der_time(buf *b, time_t t)       /* RFC 5280: UTCTime through 2049, 
     }
 }
 
-static void write_file(const char *path, const buf *b, int mode)
+static void write_new(const char *path, const buf *b, int mode)
 {
     int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, mode);
     if (fd < 0) die("cannot create (exists?) ", path);
@@ -322,8 +309,8 @@ int main(int argc, char **argv)
     wrap(&cert, 0x03, &sigbits);
     wrap(&certs, 0x30, &cert);
 
-    write_file(keypath, &p8s, 0600);
-    write_file(crtpath, &certs, 0644);
+    write_new(keypath, &p8s, 0600);
+    write_new(crtpath, &certs, 0644);
     fclose(urandom);
     printf("created %s and %s (RSA-2048, CN=capk debug)\n", keypath, crtpath);
     return 0;

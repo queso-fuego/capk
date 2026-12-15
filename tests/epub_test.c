@@ -5,15 +5,13 @@
  *   epub_test -r FONT... -- BOOK...      reads each BOOK: a line for what fails, and the totals
  *   epub_test -p OUT.png FONT... -- BOOK CHAPTER PAGE   draws a page */
 #define BOOKS_DEFLATE
+#define TEST "epub"
+#include "check.h"
 #include "books.h"
 #include "../apps/read/layout.h"
 #include "../tools/png.h"
 #include <android/font_matcher.h>
 #include <time.h>
-
-static int fails, checks;
-#define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; printf("FAIL epub: "); \
-    printf(__VA_ARGS__); printf("  (%s:%d)\n", __FILE__, __LINE__); } } while (0)
 
 int __android_log_print(int prio, const char *tag, const char *fmt, ...)
 {
@@ -46,12 +44,6 @@ static double now(void)
 
 static fonts the_fonts;
 static look the_look = { &the_fonts, 900, 1500, 42, 420 };
-
-static void write_file(const char *path, const void *d, size_t n)
-{
-    FILE *f = fopen(path, "wb");
-    if (!f || fwrite(d, 1, n, f) != n || fclose(f)) { perror(path); exit(1); }
-}
 
 static int para_with(const doc *d, const char *text)           /* the paragraph that has text, or -1 */
 {

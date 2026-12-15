@@ -36,7 +36,6 @@ typedef struct job {
     capk_http_response r;
 } job;
 
-
 __attribute__((format(printf, 2, 3)))
 static void fail(job *j, const char *fmt, ...)
 {

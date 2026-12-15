@@ -65,14 +65,14 @@ kat: $(CHECK)
 	@$(CHECK) -k
 
 # host build: the host's libc headers come first, capk's android/ headers after them
-$(B)/gfx_test: gfx_test.c $(TOP)/runtime/gfx.c $(TOP)/runtime/ui.c $(TOP)/runtime/capk.h | $(B)
+$(B)/gfx_test: gfx_test.c check.h $(TOP)/runtime/gfx.c $(TOP)/runtime/ui.c $(TOP)/runtime/capk.h | $(B)
 	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
 	    -fno-sanitize-recover=all -I$(TOP)/runtime -idirafter $(PLATFORM)/include \
 	    -o $@ $(filter %.c,$^)
 gfx: $(B)/gfx_test
 	@$<
 
-$(B)/font_test: font_test.c $(TOP)/runtime/font.c $(TOP)/runtime/gfx.c $(TOP)/runtime/capk.h | $(B)
+$(B)/font_test: font_test.c check.h $(TOP)/runtime/font.c $(TOP)/runtime/gfx.c $(TOP)/runtime/capk.h | $(B)
 	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
 	    -fno-sanitize-recover=all -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -I$(TOP)/runtime \
 	    -idirafter $(PLATFORM)/include -o $@ $(filter %.c,$^) -lm
@@ -92,12 +92,12 @@ READ_DEPS  := books.h $(wildcard $(READ)/*.[ch]) $(wildcard $(TOP)/runtime/*.[ch
 EPUB_SRCS  := $(addprefix $(READ)/,layout.c epub.c html.c zip.c) $(addprefix $(TOP)/runtime/,font.c gfx.c) $(TOP)/tools/png.c
 READ_SRCS  := $(EPUB_SRCS) $(addprefix $(READ)/,library.c pdfview.c epubview.c) $(addprefix $(TOP)/runtime/,pdf.c ui.c loop.c)
 
-$(B)/epub_test: epub_test.c $(READ_DEPS) | $(B)
+$(B)/epub_test: epub_test.c check.h $(READ_DEPS) | $(B)
 	$(HOSTCC) $(READ_FLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ $< $(EPUB_SRCS) -lz -lm -lpthread
-$(B)/read_test: read_test.c $(READ_DEPS) | $(B)
+$(B)/read_test: read_test.c check.h $(READ_DEPS) | $(B)
 	$(HOSTCC) $(READ_FLAGS) -DSTORAGE='"$(B)/read/storage"' -fsanitize=address,undefined -fno-sanitize-recover=all \
 	    -o $@ $< $(READ_SRCS) -lz -lm -lpthread
-$(B)/read_threads: read_test.c $(READ_DEPS) | $(B)
+$(B)/read_threads: read_test.c check.h $(READ_DEPS) | $(B)
 	$(HOSTCC) $(READ_FLAGS) -DSTORAGE='"$(B)/read/storage"' -fsanitize=thread -o $@ $< $(READ_SRCS) -lz -lm -lpthread
 ifneq ($(HAVE_FACES),)
 epub: $(B)/epub_test
@@ -110,7 +110,7 @@ epub read:
 	@echo "skip $@: no DejaVu fonts in $(FONTS) (FONTS=DIR names another place)"
 endif
 
-$(B)/files_test: files_test.c $(TOP)/runtime/files.c $(TOP)/runtime/capk.h | $(B)
+$(B)/files_test: files_test.c check.h $(TOP)/runtime/files.c $(TOP)/runtime/capk.h | $(B)
 	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
 	    -fno-sanitize-recover=all -D_POSIX_C_SOURCE=200809L -I$(TOP)/runtime -idirafter $(PLATFORM)/include \
 	    -o $@ $(filter %.c,$^)
@@ -118,7 +118,7 @@ files: $(B)/files_test
 	@rm -rf $(B)/files && mkdir -p $(B)/files
 	@$< $(B)/files
 
-$(B)/net_test: net_test.c $(TOP)/runtime/net.c $(TOP)/runtime/loop.c $(TOP)/runtime/capk.h | $(B)
+$(B)/net_test: net_test.c check.h $(TOP)/runtime/net.c $(TOP)/runtime/loop.c $(TOP)/runtime/capk.h | $(B)
 	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
 	    -fno-sanitize-recover=all -D_GNU_SOURCE -I$(TOP)/runtime -idirafter $(PLATFORM)/include \
 	    -o $@ $(filter %.c,$^) -lpthread
@@ -132,7 +132,7 @@ png: $(B)/png_test
 	@$< $(B)/png_test.png
 
 # the tuner's pitch finding: its main.c, with the runtime's drawing, fed synthetic sound
-$(B)/tuner_test: tuner_test.c $(TOP)/apps/tuner/main.c $(TOP)/runtime/gfx.c $(TOP)/runtime/ui.c \
+$(B)/tuner_test: tuner_test.c check.h $(TOP)/apps/tuner/main.c $(TOP)/runtime/gfx.c $(TOP)/runtime/ui.c \
                  $(TOP)/runtime/capk.h | $(B)
 	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
 	    -fno-sanitize-recover=all -D_DEFAULT_SOURCE -I$(TOP)/runtime -idirafter $(PLATFORM)/include \
@@ -199,7 +199,7 @@ device-syms: $(CHECK)
 
 DEVICE_APPS := hello bounce paint tilt keys pad fetch devinfo timer calc snake tuner view camera fonts \
                gltests notes read
-$(B)/device_test: device_test.c books.h | $(B)
+$(B)/device_test: device_test.c check.h books.h | $(B)
 	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -D_GNU_SOURCE -o $@ $< -lpthread -lm
 device: $(B)/device_test
 	@for a in $(DEVICE_APPS); do $(MAKE) -s -C $(TOP)/apps/$$a >$(B)/$$a.log 2>&1 || { cat $(B)/$$a.log; exit 1; }; done

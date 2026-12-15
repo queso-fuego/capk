@@ -1110,7 +1110,6 @@ struct capk__pdf {
     int w, h;
 };
 
-
 capk__pdf *capk__pdf_open(int fd, int *pages, char *err, size_t n)
 {
     JNIEnv *env = NULL;

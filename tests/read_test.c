@@ -4,16 +4,14 @@
  * ASan and UBSan, and again with TSan for the threads.
  *   read_test DIR SERIF BOLD ITALIC BOTH SANS BOLD ITALIC BOTH MONO
  * DIR gets the books, the app's data, and a picture of each screen looked at. */
+#define TEST "read"
+#include "check.h"
 #include "books.h"
 #include "../apps/read/main.c"
 #include "../tools/png.h"
 #include <android/font_matcher.h>
 #include <poll.h>
 #include <stdarg.h>
-
-static int fails, checks;
-#define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; printf("FAIL read: "); \
-    printf(__VA_ARGS__); printf("  (%s:%d)\n", __FILE__, __LINE__); } } while (0)
 
 static char dir[400];                           /* DIR */
 static char logged[1 << 16];                    /* the log since forget() */
@@ -124,11 +122,6 @@ void *capk_load(capk_app *a, const char *name, size_t *size)
     if (d) *size = fread(d, 1, (1 << 20) - 1, f);
     if (f) fclose(f);
     return d;
-}
-static void write_file(const char *path, const void *d, size_t n)
-{
-    FILE *f = fopen(path, "wb");
-    if (!f || fwrite(d, 1, n, f) != n || fclose(f)) { perror(path); exit(1); }
 }
 int capk_save(capk_app *a, const char *name, const void *d, size_t n)
 {
