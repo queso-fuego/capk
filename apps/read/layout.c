@@ -2,14 +2,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int room(void **d, int n, size_t each)           /* as in html.c */
-{
-    if (n & (n - 1) || n == 1) return 1;
-    void *more = realloc(*d, (size_t)(n ? 2 * n : 2) * each);
-    if (more) *d = more;
-    return more != NULL;
-}
-
 typedef struct {
     laid *t;
     const epub *b;
@@ -59,17 +51,21 @@ static void measure(layout *y)
     const doc *d = y->t->d;
     const look *l = &y->t->l;
     for (int i = 0; i < d->npics; i++) {
-        size_t n;
-        int w = 0, h = 0;
-        char *head = epub_picture(y->b, y->t->chapter, d->pic[i].src, 1, &n);
-        if (head && picture_size(head, n, &w, &h)) {
+        int w = 0, h = 0, known = 0;
+        for (size_t want = 4 << 10; want <= 256 << 10 && !known; want *= 64) {  /* a JPEG may have much before it */
+            size_t n = 0;
+            char *head = epub_picture(y->b, y->t->chapter, d->pic[i].src, want, &n);
+            known = head && picture_size(head, n, &w, &h);
+            free(head);
+            if (n < want) break;                /* that was all of it */
+        }
+        if (known) {
             double s = l->dpi / 160.0;
             if (w * s > l->w) s = (double)l->w / w;
             if (h * s > l->h) s = (double)l->h / h;
             w = (int)(w * s);
             h = (int)(h * s);
         }
-        free(head);
         y->pics[i][0] = w > 0 ? w : 0;          /* 0: left out */
         y->pics[i][1] = w > 0 ? (h > 0 ? h : 1) : 0;
     }
@@ -212,16 +208,11 @@ static void lay_para(layout *y, const para *p)
     if (p->marker) {                    /* ahead of the first line's text, in its style */
         int px = size_of(l, p->heading, 0), style = q->n ? t->pc[q->piece].style & (BOLD | ITALIC) : 0;
         int w = text_width(l, d->text + p->from, p->marker, style, px);
-        run r = { p->from, -1, (uint8_t)style };
-        if (first != t->nln - 1) {      /* its piece must follow the line's own: make room */
-            if (!add_piece(y, 0, 0, 0, &r)) return;
-            int put = q->piece + q->n;
-            memmove(t->pc + put + 1, t->pc + put, (size_t)(t->npc - 1 - put) * sizeof *t->pc);
-            t->pc[put] = (piece){ p->from, p->from + p->marker, start - w, px, 0, -1, -1, 0, 0, (uint8_t)style };
-            for (int i = first + 1; i < t->nln; i++) t->ln[i].piece++;
-        } else if (!add_piece(y, p->from, p->from + p->marker, start - w, &r)) {
-            return;
-        }
+        int put = q->piece + q->n;      /* its piece follows the line's own */
+        if (!room((void **)&t->pc, t->npc, sizeof *t->pc)) { y->failed = 1; return; }
+        memmove(t->pc + put + 1, t->pc + put, (size_t)(t->npc++ - put) * sizeof *t->pc);
+        t->pc[put] = (piece){ p->from, p->from + p->marker, start - w, px, 0, -1, -1, 0, 0, (uint8_t)style };
+        for (int i = first + 1; i < t->nln; i++) t->ln[i].piece++;
         t->ln[first].n++;
         t->ln[first].from = p->from;
     }

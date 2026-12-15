@@ -30,7 +30,7 @@ typedef struct {
     int w, h;
     capk_canvas img;
     char *text;                         /* FIND: one result for each chapter that has some, then done */
-    epub_hit *hit;
+    hit *hits;
     int nhits, done;
 } job;
 
@@ -52,7 +52,7 @@ static int find_gen;                    /* also read by the search's thread, to 
 static place at;                        /* the first byte of the page shown */
 static struct { int frac; char *id; } goal = { -1, NULL };     /* where in the chapter, once it is laid out */
 static int mark_chapter, mark_from, mark_to;
-static epub_hit *hits;
+static hit *hits;
 static int nhits, searching;
 
 /* ------------------------------------------------------------------ jobs */
@@ -72,7 +72,7 @@ static void free_job(job *j)
     let_go(j->b);
     free(j->src);
     free(j->text);
-    free(j->hit);
+    free(j->hits);
     free(j);
 }
 
@@ -82,7 +82,7 @@ static void hand_back(job *j)
 }
 
 /* the text around what was found, on one line */
-static void around(const doc *d, int from, int len, epub_hit *h)
+static void around(const doc *d, int from, int len, hit *h)
 {
     int a = from - 32 > 0 ? from - 32 : 0, k = 0;
     const char *s = d->text;
@@ -108,10 +108,10 @@ static void find_all(job *j)            /* a job back for each chapter; j itself
         job *r = NULL;
         for (int p = d ? doc_find(d, j->text, 0, &len) : -1; p >= 0 && total < MAX_HITS; p = doc_find(d, j->text, p + len, &len)) {
             if (!r && !(r = calloc(1, sizeof *r))) break;
-            epub_hit *more = realloc(r->hit, (size_t)(r->nhits + 1) * sizeof *more);
+            hit *more = realloc(r->hits, (size_t)(r->nhits + 1) * sizeof *more);
             if (!more) break;
-            r->hit = more;
-            epub_hit *h = &more[r->nhits++];
+            r->hits = more;
+            hit *h = &more[r->nhits++];
             h->at = (place){ c, p };
             h->len = len;
             around(d, p, len, h);
@@ -165,13 +165,13 @@ static void put_picture(job *j)
 
 static void put_hits(job *j)
 {
-    epub_hit *more = realloc(hits, (size_t)(nhits + j->nhits) * sizeof *more);
+    hit *more = realloc(hits, (size_t)(nhits + j->nhits) * sizeof *more);
     if (!more) return;
     hits = more;
     int i = nhits;                      /* chapters come from the one shown on, and round again */
-    while (i > 0 && place_before(j->hit[0].at, hits[i - 1].at)) i--;
+    while (i > 0 && place_before(j->hits[0].at, hits[i - 1].at)) i--;
     memmove(hits + i + j->nhits, hits + i, (size_t)(nhits - i) * sizeof *hits);
-    memcpy(hits + i, j->hit, (size_t)j->nhits * sizeof *hits);
+    memcpy(hits + i, j->hits, (size_t)j->nhits * sizeof *hits);
     nhits += j->nhits;
 }
 
@@ -301,6 +301,13 @@ static const laid *settle(void)
     return t;
 }
 
+int epubview_can_turn(int by)
+{
+    const laid *t = settle();
+    int i = t ? laid_page(t, at.b) + by : -1, chapter = at.a + by;
+    return book_now && ((t && i >= 0 && i < t->npg) || (chapter >= 0 && chapter < book_now->b->nch));
+}
+
 int epubview_turn(int by)
 {
     if (!book_now) return 0;
@@ -374,11 +381,10 @@ void epubview_go_permille(int permille)
 int epubview_contents(void)
 {
     const laid *t = settle();
-    int best = -1;
+    int best = -1, pg = t ? laid_page(t, at.b) : 0, end = t && pg + 1 < t->npg ? t->pg[pg + 1].from : INT_MAX;
     for (int i = 0; book_now && i < book_now->b->ntoc; i++) {
         const contents *c = &book_now->b->toc[i];
         int b = c->id && t && c->chapter == at.a ? doc_anchor(t->d, c->id) : 0;
-        int pg = t ? laid_page(t, at.b) : 0, end = t && pg + 1 < t->npg ? t->pg[pg + 1].from : INT_MAX;
         if (c->chapter < at.a || (c->chapter == at.a && b < end)) best = i;     /* one that starts on the page counts */
     }
     return best;
@@ -434,7 +440,7 @@ void epubview_look(const fonts *f, int px, int dpi, int w, int h)
     forget_laid();
 }
 
-static void draw_page(capk_app *a, capk_canvas *c, int chapter, int i, int x, int y, const inks *k, uint32_t dim)
+static void draw_page(capk_app *a, capk_canvas *c, int chapter, int i, int x, int y, const inks *k)
 {
     int state, marked = mark_to && chapter == mark_chapter;
     const laid *t = laid_at(chapter, &state);
@@ -443,19 +449,19 @@ static void draw_page(capk_app *a, capk_canvas *c, int chapter, int i, int x, in
         return;
     }
     capk_box b = { x, y, now.w, now.h };
-    if (state == READY) capk_text_center(c, b, capk_dp(a, 2), dim, "THIS PART DOES NOT READ");
+    if (state == READY) capk_text_center(c, b, capk_dp(a, 2), k->dim, "THIS PART DOES NOT READ");
 }
 
-void epubview_draw(capk_app *a, capk_canvas *c, int x, int y, const inks *k, uint32_t dim, float dx, int step)
+void epubview_draw(capk_app *a, capk_canvas *c, int x, int y, const inks *k, float dx)
 {
     if (!book_now) return;
     const laid *t = settle();
     int i = t ? laid_page(t, at.b) : 0, by = dx < 0 ? 1 : -1, d = (int)dx;
-    draw_page(a, c, at.a, i, x + d, y, k, dim);
+    draw_page(a, c, at.a, i, x + d, y, k);
     if (d) {                                    /* the page coming in from the side */
         int chapter = at.a, next = i + by;
         if (!t || next < 0 || next >= t->npg) { chapter += by; next = by > 0 ? 0 : -1; }
-        if (chapter >= 0 && chapter < book_now->b->nch) draw_page(a, c, chapter, next, x + d + by * step, y, k, dim);
+        if (chapter >= 0 && chapter < book_now->b->nch) draw_page(a, c, chapter, next, x + d + by * a->width, y, k);
     }
     ask();
 }
@@ -509,9 +515,9 @@ void epubview_find(const char *text)
     else searching = start(j);
 }
 
-int epubview_hits(const epub_hit **h, int *more)
+int epubview_hits(const hit **h)
 {
     *h = hits;
-    *more = searching;
     return nhits;
 }
+int epubview_searching(void) { return searching; }

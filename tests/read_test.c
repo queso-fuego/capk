@@ -150,7 +150,6 @@ void capk_image_free(capk_canvas *img) { free(img->px); img->px = NULL; }
 struct capk__pdf { capk_font *font; int draws; };
 static int pdf_open_now, pdf_draws;
 int capk__java_ready(capk_app *a) { (void)a; return 0; }
-int capk__pdf_finds(void) { return 1; }
 capk__pdf *capk__pdf_open(int fd, int *pages, char *err, size_t n)
 {
     char head[5] = "";
@@ -390,9 +389,9 @@ static void check_epub(void)
     shot("epub-type");
     CHECK(press("FIND"), "no FIND");
     pump(200);
-    const epub_hit *h;
-    int more, n = epubview_hits(&h, &more);
-    CHECK(n == 2 && !more && h[0].at.a == 1 && h[1].at.a == 2, "%d found, not 2 in order", n);
+    const hit *h;
+    int n = epubview_hits(&h);
+    CHECK(n == 2 && !epubview_searching() && h[0].at.a == 1 && h[1].at.a == 2, "%d found, not 2 in order", n);
     shot("epub-found");
     tap(500, (float)(view(&the_app).y + 20)); pump(0);
     place found = { 1, word };
@@ -546,9 +545,9 @@ static void check_pdf(void)
     CHECK(press("SEARCH"), "no SEARCH");
     if (typing) typing(&the_app, "Needle\n");
     pump(100);
-    const pdf_hit *h;
-    int more, n = pdfview_hits(&h, &more);
-    CHECK(n == 2 && !more && h[0].page == 1 && h[1].page == 4 && h[0].n == 2, "%d pages found, not 2", n);
+    const hit *h;
+    int n = pdfview_hits(&h);
+    CHECK(n == 2 && !pdfview_searching() && h[0].at.a == 1 && h[1].at.a == 4 && h[0].n == 2, "%d pages found, not 2", n);
     shot("pdf-found");
     CHECK(press("Page 5") && pdfview_place().a == 4, "a result does not open");
     shot("pdf-marked");

@@ -47,6 +47,8 @@ static int nbefore;
 static float slide, slide_to;           /* a page pushed sideways, and where it is going */
 static float fling_x, fling_y;          /* pixels a second */
 static float pulled;                    /* how far a zoomed page was pulled on past its top or bottom */
+static int scrolled;                    /* it went up or down first, so that the pull does not count */
+static int pinching;                    /* two fingers zoom */
 static int moving;                      /* sliding or flying on by itself */
 static int slider = -1;                 /* the slider's permille while a finger is on it */
 static int tap_fd = -1, tap_x, tap_y;   /* a tap on a PDF waits: it may be the first of two */
@@ -168,12 +170,16 @@ static void text_cut(capk_canvas *c, int px, int x, int y, int w, uint32_t color
 {
     char d[300];
     snprintf(d, sizeof d - 4, "%s", s);
-    size_t n = strlen(d);
-    if (text_w(px, d) > w)
-        do {
-            do n--; while (n && ((unsigned char)d[n] & 0xc0) == 0x80);
-            strcpy(d + n, "...");
-        } while (n && text_w(px, d) > w);
+    if (text_w(px, d) > w) {
+        size_t fits = 0;
+        for (size_t over = strlen(d); over - fits > 1; ) {
+            size_t mid = (fits + over) / 2;
+            snprintf(d, sizeof d, "%.*s...", (int)mid, s);
+            if (text_w(px, d) > w) over = mid; else fits = mid;
+        }
+        while (fits && ((unsigned char)s[fits] & 0xc0) == 0x80) fits--;
+        snprintf(d, sizeof d, "%.*s...", (int)fits, s);
+    }
     text_at(c, px, x, y, color, d);
 }
 
@@ -221,8 +227,6 @@ static void up(capk_app *a)
 
 /* ------------------------------------------------------------------ opening a book */
 
-static void changed(capk_app *a) { capk_redraw(a); }
-
 /* what is true of the book now, for the library */
 static void note_place(void)
 {
@@ -230,11 +234,11 @@ static void note_place(void)
     place at;
     int permille, pages, zoom = 100, across = 500;
     if (now->pdf) {
-        if (!(pages = pdfview_pages())) return;
+        if (!pdfview_pages()) return;
         zoom = (int)lroundf(pdfview_zoomed() * 100);
         across = pdfview_across();
         at = pdfview_place();
-        permille = pages > 1 ? at.a * 1000 / (pages - 1) : 1000;
+        permille = pdfview_permille();
     } else {
         if (epubview_page(&pages) < 0) return;
         at = epubview_place();
@@ -252,7 +256,7 @@ static void note_place(void)
 static void stop(capk_app *a)
 {
     moving = 0;
-    slide = fling_x = fling_y = 0;
+    slide = slide_to = fling_x = fling_y = 0;
     capk_animate(a, 0);
 }
 
@@ -296,16 +300,13 @@ static void open_book(capk_app *a, const char *file)
     LOGI("read: opening %s, %lld bytes", path, (long long)size);
     if (pdf) {
         lseek(fd, 0, SEEK_SET);
-        if (pdfview_open(a, fd, b->at, b->single, b->invert, changed)) snprintf(problem, sizeof problem, "out of memory");
+        if (pdfview_open(a, fd, b->at, b->single, b->invert, capk_redraw)) snprintf(problem, sizeof problem, "out of memory");
         else if (b->zoom > 100) pdfview_set_zoom(b->zoom, b->across);
     } else {
         close(fd);
-        if (epubview_open(a, path, b->at, err, sizeof err, changed)) snprintf(problem, sizeof problem, "%s", err);
-        else {
-            char *title = strdup(epubview_book()->title), *author = strdup(epubview_book()->author);
-            if (title) { free(b->title); b->title = title; }
-            if (author) { free(b->author); b->author = author; }
-        }
+        if (!epubview_open(a, path, b->at, err, sizeof err, capk_redraw))
+            library_name(b, epubview_book()->title, epubview_book()->author);
+        else snprintf(problem, sizeof problem, "%s", err);
     }
     capk_redraw(a);
 }
@@ -380,26 +381,25 @@ static void delete_copy(capk_app *a)
     rmdir(dir);
     close_book(a);
     library_forget(b);
-    b->here = 0;
-    library_sort();
 }
 
 /* ------------------------------------------------------------------ going places */
 
-static int can_turn(int by)
-{
-    int n;
-    if (now->pdf) { int to = pdfview_place().a + by; return to >= 0 && to < pdfview_pages(); }
-    int i = epubview_page(&n), chapter = epubview_place().a + by;
-    return (i >= 0 && i + by >= 0 && i + by < n) || (chapter >= 0 && chapter < epubview_book()->nch);
-}
+static int paged(void) { return in_book() && (!now->pdf || now->single); }     /* not one long scroll */
+static int zoomed(void) { return paged() && now->pdf && pdfview_zoomed() >= 1.01f; }
+static int can_turn(int by) { return now->pdf ? pdfview_can_turn(by) : epubview_can_turn(by); }
 static void turn(capk_app *a, int by)
 {
-    if (!now || broken() || !can_turn(by)) return;
-    if (now->pdf) pdfview_turn(by);
-    else epubview_turn(by);
-    capk_redraw(a);
+    if (now && !broken() && (now->pdf ? pdfview_turn(by) : epubview_turn(by))) capk_redraw(a);
 }
+static void finish_slide(capk_app *a)                   /* at once */
+{
+    int by = (slide_to < 0) - (slide_to > 0);
+    stop(a);
+    if (by) turn(a, by);
+}
+
+static int row_h(capk_app *a) { return capk_dp(a, in_book() && panel != FIND ? 48 : 64); }      /* in a list */
 
 static void set_panel(capk_app *a, int which)
 {
@@ -409,7 +409,7 @@ static void set_panel(capk_app *a, int which)
     panel_y = 0;
     sure = 0;
     int i = which == CONTENTS ? epubview_contents() : -1;       /* where the place is, a third down */
-    if (i > 0) panel_y = (float)(i * capk_dp(a, 48) - view(a).h / 3);
+    if (i > 0) panel_y = (float)(i * row_h(a) - view(a).h / 3);
     capk_redraw(a);
 }
 
@@ -424,20 +424,20 @@ static void go(capk_app *a, place at, int marked)      /* from a list */
 static int marked_here(void)                            /* the first mark on what shows, or -1 */
 {
     for (int i = 0; now && i < now->nmarks; i++)
-        if (now->pdf ? now->marks[i].at.a == pdfview_place().a : epubview_shows(now->marks[i].at)) return i;
+        if (now->pdf ? pdfview_shows(now->marks[i].at) : epubview_shows(now->marks[i].at)) return i;
     return -1;
 }
 static void toggle_mark(capk_app *a)
 {
     int i = marked_here(), was = i;
-    char s[96], where[160];
+    char s[96];
     for (; i >= 0; i = marked_here()) library_unmark(now, i);
     if (was < 0 && now->pdf) {
         snprintf(s, sizeof s, "Page %d", pdfview_place().a + 1);
         library_mark(now, pdfview_place(), s);
     } else if (was < 0) {
-        epubview_text(where, sizeof s);
-        library_mark(now, epubview_place(), *where ? where : "A picture");
+        epubview_text(s, sizeof s);
+        library_mark(now, epubview_place(), *s ? s : "A picture");
     }
     LOGI("read: %d marks", now->nmarks);
     capk_redraw(a);
@@ -450,12 +450,13 @@ static void find(capk_app *a)
     if (!n) return;
     asked = 1;
     panel_y = 0;
-    if (!now->pdf) epubview_find(query);
-    else if (pdfview_find(query)) capk_toast(a, "Searching a PDF needs Android 15");
+    if (now->pdf) pdfview_find(query);
+    else epubview_find(query);
     capk_keyboard(a, 0, NULL);
     capk_redraw(a);
 }
-static int can_find(capk_app *a) { return !now->pdf || (a->activity && a->activity->sdkVersion >= 35); }
+static int can_find(capk_app *a) { return !now->pdf || capk_pdf_finds(a); }
+static int hits(const hit **h) { return now->pdf ? pdfview_hits(h) : epubview_hits(h); }
 
 static void on_text(capk_app *a, const char *utf8)
 {
@@ -484,9 +485,7 @@ typedef struct { char title[256], under[256], right[24]; int indent, dim, here; 
 
 static int count(void)
 {
-    const pdf_hit *p;
-    const epub_hit *e;
-    int more;
+    const hit *h;
     if (!in_book()) {
         if (kept.screen == FOLDERS) return nentries + 1;
         int n = 0;
@@ -495,11 +494,10 @@ static int count(void)
     }
     if (panel == CONTENTS) return epubview_book() ? epubview_book()->ntoc : 0;
     if (panel == MARKS) return now->nmarks;
-    return !asked ? 0 : now->pdf ? pdfview_hits(&p, &more) : epubview_hits(&e, &more);
+    return asked ? hits(&h) : 0;
 }
-static int row_h(capk_app *a) { return capk_dp(a, in_book() && panel != FIND ? 48 : 64); }
 
-static void get_row(int i, row *r)
+static void get_row(int i, row *r, int current)
 {
     memset(r, 0, sizeof *r);
     if (!in_book() && kept.screen == FOLDERS) {
@@ -515,21 +513,16 @@ static void get_row(int i, row *r)
         const contents *t = &epubview_book()->toc[i];
         snprintf(r->title, sizeof r->title, "%s", t->title);
         r->indent = t->level;
-        r->here = i == epubview_contents();
+        r->here = i == current;
     } else if (panel == MARKS) {
         snprintf(r->title, sizeof r->title, "%s", now->marks[i].text);
-    } else if (now->pdf) {
-        const pdf_hit *h;
-        int more;
-        pdfview_hits(&h, &more);
-        snprintf(r->title, sizeof r->title, "Page %d", h[i].page + 1);
-        snprintf(r->under, sizeof r->under, "%d found", h[i].n);
     } else {
-        const epub_hit *h;
+        const hit *h;
         const epub *b = epubview_book();
-        int more, in = -1;
-        epubview_hits(&h, &more);
+        int in = -1;
+        hits(&h);
         snprintf(r->title, sizeof r->title, "%s", h[i].text);
+        if (now->pdf) { snprintf(r->under, sizeof r->under, "%d found", h[i].n); return; }
         r->from = h[i].from;
         r->to = h[i].to;
         for (int k = 0; k < b->ntoc && b->toc[k].chapter <= h[i].at.a; k++) in = k;
@@ -541,7 +534,6 @@ static void get_row(int i, row *r)
 static void pick(capk_app *a, int i)            /* a row tapped */
 {
     char path[2 * PATH];
-    int more;
     if (i < 0 || i >= count()) return;
     if (!in_book() && kept.screen == FOLDERS) {
         if (!i) { up(a); return; }
@@ -557,32 +549,20 @@ static void pick(capk_app *a, int i)            /* a row tapped */
         bars = 0;
     } else if (panel == MARKS) {
         go(a, now->marks[i].at, 0);
-    } else if (now->pdf) {
-        const pdf_hit *h;
-        pdfview_hits(&h, &more);
-        place at = { h[i].page, (int)((h[i].y > 0.15f ? h[i].y - 0.15f : 0) * 10000) };
-        go(a, at, 0);
     } else {
-        const epub_hit *h;
-        epubview_hits(&h, &more);
+        const hit *h;
+        hits(&h);
         go(a, h[i].at, h[i].len);
     }
 }
 
 static float *scroll_of(void) { return in_book() ? &panel_y : kept.screen == FOLDERS ? &kept.folder_y : &kept.library_y; }
 
-static capk_box within(capk_box b, capk_box v)
-{
-    int y0 = b.y > v.y ? b.y : v.y, y1 = b.y + b.h < v.y + v.h ? b.y + b.h : v.y + v.h;
-    b.y = y0;
-    b.h = y1 > y0 ? y1 - y0 : 0;
-    return b;
-}
-
 static void draw_rows(capk_app *a, capk_canvas *c, const palette *p)
 {
     capk_box v = view(a), safe = capk_safe(a);
     int n = count(), rh = row_h(a), m = margin(a), px = px_big(a), sp = px_small(a);
+    int current = in_book() && panel == CONTENTS ? epubview_contents() : -1;
     float *y0 = scroll_of();
     if (*y0 > (float)(n * rh - v.h)) *y0 = (float)(n * rh - v.h);
     if (*y0 < 0) *y0 = 0;
@@ -590,8 +570,8 @@ static void draw_rows(capk_app *a, capk_canvas *c, const palette *p)
         row r;
         int y = v.y + i * rh - (int)lroundf(*y0);
         if (y >= v.y + v.h) break;
-        get_row(i, &r);
-        capk_box b = { safe.x, y, safe.w, rh }, seen = within(b, v);
+        get_row(i, &r, current);
+        capk_box b = { safe.x, y, safe.w, rh }, seen = cross(b, v);
         if (seen.h) capk_button(c, seen, 1, r.here ? p->line : p->bg, r.here ? p->line : p->bg, r.title);
         int x = b.x + m + r.indent * m, w = b.x + b.w - m - x, rw = *r.right ? text_w(sp, r.right) : 0;
         int ty = y + (rh - line_h(px) - (*r.under ? line_h(sp) : 0)) / 2;
@@ -612,36 +592,32 @@ static void draw_rows(capk_app *a, capk_canvas *c, const palette *p)
 
 /* ------------------------------------------------------------------ how it looks */
 
-typedef struct { const char *name, *label[4]; int n, on; } choice;
 enum { C_FONT, C_SIZE, C_MARGIN, C_PAPER, C_PAGES, C_COLORS, C_THEME, C_COPY };
+typedef struct { int what; const char *name, *label[4]; int n, on; } choice;
 
-static int choices(capk_app *a, choice *r, int *what)
+static int choices(capk_app *a, choice *r)
 {
     static char size[8];
     int n = 0;
     snprintf(size, sizeof size, "%d", look_of.size);
     if (now->pdf) {
-        what[n] = C_PAGES;  r[n++] = (choice){ "PAGES", { "SCROLL", "SINGLE" }, 2, now->single };
-        what[n] = C_COLORS; r[n++] = (choice){ "COLORS", { "NORMAL", "INVERT" }, 2, now->invert };
-        what[n] = C_THEME;  r[n++] = (choice){ "THEME", { "AUTO", "LIGHT", "DARK" }, 3, a->theme };
+        r[n++] = (choice){ C_PAGES, "PAGES", { "SCROLL", "SINGLE" }, 2, now->single };
+        r[n++] = (choice){ C_COLORS, "COLORS", { "NORMAL", "INVERT" }, 2, now->invert };
+        r[n++] = (choice){ C_THEME, "THEME", { "AUTO", "LIGHT", "DARK" }, 3, a->theme };
     } else {
         int paper = look_of.sepia && a->theme != CAPK_DARK ? 2 : a->theme == CAPK_DARK ? 3 : a->theme;
-        what[n] = C_FONT;   r[n++] = (choice){ "FONT", { "SERIF", "SANS" }, 2, look_of.sans };
-        what[n] = C_SIZE;   r[n++] = (choice){ "SIZE", { "-", size, "+" }, 3, -1 };
-        what[n] = C_MARGIN; r[n++] = (choice){ "MARGIN", { "NARROW", "MEDIUM", "WIDE" }, 3, look_of.margin };
-        what[n] = C_PAPER;  r[n++] = (choice){ "PAPER", { "AUTO", "LIGHT", "SEPIA", "DARK" }, 4, paper };
+        r[n++] = (choice){ C_FONT, "FONT", { "SERIF", "SANS" }, 2, look_of.sans };
+        r[n++] = (choice){ C_SIZE, "SIZE", { "-", size, "+" }, 3, -1 };
+        r[n++] = (choice){ C_MARGIN, "MARGIN", { "NARROW", "MEDIUM", "WIDE" }, 3, look_of.margin };
+        r[n++] = (choice){ C_PAPER, "PAPER", { "AUTO", "LIGHT", "SEPIA", "DARK" }, 4, paper };
     }
-    if (is_copy(a, now->path)) {
-        what[n] = C_COPY;
-        r[n++] = (choice){ "COPY", { sure ? "TAP AGAIN TO DELETE" : "DELETE" }, 1, -1 };
-    }
+    if (is_copy(a, now->path)) r[n++] = (choice){ C_COPY, "COPY", { sure ? "TAP AGAIN TO DELETE" : "DELETE" }, 1, -1 };
     return n;
 }
 static int look_rows_h(capk_app *a)
 {
     choice r[6];
-    int what[6];
-    return (now ? choices(a, r, what) : 0) * capk_dp(a, 52) + capk_dp(a, 8);
+    return (now ? choices(a, r) : 0) * capk_dp(a, 52) + capk_dp(a, 8);
 }
 static capk_box choice_box(capk_app *a, int r, int i, int n)
 {
@@ -679,7 +655,7 @@ static void choose(capk_app *a, int what, int i)
 static void draw_choices(capk_app *a, capk_canvas *c, const palette *p)
 {
     choice r[6];
-    int what[6], n = choices(a, r, what), s = scale(a), x = capk_safe(a).x + margin(a);
+    int n = choices(a, r), s = scale(a), x = capk_safe(a).x + margin(a);
     for (int k = 0; k < n; k++) {
         capk_box f = choice_box(a, k, 0, r[k].n);
         capk_text(c, x, f.y + (f.h - 7 * s * 3 / 4) / 2, s * 3 / 4 > 0 ? s * 3 / 4 : 1, p->dim, r[k].name);
@@ -696,12 +672,7 @@ static void fit_button(capk_app *a, capk_canvas *c, capk_box b, uint32_t bg, uin
     capk_button(c, b, capk_text_fit(scale(a), 1, b.w - capk_dp(a, 6), s), bg, fg, s);
 }
 
-static int at_permille(void)
-{
-    int n = pdfview_pages();
-    if (!now->pdf) return epubview_permille();
-    return n > 1 ? pdfview_place().a * 1000 / (n - 1) : 0;
-}
+static int at_permille(void) { return now->pdf ? pdfview_permille() : epubview_permille(); }
 static int slider_page(int permille) { int n = pdfview_pages(); return n > 1 ? (permille * (n - 1) + 500) / 1000 : 0; }
 
 static void draw_bars(capk_app *a, capk_canvas *c, const palette *p)
@@ -732,7 +703,7 @@ static void draw_bars(capk_app *a, capk_canvas *c, const palette *p)
 
 static void draw_book(capk_app *a, capk_canvas *c, const palette *p)
 {
-    int px = px_small(a), busy = moving || slide != 0;
+    int px = px_small(a), busy = moving || slide != 0 || pinching;
     const char *why = broken();
     if (why) {
         char s[200];
@@ -752,7 +723,7 @@ static void draw_book(capk_app *a, capk_canvas *c, const palette *p)
     capk_box b = text_box(a), safe = capk_safe(a);
     inks k = { p->ink, p->dim, p->link, p->mark };
     epubview_look(look_of.sans ? &sans : &serif, capk_dp(a, (float)look_of.size), a->dpi, b.w, b.h);
-    epubview_draw(a, c, b.x, b.y, &k, p->dim, slide, a->width);
+    epubview_draw(a, c, b.x, b.y, &k, slide);
     char right[48];
     int pages, i = epubview_page(&pages), in = epubview_contents(), y = safe.y + safe.h - footer_h(a) + (footer_h(a) - line_h(px)) / 2;
     if (i < 0) return;
@@ -765,7 +736,7 @@ static void draw_book(capk_app *a, capk_canvas *c, const palette *p)
 static void draw_lists(capk_app *a, capk_canvas *c, const palette *p)
 {
     capk_box t = top_bar(a), b = bottom_bar(a), v = view(a), safe = capk_safe(a);
-    int s = scale(a), m = margin(a), px = px_big(a), n = count(), more = 0;
+    int s = scale(a), m = margin(a), px = px_big(a), n = count();
     char text[200];
     draw_rows(a, c, p);
     capk_rect(c, t.x, t.y, t.w, t.h, p->bar);
@@ -799,10 +770,7 @@ static void draw_lists(capk_app *a, capk_canvas *c, const palette *p)
     int x = top_button(a, 0, 1, 72).x + m / 2;
     const char *none = NULL;
     if (panel == FIND) {
-        const pdf_hit *ph;
-        const epub_hit *eh;
         capk_box go_box = top_button(a, 1, 0, 60);
-        if (now->pdf) pdfview_hits(&ph, &more); else epubview_hits(&eh, &more);
         int qw = text_w(px, query), w = go_box.x - x - m;
         char shown[sizeof query];
         snprintf(shown, sizeof shown, "%s", query);
@@ -813,7 +781,7 @@ static void draw_lists(capk_app *a, capk_canvas *c, const palette *p)
         if (!asked) capk_rect(c, x + qw, ty, capk_dp(a, 2), line_h(px), p->accent);
         capk_rect(c, x, ty + line_h(px) + capk_dp(a, 2), w, capk_dp(a, 1), p->dim);
         fit_button(a, c, go_box, *query ? p->accent : p->key, *query ? p->on_accent : p->ink, "FIND");
-        if (asked && !n) none = more ? "SEARCHING" : "NOTHING FOUND";
+        if (asked && !n) none = (now->pdf ? pdfview_searching() : epubview_searching()) ? "SEARCHING" : "NOTHING FOUND";
     } else {
         text_at(c, px, x, ty, p->ink, panel == CONTENTS ? "Contents" : "Bookmarks");
         if (!n) none = panel == CONTENTS ? "THIS BOOK LISTS NO CONTENTS" : "NO BOOKMARKS YET";
@@ -834,17 +802,12 @@ static void move_on(capk_app *a)
     if (slide != 0 || slide_to != 0) {
         float k = 1 - expf(-a->dt * 16);
         slide += (slide_to - slide) * k;
-        if (fabsf(slide_to - slide) < 3) {
-            int by = slide_to < 0 ? 1 : slide_to > 0 ? -1 : 0;
-            slide = slide_to = 0;
-            stop(a);
-            if (by) turn(a, by);
-        }
+        if (fabsf(slide_to - slide) < 3) finish_slide(a);
         return;
     }
     float slow = expf(-a->dt * 3);
     if (listing()) *scroll_of() -= fling_y * a->dt;
-    else if (in_book() && now->pdf) pdfview_scroll(fling_x * a->dt, fling_y * a->dt, &(float){ 0 }, &(float){ 0 });
+    else if (in_book() && now->pdf) pdfview_scroll(fling_x * a->dt, fling_y * a->dt);
     fling_x *= slow;
     fling_y *= slow;
     if (fabsf(fling_x) + fabsf(fling_y) < (float)capk_dp(a, 30)) { stop(a); capk_redraw(a); }
@@ -866,6 +829,9 @@ void app_draw(capk_app *a, capk_canvas *c)
 
 static void show_bars(capk_app *a, int on) { bars = on; panel = NONE; sure = 0; capk_redraw(a); }
 
+/* the side of the screen x is at, as the way to turn from there; 0: the middle */
+static int side_of(capk_app *a, float x) { return (x > (float)a->width * 0.72f) - (x < (float)a->width * 0.28f); }
+
 /* a tap on the page: a side turns it, the middle shows the bars */
 static void tap_page(capk_app *a, float x, float y)
 {
@@ -886,10 +852,8 @@ static void tap_page(capk_app *a, float x, float y)
         }
         if (k) return;
     }
-    int sides = !now->pdf || now->single;
     if (now->pdf) pdfview_grab();
-    if (sides && x < (float)a->width * 0.28f) turn(a, -1);
-    else if (sides && x > (float)a->width * 0.72f) turn(a, 1);
+    if (paged() && side_of(a, x)) turn(a, side_of(a, x));
     else show_bars(a, 1);
 }
 
@@ -915,12 +879,12 @@ static void tap_pdf(capk_app *a, float x, float y)
     timerfd_gettime(tap_fd, &left);
     if (left.it_value.tv_nsec && near) {
         wait_tap(0);
-        pdfview_zoom(pdfview_zoomed() > 1.2f ? 0.01f : 2.5f, x, y);
+        pdfview_zoom(pdfview_zoomed() > 1.2f ? 0 : 2.5f, x, y);         /* 0: until it fits */
         capk_redraw(a);
         return;
     }
-    int side = now->single && pdfview_zoomed() < 1.01f && (x < (float)a->width * 0.28f || x > (float)a->width * 0.72f);
-    if (bars || panel == LOOK || side || tap_fd < 0) { tap_page(a, x, y); return; }
+    int turns = paged() && !zoomed() && side_of(a, x);          /* at once, as that is done often */
+    if (bars || panel == LOOK || turns || tap_fd < 0) { tap_page(a, x, y); return; }
     tap_x = (int)x;
     tap_y = (int)y;
     wait_tap(280);
@@ -964,10 +928,10 @@ static int press_bars(capk_app *a, float x, float y)
     if (broken()) return 0;
     if (panel == LOOK) {
         choice r[6];
-        int what[6], n = choices(a, r, what);
+        int n = choices(a, r);
         for (int k = 0; k < n; k++)
             for (int i = 0; i < r[k].n; i++)
-                if (capk_inside(choice_box(a, k, i, r[k].n), x, y)) { choose(a, what[k], i); return 0; }
+                if (capk_inside(choice_box(a, k, i, r[k].n), x, y)) { choose(a, r[k].what, i); return 0; }
         return 0;
     }
     if (capk_inside(button(a, 0, 2), x, y)) set_panel(a, now->pdf ? MARKS : CONTENTS);
@@ -987,16 +951,16 @@ static void move_slider(capk_app *a, float x)
    then what is left of the way slides it out, or counts as a pull to the page above or below. */
 static void move_zoomed(float dx, float dy)
 {
-    float x, y;
     if (slide != 0) {                           /* first back to where the slide began */
         float was = slide;
         slide += dx;
-        dx = was * slide < 0 ? slide : 0;
-        if (dx != 0) slide = 0;
+        dx = 0;
+        if (was * slide < 0) { dx = slide; slide = 0; }
     }
-    pdfview_scroll(dx, dy, &x, &y);
-    if (slide == 0 && fabsf(x) > 0.5f) slide = can_turn(x < 0 ? 1 : -1) ? x : x / 4;
-    pulled = fabsf(y) > 0.5f && fabsf(y - dy) < 1 ? pulled + y : fabsf(dy) > 0.5f ? -1e6f : pulled;
+    past p = pdfview_scroll(dx, dy);
+    if (slide == 0 && fabsf(p.x) > 0.5f) slide = can_turn(p.x < 0 ? 1 : -1) ? p.x : p.x / 4;
+    if (fabsf(p.y) > 0.5f && fabsf(p.y - dy) < 1) pulled += p.y;
+    else if (fabsf(dy) > 0.5f) scrolled = 1;
 }
 
 static float span(const AInputEvent *e)
@@ -1009,44 +973,37 @@ static int touch(capk_app *a, const AInputEvent *e)
     enum { NOTHING, LIST, PAGE, SLIDER };
     static int on, moved, pinched, lock;        /* lock: goes only down (1) or across (2) */
     static float x0, y0, lx, ly, vx, vy, wide;
-    static int64_t t0;
+    static int64_t lt;                          /* lx, ly, lt: the last event */
     int action = AMotionEvent_getAction(e) & AMOTION_EVENT_ACTION_MASK;
     int two = AMotionEvent_getPointerCount(e) > 1;
     float x = AMotionEvent_getX(e, 0), y = AMotionEvent_getY(e, 0);
     int64_t t = AMotionEvent_getEventTime(e);
-    int paged = in_book() && (!now->pdf || now->single), zoomed = paged && now->pdf && pdfview_zoomed() >= 1.01f;
 
     switch (action) {
     case AMOTION_EVENT_ACTION_SCROLL: {                 /* a mouse wheel */
         float by = AMotionEvent_getAxisValue(e, AMOTION_EVENT_AXIS_VSCROLL, 0);
         if (listing()) *scroll_of() -= by * (float)capk_dp(a, 64);
-        else if (paged && !zoomed) turn(a, by < 0 ? 1 : -1);
+        else if (paged() && !zoomed()) turn(a, by < 0 ? 1 : -1);
         else {
-            float past_x, past_y, way = by * (float)capk_dp(a, 64);
+            float way = by * (float)capk_dp(a, 64);
             pdfview_grab();
-            pdfview_scroll(0, way, &past_x, &past_y);
-            if (way != 0 && fabsf(past_y - way) < 1) turn(a, by < 0 ? 1 : -1);
+            if (fabsf(pdfview_scroll(0, way).y - way) < 1 && way != 0) turn(a, by < 0 ? 1 : -1);
         }
         capk_redraw(a);
         break;
     }
     case AMOTION_EVENT_ACTION_DOWN:
-        if (slide != 0 && moving) {                     /* finish the turn under way first */
-            int by = slide_to < 0 ? 1 : slide_to > 0 ? -1 : 0;
-            stop(a);
-            slide_to = 0;
-            if (by) turn(a, by);
-        }
+        if (slide != 0 && moving) finish_slide(a);      /* the turn under way */
         moved = moving;                                 /* a finger that stops a list taps nothing */
         stop(a);
         on = NOTHING;
-        pinched = lock = 0;
+        pinched = pinching = lock = scrolled = 0;
         pulled = 0;
         if (in_book() && now->pdf) pdfview_grab();
         x0 = lx = x;
         y0 = ly = y;
         vx = vy = 0;
-        t0 = t;
+        lt = t;
         if (listing()) {
             if (capk_inside(view(a), x, y)) on = LIST;
             else if (in_book()) press_panel(a, x, y);
@@ -1058,7 +1015,7 @@ static int touch(capk_app *a, const AInputEvent *e)
         }
         break;
     case AMOTION_EVENT_ACTION_POINTER_DOWN:
-        if (on == PAGE && now->pdf && two) { pinched = moved = 1; slide = 0; wide = span(e); }
+        if (on == PAGE && now->pdf && two) { pinched = pinching = moved = 1; slide = 0; wide = span(e); }
         break;
     case AMOTION_EVENT_ACTION_MOVE: {
         if (on == SLIDER) { move_slider(a, x); break; }
@@ -1075,31 +1032,34 @@ static int touch(capk_app *a, const AInputEvent *e)
         if (!moved && hypotf(x - x0, y - y0) < (float)capk_dp(a, 8)) break;
         if (!moved) {
             float across = fabsf(x - x0), down = fabsf(y - y0);
-            lock = down > 2 * across ? 1 : across > 2 * down ? 2 : 0;       /* lines are read straight */
+            if (on == PAGE) lock = down > 2 * across ? 1 : across > 2 * down ? 2 : 0;   /* lines are read straight */
             lx = x; ly = y; x0 = x;             /* no jump by the way it took to see that it moves */
         }
         moved = 1;
-        float dt = (float)(t - t0) / 1e9f;
+        float dt = (float)(t - lt) / 1e9f, dx = lock == 1 ? 0 : x - lx, dy = lock == 2 ? 0 : y - ly;
         if (dt > 0.001f) {
-            vx = vx * 0.4f + (x - lx) / dt * 0.6f;
-            vy = vy * 0.4f + (y - ly) / dt * 0.6f;
+            vx = vx * 0.4f + dx / dt * 0.6f;
+            vy = vy * 0.4f + dy / dt * 0.6f;
         }
-        if (on == LIST) *scroll_of() -= y - ly;
-        else if (zoomed) move_zoomed(lock == 1 ? 0 : x - lx, lock == 2 ? 0 : y - ly);
-        else if (!paged) pdfview_scroll(lock == 1 ? 0 : x - lx, lock == 2 ? 0 : y - ly, &(float){ 0 }, &(float){ 0 });
+        if (on == LIST) *scroll_of() -= dy;
+        else if (zoomed()) move_zoomed(dx, dy);
+        else if (!paged()) pdfview_scroll(dx, dy);
         else if (!broken()) slide = can_turn(x < x0 ? 1 : -1) ? x - x0 : (x - x0) / 4;
         lx = x;
         ly = y;
-        t0 = t;
+        lt = t;
         capk_redraw(a);
         break;
     }
     case AMOTION_EVENT_ACTION_POINTER_UP:
+        pinching = 0;
+        capk_redraw(a);
         break;
     case AMOTION_EVENT_ACTION_UP:
     case AMOTION_EVENT_ACTION_CANCEL: {
         int was = on;
         on = NOTHING;
+        pinching = 0;
         if (was == SLIDER) {
             int v = slider;
             slider = -1;
@@ -1116,14 +1076,12 @@ static int touch(capk_app *a, const AInputEvent *e)
             else tap_page(a, x, y);
         } else if (was && moved && !pinched) {
             float quick = (float)capk_dp(a, 300);
-            if (t - t0 > 80000000) vx = vy = 0;         /* it stood still before it let go */
-            if (lock == 1) vx = 0;
-            if (lock == 2) vy = 0;
-            if (was == PAGE && zoomed && fabsf(pulled) < 1e5f && fabsf(pulled) > (float)capk_dp(a, 48)) {
+            if (t - lt > 80000000) vx = vy = 0;         /* it stood still before it let go */
+            if (was == PAGE && zoomed() && !scrolled && fabsf(pulled) > (float)capk_dp(a, 48)) {
                 turn(a, pulled < 0 ? 1 : -1);           /* it was at the edge already, and pulled on */
-            } else if (was == PAGE && paged && (!zoomed || slide != 0)) {
+            } else if (was == PAGE && paged() && (!zoomed() || slide != 0)) {
                 int by = slide < 0 ? 1 : -1;
-                int flung = fabsf(vx) > quick && (vx < 0) == (slide < 0) && (!zoomed || fabsf(slide) > (float)a->width / 10);
+                int flung = fabsf(vx) > quick && (vx < 0) == (slide < 0) && (!zoomed() || fabsf(slide) > (float)a->width / 10);
                 int go_on = fabsf(slide) > (float)a->width / 4 || flung;
                 slide_to = go_on && slide != 0 && can_turn(by) ? (float)(-by * a->width) : 0;
                 moving = slide != 0;

@@ -16,7 +16,7 @@
 
 #define LOOPER_ID_PDF 7
 #define MAX_WANT 16
-#define MEASURE 32                      /* pages measured between one look at the commands and the next */
+#define MEASURE 32                      /* pages in one event, at most; fewer if a command waits */
 #define MAX_PIXELS (64 << 20)
 
 struct capk_pdf {                       /* the main thread's */
@@ -82,14 +82,20 @@ static void leave_out(command *c, const capk_pdf_view *v)
     c->n = n;
 }
 
+/* a command came, or the pipe was closed; with wait, once that is so */
+static int commanded(const worker *w, int wait)
+{
+    struct pollfd p = { w->cmd, POLLIN, 0 };
+    int k;
+    while ((k = poll(&p, 1, wait ? -1 : 0)) < 0 && errno == EINTR) ;
+    return k > 0;
+}
+
 /* the commands that came; with wait, wait for one. 0: closed */
 static int commands(worker *w, int wait)
 {
-    struct pollfd p = { w->cmd, POLLIN, 0 };
     for (;; wait = 0) {
-        int k = poll(&p, 1, wait ? -1 : 0);
-        if (k < 0 && errno == EINTR) continue;
-        if (k <= 0) return 1;
+        if (!commanded(w, wait)) return 1;
         command *c;
         if (read(w->cmd, &c, sizeof c) != (ssize_t)sizeof c) return 0;
         if (c->finding) {
@@ -126,18 +132,19 @@ static void draw(worker *w)
 
 static void measure(worker *w)
 {
-    int n = w->pages - w->measured < MEASURE ? w->pages - w->measured : MEASURE;
+    int n = w->pages - w->measured < MEASURE ? w->pages - w->measured : MEASURE, done = n;
     event *e = new_event(w, CAPK_PDF_SIZES);
     if (e) e->size = calloc((size_t)n, sizeof *e->size);
     if (e && e->size) {
+        for (done = 0; done < n && (!done || !commanded(w, 0)); done++)
+            capk__pdf_size(w->r, w->measured + done, &e->size[done][0], &e->size[done][1]);
         e->page = w->measured;
-        e->n = n;
-        for (int i = 0; i < n; i++) capk__pdf_size(w->r, w->measured + i, &e->size[i][0], &e->size[i][1]);
+        e->n = done;
         post(e);
     } else {
         free(e);
     }
-    w->measured += n;
+    w->measured += done;
 }
 
 static void search(worker *w)
@@ -288,11 +295,13 @@ void capk_pdf_want(capk_pdf *p, const capk_pdf_view *v, int n)
     send(p, c);
 }
 
+int capk_pdf_finds(const capk_app *a) { return a->activity && a->activity->sdkVersion >= 35; }
+
 int capk_pdf_find(capk_pdf *p, const char *text, int first)
 {
     if (!p) return -1;
     p->find++;                                          /* results on their way are old now */
-    if (text && !capk__pdf_finds()) return -1;
+    if (text && !capk_pdf_finds(p->app)) return -1;
     command *c = calloc(1, sizeof *c);
     if (!c) return -1;
     c->finding = 1;

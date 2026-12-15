@@ -282,7 +282,7 @@ static int read_books(int n, char **path)
             for (int k = 0; k < t->d->npics; k++) {
                 size_t size;
                 int w, h;
-                char *p = epub_picture(b, c, t->d->pic[k].src, 1, &size);
+                char *p = epub_picture(b, c, t->d->pic[k].src, 256 << 10, &size);
                 pics++;
                 if (!p || !picture_size(p, size, &w, &h)) lost++;
                 free(p);

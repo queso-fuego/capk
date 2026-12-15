@@ -31,11 +31,16 @@ int is_book(const char *name)
 
 int place_before(place x, place y) { return x.a != y.a ? x.a < y.a : x.b < y.b; }
 
+static const char *last_name(const char *path)
+{
+    const char *s = strrchr(path, '/');
+    return s ? s + 1 : path;
+}
+
 /* the file's name without its folder and ending, malloc'd */
 static char *name_of(const char *path)
 {
-    const char *s = strrchr(path, '/');
-    s = s ? s + 1 : path;
+    const char *s = last_name(path);
     const char *dot = strrchr(s, '.');
     char *d = strndup(s, dot && dot > s ? (size_t)(dot - s) : strlen(s));
     for (char *p = d; p && *p; p++) if (*p == '_') *p = ' ';
@@ -116,6 +121,8 @@ void library_forget(book *b)
     b->read = 0;
     b->nmarks = b->permille = 0;
     b->at = (place){ 0, 0 };
+    b->here = 0;
+    library_sort();
     library_changed();
 }
 
@@ -179,6 +186,12 @@ static void set_text(char **to, const char *s)
     if (d) { free(*to); *to = d; }
 }
 
+void library_name(book *b, const char *title, const char *author)
+{
+    set_text(&b->title, title);
+    set_text(&b->author, author);
+}
+
 void library_load(capk_app *a)
 {
     app = a;
@@ -232,9 +245,8 @@ static int on_save(int fd, int events, void *data)
     return 1;
 }
 
-void library_changed(void)              /* saved two seconds after the first change */
+void library_changed(void)              /* saved once nothing changes for two seconds */
 {
-    if (dirty) return;
     dirty = 1;
     if (save_fd < 0) {
         save_fd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
@@ -310,12 +322,6 @@ static void *scan_work(void *arg)
     return NULL;
 }
 
-static const char *last_name(const char *path)
-{
-    const char *s = strrchr(path, '/');
-    return s ? s + 1 : path;
-}
-
 static void take(const found *f)
 {
     book *b = find_path(f->path);
@@ -333,8 +339,7 @@ static void take(const found *f)
     b->here = 1;
     b->size = f->size;
     b->pdf = f->pdf;
-    if (f->title) set_text(&b->title, f->title);
-    if (f->author) set_text(&b->author, f->author);
+    if (f->title && f->author) library_name(b, f->title, f->author);
 }
 
 static int on_scan(int fd, int events, void *data)

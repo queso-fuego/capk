@@ -40,7 +40,8 @@ void  library_scan(capk_app *a, void (*changed)(capk_app *a));
 int   library_scanning(void);
 void  library_sort(void);
 book *library_book(const char *path, int64_t size, int pdf);   /* the one with this path, or a new one */
-void  library_forget(book *b);          /* its place and marks; the file stays */
+void  library_name(book *b, const char *title, const char *author);    /* as the book itself has them */
+void  library_forget(book *b);          /* its file was deleted */
 void  library_mark(book *b, place at, const char *text);
 void  library_unmark(book *b, int i);
 int   place_before(place x, place y);   /* x comes before y */

@@ -9,8 +9,7 @@
 #define MAX_DEPTH 200                   /* elements open at once; deeper ones keep the last style */
 #define BUCKETS 256
 
-/* room for one more in a growing array: 1, or 0 without memory */
-static int room(void **d, int n, size_t each)
+int room(void **d, int n, size_t each)
 {
     if (n & (n - 1) || n == 1) return 1;                /* full at 0, 2, 4, 8... */
     void *more = realloc(*d, (size_t)(n ? 2 * n : 2) * each);
@@ -69,6 +68,16 @@ static const struct { char name[8]; uint16_t c; } named[] = {
     { "phi", 0x3c6 }, { "omega", 0x3c9 }, { "Omega", 0x3a9 }, { "deg", 0xb0 },
 };
 
+/* 128 to 159 are characters of Windows-1252; the others are as in Unicode */
+static unsigned cp1252(unsigned c)
+{
+    static const uint16_t high[32] = {
+        0x20ac, 0xfffd, 0x201a, 0x192, 0x201e, 0x2026, 0x2020, 0x2021, 0x2c6, 0x2030, 0x160, 0x2039,
+        0x152, 0xfffd, 0x17d, 0xfffd, 0xfffd, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
+        0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0xfffd, 0x17e, 0x178 };
+    return c >= 128 && c < 160 ? high[c - 128] : c;
+}
+
 /* the character of the reference at s ("&eacute;", "&#233;", "&#xe9;") and its length in *n;
    0 if it is none */
 static unsigned reference(const char *s, const char *end, int *n)
@@ -87,11 +96,7 @@ static unsigned reference(const char *s, const char *end, int *n)
             c = c * (hex ? 16 : 10) + (unsigned)d;
             if (c > 0x10ffff) return 0xfffd;
         }
-        static const uint16_t cp1252[32] = {    /* 128 to 159, as old tools wrote them */
-            0x20ac, 0xfffd, 0x201a, 0x192, 0x201e, 0x2026, 0x2020, 0x2021, 0x2c6, 0x2030, 0x160, 0x2039,
-            0x152, 0xfffd, 0x17d, 0xfffd, 0xfffd, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
-            0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0xfffd, 0x17e, 0x178 };
-        if (c >= 128 && c < 160) return cp1252[c - 128];
+        c = cp1252(c);                          /* as old tools wrote them */
         return !c || (c >= 0xd800 && c < 0xe000) ? 0xfffd : c;
     }
     for (size_t i = 0; i < sizeof named / sizeof *named; i++)
@@ -230,16 +235,7 @@ char *xml_utf8(char *d, size_t *size)
             k += (size_t)put_utf8(o + k, c >= 0xd800 && c < 0xe000 ? 0xfffd : c);
         }
     } else {                                            /* taken as Windows-1252 */
-        for (size_t i = 0; i < n; i++) {
-            char ref[8] = "&#128;";
-            int len;
-            unsigned c = s[i];
-            if (c >= 128 && c < 160) {
-                ref[2] = '1'; ref[3] = (char)('0' + c / 10 % 10); ref[4] = (char)('0' + c % 10);
-                c = reference(ref, ref + 6, &len);
-            }
-            k += (size_t)put_utf8(o + k, c);
-        }
+        for (size_t i = 0; i < n; i++) k += (size_t)put_utf8(o + k, cp1252(s[i]));
     }
     o[k] = 0;
     *size = k;

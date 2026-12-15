@@ -65,6 +65,8 @@ typedef struct {
     picture *pic; int npics;
     anchor *id;   int nids;
 } doc;
+/* room for one more after n in an array that grows by this alone: 1, or 0 without memory */
+int  room(void **d, int n, size_t each);
 /* the XHTML in s; css(user, href) gives a stylesheet, malloc'd, or NULL */
 doc *html_parse(const char *s, size_t n, char *(*css)(void *user, const char *href), void *user);
 void doc_free(doc *d);
@@ -86,8 +88,9 @@ doc  *epub_chapter(const epub *b, int i);                      /* NULL if it can
 /* a link in chapter i: the chapter it goes to and *id the anchor, malloc'd or NULL; -1 if it
    leads out of the book */
 int   epub_link(const epub *b, int i, const char *href, char **id);
-/* the picture src of chapter i, as zip_read gives it */
-char *epub_picture(const epub *b, int i, const char *src, int head, size_t *size);
+/* the picture src of chapter i, as zip_read gives it: all of it, or only its first head bytes if head
+   is not 0 */
+char *epub_picture(const epub *b, int i, const char *src, size_t head, size_t *size);
 /* the size of a PNG, JPEG, GIF or WebP from its first bytes: 1, or 0 for anything else */
 int   picture_size(const void *data, size_t n, int *w, int *h);
 /* the next place at or after byte from where find is in d's text, any case, and *len, how many bytes

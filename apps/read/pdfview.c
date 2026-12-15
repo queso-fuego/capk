@@ -7,6 +7,7 @@
 #define MAX_ZOOM 8.0f
 #define N_PAGES 7                       /* whole pages kept drawn */
 #define N_SEEN 8                        /* on the screen at once */
+#define MAX_ASK (2 * N_SEEN + 3)        /* those whole and sharp, and the ones beside them */
 #define MAX_BASE (6 << 20)              /* pixels of a whole page; a longer one is drawn smaller */
 
 typedef struct {                        /* a view that was drawn; img.px NULL: it failed */
@@ -17,21 +18,20 @@ typedef struct {                        /* a view that was drawn; img.px NULL: i
 
 static capk_pdf *pdf;
 static void (*tell)(capk_app *a);
-static const char *error;
-static char error_text[120];
+static char error[120];                 /* why it does not open; empty if it does */
 static int single, invert;
 static int page;                        /* the one at the top of the view, or the one shown */
-static float top;                       /* scrolling: the view's top, in this page's heights */
-static float cx, cy, zoom;              /* the page's point in the middle of the view, 0..1 (cy: single) */
+static float top;                       /* the view's top, in this page's heights; below 0 if a single page is
+                                           shorter than the view and in its middle */
+static float cx, zoom;                  /* the middle of the view across the page, 0..1 */
 static float column;                    /* single: cx as the finger came down, for the next page */
-static int aim;                         /* single: cy is still to be worked out from top */
 static capk_box view;                   /* as last drawn in */
 static drawn whole[N_PAGES], sharp[N_SEEN];
-static capk_pdf_view asked[N_SEEN + N_PAGES];
+static capk_pdf_view asked[MAX_ASK];
 static int nasked;
 static capk_pdf_box *found;             /* what a search found: boxes, and the pages they are on */
 static int *found_page, nfound;
-static pdf_hit *hits;
+static hit *hits;
 static int nhits, searching;
 
 /* ------------------------------------------------------------------ where the pages are */
@@ -51,7 +51,7 @@ static void size_at(int i, float z, float *w, float *h)
     if (*h < 1) *h = 1;
 }
 
-/* the middle of the view along a page of which it shows 2 * half: not past its ends */
+/* the middle of the view along a page of which it shows 2 * half, kept from going past its ends */
 static float inside(float c, float half)
 {
     return half >= 0.5f ? 0.5f : c < half ? half : c > 1 - half ? 1 - half : c;
@@ -70,9 +70,7 @@ static void clamp(void)
     cx = inside(cx, half);
     if (single) {
         half = view.h / (2 * h);
-        if (aim) cy = top + half;
-        aim = 0;
-        cy = inside(cy, half);
+        top = inside(top + half, half) - half;
         return;
     }
     float y = top * h;                                  /* the view's top, from this page's */
@@ -94,7 +92,7 @@ static void clamp(void)
 
 /* Single: where a page comes in, turned to by 1 or -1: at its top, or its bottom going back, and
    as far across as the last one was. One read to its right edge has the next start at the left. */
-static void arrive(int i, int by, float *x, float *y)
+static void arrive(int i, int by, float *x, float *t)
 {
     float w, h, half;
     size_at(page, zoom, &w, &h);
@@ -104,7 +102,8 @@ static void arrive(int i, int by, float *x, float *y)
     if (half < 0.5f && by < 0 && column < half + 0.01f) *x = 1;
     size_at(i, zoom, &w, &h);
     *x = inside(*x, view.w / (2 * w));
-    *y = inside(by > 0 ? 0 : 1, view.h / (2 * h));
+    half = view.h / (2 * h);
+    *t = inside(by > 0 ? 0 : 1, half) - half;
 }
 
 /* the pages on the screen and their boxes */
@@ -117,13 +116,12 @@ static int pages_seen(float dx, int *which, capk_box *b)
         for (int k = 0; k < 2; k++) {
             int i = page + k * side;
             if ((k && !side) || i < 0 || i >= count) continue;
-            float at = cx, down = cy;
-            if (k) arrive(i, side, &at, &down);
+            float at = cx, t = top;
+            if (k) arrive(i, side, &at, &t);
             size_at(i, zoom, &w, &h);
             float x = view.x + view.w / 2.0f - at * w + dx + (float)(k * side) * (view.w + gap());
-            float y = view.y + view.h / 2.0f - down * h;
             which[n] = i;
-            b[n++] = (capk_box){ (int)lroundf(x), (int)lroundf(y), (int)lroundf(w), (int)lroundf(h) };
+            b[n++] = (capk_box){ (int)lroundf(x), (int)lroundf(view.y - t * h), (int)lroundf(w), (int)lroundf(h) };
         }
         return n;
     }
@@ -139,7 +137,7 @@ static int pages_seen(float dx, int *which, capk_box *b)
     return n;
 }
 
-static capk_box cross(capk_box a, capk_box b)
+capk_box cross(capk_box a, capk_box b)
 {
     int x0 = a.x > b.x ? a.x : b.x, y0 = a.y > b.y ? a.y : b.y;
     int x1 = a.x + a.w < b.x + b.w ? a.x + a.w : b.x + b.w, y1 = a.y + a.h < b.y + b.h ? a.y + a.h : b.y + b.h;
@@ -181,6 +179,14 @@ static drawn *find_drawn(drawn *d, int n, const capk_pdf_view *v)
     return NULL;
 }
 
+/* v is of page i as big as in b, and has all of the box on (both are on the screen) */
+static int covers(const capk_pdf_view *v, int i, capk_box b, capk_box on)
+{
+    int x = on.x - b.x, y = on.y - b.y;
+    return v->page == i && v->pw == b.w && v->ph == b.h && v->x <= x && v->y <= y && v->x + v->w >= x + on.w &&
+           v->y + v->h >= y + on.h;
+}
+
 static void invert_image(capk_canvas *img)
 {
     for (size_t i = 0, n = (size_t)img->stride * (size_t)img->h; img->px && i < n; i++) img->px[i] ^= 0xffffff;
@@ -194,8 +200,9 @@ static void keep_drawn(const capk_pdf_event *e)
     int n = is_whole ? N_PAGES : N_SEEN;
     for (int i = 0; i < n && !to; i++) if (d[i].used && d[i].v.page == v->page) to = &d[i];    /* its old one */
     for (int i = 0; i < n && !to; i++) if (!d[i].used) to = &d[i];
-    for (int i = 0, far = -1; i < n && (!to || far >= 0); i++)          /* else the farthest from here */
-        if (abs(d[i].v.page - page) > far) { far = abs(d[i].v.page - page); to = &d[i]; }
+    if (!to) to = d;                                                    /* else the farthest from here */
+    for (int i = 0; i < n && to->used && to->v.page != v->page; i++)
+        if (abs(d[i].v.page - page) > abs(to->v.page - page)) to = &d[i];
     drop(to);
     to->v = *v;
     to->img = *e->img;
@@ -208,8 +215,7 @@ static void on_pdf(capk_app *a, void *user, const capk_pdf_event *e)
 {
     (void)user;
     if (e->what == CAPK_PDF_FAILED) {
-        memcpy(error_text, e->error, strnlen(e->error, sizeof error_text - 1) + 1);
-        error = error_text;
+        snprintf(error, sizeof error, "%s", e->error);
     } else if (e->what == CAPK_PDF_DRAWN) {
         keep_drawn(e);
     } else if (e->what == CAPK_PDF_FOUND) {
@@ -217,15 +223,17 @@ static void on_pdf(capk_app *a, void *user, const capk_pdf_event *e)
         if (b) found = b;
         int *pg = realloc(found_page, (size_t)(nfound + e->n) * sizeof *pg);
         if (pg) found_page = pg;
-        pdf_hit *h = realloc(hits, (size_t)(nhits + 1) * sizeof *h);
+        hit *h = realloc(hits, (size_t)(nhits + 1) * sizeof *h);
         if (h) hits = h;
         if (!b || !pg || !h) return;
         for (int i = 0; i < e->n; i++) { found[nfound] = e->box[i]; found_page[nfound++] = e->page; }
         float w, ph;
         capk_pdf_size(pdf, e->page, &w, &ph);
+        float y = e->box[0].y0 / ph - 0.15f;            /* shown with what is just above it */
         int i = nhits++;                                /* in the book's order */
-        for (; i > 0 && hits[i - 1].page > e->page; i--) hits[i] = hits[i - 1];
-        hits[i] = (pdf_hit){ e->page, e->n, e->box[0].y0 / ph };
+        for (; i > 0 && hits[i - 1].at.a > e->page; i--) hits[i] = hits[i - 1];
+        hits[i] = (hit){ { e->page, y > 0 ? (int)(y * 10000) : 0 }, .n = e->n };
+        snprintf(hits[i].text, sizeof hits[i].text, "Page %d", e->page + 1);
     } else if (e->what == CAPK_PDF_SEARCHED) {
         searching = 0;
     }
@@ -261,9 +269,11 @@ static void draw_page(capk_app *a, capk_canvas *c, const palette *p, int i, capk
     drawn *d = find_drawn(whole, N_PAGES, &v);
     /* the canvas stands for that box, so that a page does not draw over the bars' place */
     capk_canvas part = { c->px + (size_t)in.y * (size_t)c->stride + in.x, in.w, in.h, c->stride };
-    if (d && d->img.px) {
+    int covered = 0;                                    /* by a part drawn at this zoom */
+    for (int k = 0; k < N_SEEN; k++) covered |= sharp[k].used && sharp[k].img.px && covers(&sharp[k].v, i, b, on);
+    if (!covered && d && d->img.px) {
         capk_image_draw(&part, &d->img, b.x - in.x, b.y - in.y, b.w, b.h);
-    } else {
+    } else if (!covered) {
         char s[48];
         capk_rect(c, on.x, on.y, on.w, on.h, invert ? RGB(0, 0, 0) : RGB(255, 255, 255));
         snprintf(s, sizeof s, d ? "PAGE %d DOES NOT DRAW" : "PAGE %d", i + 1);
@@ -286,10 +296,20 @@ static void draw_page(capk_app *a, capk_canvas *c, const palette *p, int i, capk
     }
 }
 
-/* what is missing, the most important first: the pages seen, their sharp parts, the ones beside */
+/* The part of page i, in b, to draw as sharp as it is zoomed: what shows, and some around it, so that
+   a drag does not need another at once. One asked for before that still does is kept to. */
+static capk_pdf_view sharp_view(int i, capk_box b, capk_box on)
+{
+    for (int k = 0; k < nasked; k++) if (covers(&asked[k], i, b, on)) return asked[k];
+    capk_box more = cross(b, capk_inset(on, -view.w / 8));
+    return (capk_pdf_view){ i, b.w, b.h, more.x - b.x, more.y - b.y, more.w, more.h };
+}
+
+/* what is missing, the most important first: the pages seen, their sharp parts, the ones beside;
+   moving: no sharp parts, as they would come too late */
 static void ask(const int *which, const capk_box *b, int n, int moving)
 {
-    capk_pdf_view want[N_SEEN + N_PAGES], v;
+    capk_pdf_view want[MAX_ASK], v;
     int k = 0;
     for (int i = 0; i < n; i++) {
         v = whole_view(which[i]);
@@ -297,10 +317,11 @@ static void ask(const int *which, const capk_box *b, int n, int moving)
     }
     for (int i = 0; i < n && !moving; i++) {
         capk_box on = cross(b[i], view);
+        int have = 0;
         v = whole_view(which[i]);
         if (!on.w || !on.h || (v.pw >= b[i].w && v.ph >= b[i].h)) continue;
-        v = (capk_pdf_view){ which[i], b[i].w, b[i].h, on.x - b[i].x, on.y - b[i].y, on.w, on.h };
-        if (!find_drawn(sharp, N_SEEN, &v)) want[k++] = v;
+        for (int j = 0; j < N_SEEN; j++) have |= sharp[j].used && covers(&sharp[j].v, which[i], b[i], on);
+        if (!have) want[k++] = sharp_view(which[i], b[i], on);
     }
     for (int i = 1; i <= 2; i++) {
         int next = which[n - 1] + i, before = which[0] - i;
@@ -313,6 +334,17 @@ static void ask(const int *which, const capk_box *b, int n, int moving)
     capk_pdf_want(pdf, want, k);
 }
 
+/* the sharp parts of pages that are gone, or were zoomed otherwise: each takes as much as a screen */
+static void drop_stale(const int *which, const capk_box *b, int n)
+{
+    for (int k = 0; k < N_SEEN; k++) {
+        int keep = 0;
+        for (int i = 0; i < n; i++)
+            keep |= sharp[k].v.page == which[i] && sharp[k].v.pw == b[i].w && sharp[k].v.ph == b[i].h;
+        if (sharp[k].used && !keep) drop(&sharp[k]);
+    }
+}
+
 void pdfview_draw(capk_app *a, capk_canvas *c, capk_box v, const palette *p, float dx, int moving)
 {
     int which[N_SEEN];
@@ -321,6 +353,7 @@ void pdfview_draw(capk_app *a, capk_canvas *c, capk_box v, const palette *p, flo
     if (!pdfview_pages() || !view.w || !view.h) return;
     clamp();
     int n = pages_seen(dx, which, b);
+    if (!moving) drop_stale(which, b, n);
     for (int i = 0; i < n; i++) {
         capk_box in = view;                             /* a page sliding in or out has a screen of its own */
         if (single) in.x += (int)lroundf(dx) + (which[i] - page) * (view.w + gap());
@@ -338,7 +371,7 @@ int pdfview_open(capk_app *a, int fd, place at, int one, int inv, void (*changed
     single = one;
     invert = inv;
     zoom = 1;
-    cx = cy = column = 0.5f;
+    cx = column = 0.5f;
     pdfview_go(at);
     pdf = capk_pdf_open(a, fd, on_pdf, NULL);
     return pdf ? 0 : -1;
@@ -349,11 +382,11 @@ void pdfview_close(void)
     pdfview_find(NULL);
     capk_pdf_close(pdf);
     pdf = NULL;
-    error = NULL;
+    *error = 0;
     drop_all();
 }
 
-const char *pdfview_error(void) { return error; }
+const char *pdfview_error(void) { return *error ? error : NULL; }
 int pdfview_pages(void) { return capk_pdf_pages(pdf); }
 float pdfview_zoomed(void) { return zoom; }
 
@@ -362,7 +395,7 @@ void pdfview_mode(int one, int inv)
     if (one != single) {
         single = one;
         zoom = 1;
-        cx = cy = 0.5f;
+        cx = 0.5f;
         top = 0;
         for (int i = 0; i < N_SEEN; i++) drop(&sharp[i]);
     }
@@ -373,12 +406,14 @@ void pdfview_mode(int one, int inv)
     }
 }
 
+int pdfview_can_turn(int by) { return page + by >= 0 && page + by < pdfview_pages(); }
+
 int pdfview_turn(int by)
 {
-    if (page + by < 0 || page + by >= pdfview_pages()) return 0;
-    if (single && view.w > 0) arrive(page + by, by, &cx, &cy);
-    page += by;
+    if (!pdfview_can_turn(by)) return 0;
     top = 0;
+    if (single && view.w > 0) arrive(page + by, by, &cx, &top);
+    page += by;
     column = cx;
     clamp();
     return 1;
@@ -386,26 +421,21 @@ int pdfview_turn(int by)
 
 void pdfview_grab(void) { column = cx; }
 
-void pdfview_scroll(float dx, float dy, float *past_x, float *past_y)
+past pdfview_scroll(float dx, float dy)
 {
     float w, h;
-    *past_x = *past_y = 0;
-    if (!pdfview_pages() || view.w <= 0) return;
+    if (!pdfview_pages() || view.w <= 0) return (past){ 0, 0 };
     size_at(page, zoom, &w, &h);
-    cx -= dx / w;
-    if (single) cy -= dy / h;
-    else top -= dy / h;
-    float x = cx, y = cy;
+    float x = cx -= dx / w, y = top -= dy / h;
     clamp();
-    *past_x = (cx - x) * w;
-    if (single) *past_y = (cy - y) * h;
+    return (past){ (cx - x) * w, single ? (top - y) * h : 0 };
 }
 
 void pdfview_set_zoom(int percent, int across)
 {
     zoom = percent > 100 ? (float)percent / 100 : 1;
     cx = column = (float)across / 1000;
-    if (pdf) clamp();
+    clamp();
 }
 int pdfview_across(void) { return (int)lroundf(cx * 1000); }
 
@@ -418,16 +448,13 @@ void pdfview_zoom(float by, float x, float y)
     /* the page's point under x, y stays there; y may be on a later page than the first */
     size_at(page, zoom, &w, &h);
     float ix = cx + (x - view.x - view.w / 2.0f) / w;
-    if (single) {
-        float iy = cy + (y - view.y - view.h / 2.0f) / h;
-        size_at(page, z, &w1, &h1);
-        cy = iy - (y - view.y - view.h / 2.0f) / h1;
-    } else {
-        float down = top * h + y - view.y;
-        while (down > h + gap() && page + 1 < pdfview_pages()) { down -= h + gap(); size_at(++page, zoom, &w, &h); }
-        size_at(page, z, &w1, &h1);
-        top = down / h - (y - view.y) / h1;
+    float down = top * h + y - view.y;
+    while (!single && down > h + gap() && page + 1 < pdfview_pages()) {
+        down -= h + gap();
+        size_at(++page, zoom, &w, &h);
     }
+    size_at(page, z, &w1, &h1);
+    top = down / h - (y - view.y) / h1;
     cx = ix - (x - view.x - view.w / 2.0f) / w1;
     zoom = z;
     clamp();
@@ -435,21 +462,20 @@ void pdfview_zoom(float by, float x, float y)
 
 place pdfview_place(void)
 {
-    float w, h, down = top;
-    if (single && !aim && view.w > 0 && pdfview_pages()) {
-        size_at(page, zoom, &w, &h);
-        down = cy - view.h / (2 * h);
-    }
-    place at = { page, down > 0 ? (int)(down * 10000 + 0.5f) : 0 };
-    return at;
+    return (place){ page, top > 0 ? (int)(top * 10000 + 0.5f) : 0 };
 }
+int pdfview_permille(void)
+{
+    int n = pdfview_pages();
+    return n > 1 ? page * 1000 / (n - 1) : 1000;
+}
+int pdfview_shows(place at) { return at.a == page; }
 
 void pdfview_go(place at)
 {
     page = at.a;
     top = (float)at.b / 10000;
-    aim = single;
-    if (pdf) clamp();
+    clamp();
 }
 
 int pdfview_find(const char *text)
@@ -466,9 +492,9 @@ int pdfview_find(const char *text)
     return r;
 }
 
-int pdfview_hits(const pdf_hit **h, int *more)
+int pdfview_hits(const hit **h)
 {
     *h = hits;
-    *more = searching;
     return nhits;
 }
+int pdfview_searching(void) { return searching; }

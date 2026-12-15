@@ -1,6 +1,7 @@
 /* What an EPUB holds: META-INF/container.xml names the package file, which lists the files, the
  * order to read them in, and the table of contents, as XHTML (EPUB 3) or NCX (EPUB 2). */
 #include "epub.h"
+#include "capk.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,17 +9,20 @@
 #define MAX_CHAPTER (32u << 20)
 #define MAX_PICTURE (64u << 20)
 
-static int room(void **d, int n, size_t each)           /* as in html.c */
-{
-    if (n & (n - 1) || n == 1) return 1;
-    void *more = realloc(*d, (size_t)(n ? 2 * n : 2) * each);
-    if (more) *d = more;
-    return more != NULL;
-}
-
 static int hex(int c)
 {
     return c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : -1;
+}
+
+/* n bytes of s to d with their %20 and the like worked out; the end of them. d may be s */
+static char *decode(char *d, const char *s, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        int hi = s[i] == '%' && i + 2 < n ? hex(s[i + 1]) : -1, lo = hi >= 0 ? hex(s[i + 2]) : -1;
+        if (lo >= 0 && hi * 16 + lo) { *d++ = (char)(hi * 16 + lo); i += 2; }
+        else *d++ = s[i];
+    }
+    return d;
 }
 
 /* the path in the zip that href means in the file at base: %20 and ../ worked out, without its
@@ -35,13 +39,8 @@ static char *resolve(const char *base, const char *href, char **id)
     memcpy(path, base, dir);
     path[dir] = 0;
     if (n) {
-        char *d = path + dir;
-        for (size_t i = *href == '/'; i < n && href[i] != '?'; i++) {
-            int hi = href[i] == '%' && i + 2 < n ? hex(href[i + 1]) : -1, lo = hi >= 0 ? hex(href[i + 2]) : -1;
-            if (lo >= 0 && hi * 16 + lo) { *d++ = (char)(hi * 16 + lo); i += 2; }
-            else *d++ = href[i];
-        }
-        *d = 0;
+        const char *from = href + (*href == '/');
+        *decode(path + dir, from, strcspn(from, "?#")) = 0;
         for (const char *s = path; *s; ) {              /* one name at a time: ., .., or kept */
             size_t len = strcspn(s, "/");
             if (len == 2 && s[0] == '.' && s[1] == '.') {
@@ -56,17 +55,8 @@ static char *resolve(const char *base, const char *href, char **id)
         }
         path[k] = 0;
     }
-    if (id && href[n] == '#' && href[n + 1]) {
-        if ((*id = strdup(href + n + 1))) {
-            char *d = *id;
-            for (const char *s = *id; *s; s++) {
-                int hi = *s == '%' ? hex(s[1]) : -1, lo = hi >= 0 ? hex(s[2]) : -1;
-                if (lo >= 0 && hi * 16 + lo) { *d++ = (char)(hi * 16 + lo); s += 2; }
-                else *d++ = *s;
-            }
-            *d = 0;
-        }
-    }
+    if (id && href[n] == '#' && href[n + 1] && (*id = strdup(href + n + 1)))
+        *decode(*id, *id, strlen(*id)) = 0;
     return path;
 }
 
@@ -332,12 +322,12 @@ int epub_link(const epub *b, int i, const char *href, char **id)
     return c;
 }
 
-char *epub_picture(const epub *b, int i, const char *src, int head, size_t *size)
+char *epub_picture(const epub *b, int i, const char *src, size_t head, size_t *size)
 {
     char *path = resolve(b->ch[i].path, src, NULL);
     int e = path ? zip_find(b->z, path) : -1;
     free(path);
-    return zip_read(b->z, e, head ? 256u << 10 : MAX_PICTURE, head, size);
+    return zip_read(b->z, e, head ? head : MAX_PICTURE, head != 0, size);
 }
 
 int picture_size(const void *data, size_t n, int *w, int *h)
@@ -377,15 +367,7 @@ int picture_size(const void *data, size_t n, int *w, int *h)
 /* the character at *s as a search takes it: without case, straight quotes, plain spaces */
 static unsigned plain(const char **s)
 {
-    const unsigned char *p = (const unsigned char *)*s;
-    unsigned c = p[0];
-    int n = c < 0xc0 ? 1 : c < 0xe0 ? 2 : c < 0xf0 ? 3 : 4;
-    if (n > 1) c &= 0x7fu >> n;
-    for (int i = 1; i < n; i++) {
-        if (p[i] >> 6 != 2) { n = i; break; }
-        c = c << 6 | (p[i] & 0x3f);
-    }
-    *s += n;
+    unsigned c = capk_utf8_next(s);
     if (c == 0x2018 || c == 0x2019) return '\'';
     if (c == 0x201c || c == 0x201d) return '"';
     if (c == 0xa0 || c == '\n') return ' ';

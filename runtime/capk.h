@@ -411,7 +411,7 @@ unsigned capk_gl_program(const char *vertex, const char *fragment);
    and not started: call it from app_draw with what is missing. A view is the box x, y, w, h of
    the page drawn pw x ph pixels big.
    capk_pdf_find looks for text in every page from page first on and round again; NULL stops. It
-   returns -1 where Android cannot (before 15). */
+   returns -1 where Android cannot: capk_pdf_finds says whether it can (since 15). */
 typedef struct capk_pdf capk_pdf;
 typedef struct { int page, pw, ph, x, y, w, h; } capk_pdf_view;
 typedef struct { float x0, y0, x1, y1; } capk_pdf_box;
@@ -429,6 +429,7 @@ capk_pdf *capk_pdf_open(capk_app *a, int fd, capk_pdf_fn *fn, void *user);    /*
 int   capk_pdf_pages(const capk_pdf *p);
 void  capk_pdf_size(const capk_pdf *p, int page, float *w, float *h);          /* in points, 1/72 inch */
 void  capk_pdf_want(capk_pdf *p, const capk_pdf_view *v, int n);
+int   capk_pdf_finds(const capk_app *a);
 int   capk_pdf_find(capk_pdf *p, const char *text, int first);
 void  capk_pdf_close(capk_pdf *p);       /* fn is not called again; NULL is fine */
 
@@ -466,7 +467,6 @@ capk__pdf *capk__pdf_open(int fd, int *pages, char *err, size_t n);            /
 int  capk__pdf_size(capk__pdf *p, int page, float *w, float *h);               /* 0 or -1 */
 int  capk__pdf_draw(capk__pdf *p, const capk_pdf_view *v, uint32_t *px);       /* v->w x v->h pixels */
 int  capk__pdf_find(capk__pdf *p, int page, const char *text, capk_pdf_box **box);  /* how many; malloc'd */
-int  capk__pdf_finds(void);              /* 1 if this Android can */
 void capk__pdf_close(capk__pdf *p);
 /* gfx.c: a YUV 4:2:0 frame (w and h even), turned clockwise by turn degrees, then mirrored
    left to right if mirror, into c->px (room for w * h pixels): sets c->w, h and stride */

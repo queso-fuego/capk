@@ -264,24 +264,29 @@ static jmethodID jmethod(jrun *r, const char *cls, const char *name, const char 
     return failed(r, name) ? NULL : m;
 }
 
-/* obj.name, an int field, read or written */
-static jfieldID int_field(jrun *r, jobject obj, const char *name)
+/* obj.name, a field of that type ("I"), read or written */
+static jfieldID field(jrun *r, jobject obj, const char *name, const char *type)
 {
     if (!r->ok || !obj) { r->ok = 0; return NULL; }
     JNIEnv *env = r->env;
     jclass c = J(GetObjectClass, obj);
-    jfieldID f = J(GetFieldID, c, name, "I");
+    jfieldID f = J(GetFieldID, c, name, type);
     J(DeleteLocalRef, c);
     return failed(r, name) ? NULL : f;
 }
 static jint jget_int(jrun *r, jobject obj, const char *name)
 {
-    jfieldID f = int_field(r, obj, name);
+    jfieldID f = field(r, obj, name, "I");
     return f ? (*r->env)->GetIntField(r->env, obj, f) : 0;
+}
+static float jget_float(jrun *r, jobject obj, const char *name)
+{
+    jfieldID f = field(r, obj, name, "F");
+    return f ? (*r->env)->GetFloatField(r->env, obj, f) : 0;
 }
 static void jset_int(jrun *r, jobject obj, const char *name, jint value)
 {
-    jfieldID f = int_field(r, obj, name);
+    jfieldID f = field(r, obj, name, "I");
     if (f) (*r->env)->SetIntField(r->env, obj, f, value);
 }
 
@@ -450,6 +455,13 @@ char *capk_clipboard_get(capk_app *a)
     return ret;
 }
 
+/* the activity for action and uri; none for it is ActivityNotFoundException */
+static void start_activity(jrun *r, jobject from, const char *action, jobject uri)
+{
+    jobject intent = jnew(r, "android/content/Intent", "(Ljava/lang/String;Landroid/net/Uri;)V", jtext(r, action), uri);
+    jcall(r, from, "startActivity", "(Landroid/content/Intent;)V", intent);
+}
+
 int capk_open_url(capk_app *a, const char *url)
 {
     JNIEnv *env = begin(a);
@@ -457,10 +469,7 @@ int capk_open_url(capk_app *a, const char *url)
     jrun r = run(env);
     jobject uri = jstatic(&r, "android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;",
                           jtext(&r, url)).l;
-    jobject intent = jnew(&r, "android/content/Intent", "(Ljava/lang/String;Landroid/net/Uri;)V",
-                          jtext(&r, "android.intent.action.VIEW"), uri);
-    /* no app for it: ActivityNotFoundException */
-    jcall(&r, a->activity->clazz, "startActivity", "(Landroid/content/Intent;)V", intent);
+    start_activity(&r, a->activity->clazz, "android.intent.action.VIEW", uri);
     end(env);
     return r.ok ? 0 : -1;
 }
@@ -1121,7 +1130,6 @@ struct capk__pdf {
     int w, h;
 };
 
-int capk__pdf_finds(void) { return sdk >= 35; }
 
 capk__pdf *capk__pdf_open(int fd, int *pages, char *err, size_t n)
 {
@@ -1256,15 +1264,8 @@ int capk__pdf_find(capk__pdf *p, int page, const char *text, capk_pdf_box **box)
             capk_pdf_box *more = r.ok ? realloc(*box, (size_t)(n + 1) * sizeof *more) : NULL;
             if (more) {
                 *box = more;
-                static const char *const side[4] = { "left", "top", "right", "bottom" };
-                float f[4];
-                jclass c = J(GetObjectClass, rect);
-                for (int s = 0; s < 4; s++) {
-                    jfieldID id = J(GetFieldID, c, side[s], "F");
-                    f[s] = failed(&r, side[s]) ? 0 : J(GetFloatField, rect, id);
-                }
-                J(DeleteLocalRef, c);
-                more[n++] = (capk_pdf_box){ f[0], f[1], f[2], f[3] };
+                more[n++] = (capk_pdf_box){ jget_float(&r, rect, "left"), jget_float(&r, rect, "top"),
+                                            jget_float(&r, rect, "right"), jget_float(&r, rect, "bottom") };
             }
             J(DeleteLocalRef, rect);
         }
@@ -1306,9 +1307,7 @@ int capk_all_files(capk_app *a, int ask)
         jobject uri = jstatic(&r, "android/net/Uri", "fromParts",
                               "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Landroid/net/Uri;",
                               jtext(&r, "package"), name, (jobject)NULL).l;
-        jobject intent = jnew(&r, "android/content/Intent", "(Ljava/lang/String;Landroid/net/Uri;)V",
-                              jtext(&r, "android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION"), uri);
-        jcall(&r, act, "startActivity", "(Landroid/content/Intent;)V", intent);
+        start_activity(&r, act, "android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION", uri);
     }
     end(env);
     return yes;
