@@ -60,7 +60,12 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
 - [x] **A monochrome icon layer** for Android 13's themed icons: `app_icon_mono()` beside
       `app_icon()`, or `icon_mono.png`, and every app has one. Checked on Waydroid's
       Launcher3, which themes home screen icons but not the app list.
-- [ ] **EGL/GLES**, maybe: GPU drawing for apps the software canvas is too slow for.
+- [x] **EGL/GLES**: GPU drawing for apps the software canvas is too slow for. `capk_gl` sets
+      up EGL and a GLES 3 context on the window and calls the app's scene each frame, then
+      lays `app_draw`'s canvas over it as a texture, uploading only the rows that changed.
+      The headers are all of EGL 1.5 and GLES 3.0, checked against Khronos's. `apps/gltests`
+      shows it. Could come later: GLES 3.1 and 3.2 (compute shaders), extensions (gl2ext.h),
+      multisampling, and Vulkan.
 - [x] **The camera** (`libcamera2ndk`, with `AImageReader` from `libmediandk`):
       `capk_camera_start` streams YUV frames, turned into RGB and upright on the reader's own
       thread, and `capk_camera_photo` takes a JPEG at the largest size whose shape the frames
@@ -113,3 +118,6 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       and back cameras, the last photo shown small and whole
 - [x] **fonts**: text in the phone's own fonts, sans, serif and mono, from 8 to 72dp, with
       samples in several scripts and the user's own text typed in
+- [x] **gltests**: GPU scenes behind 5x7 bars; first a fountain of up to 200000 particles,
+      worked out in the vertex shader, with bursts where tapped. More scenes to come when
+      wanted, a lit, spinning 3D object first

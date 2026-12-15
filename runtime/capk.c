@@ -31,6 +31,8 @@ static char data_dir[512];    /* the activity's internalDataPath, kept after onD
 const char *capk__data_dir(void) { return data_dir; }
 static int test_mode;         /* debug.capk.test=1: F12 lists the screen (tests/device_test.c) */
 static unsigned frames;       /* drawn by this process */
+static int ui_dirty = 1;      /* GL mode: app_draw's layer must be drawn again */
+const capk__gl_hooks *capk__gl;   /* set by capk_gl (runtime/gl.c) */
 static void *keep_ptr;        /* capk_keep's struct */
 static size_t keep_size;
 static void *saved_copy;      /* the state onCreate received, until capk_keep takes it */
@@ -67,6 +69,14 @@ static int64_t now_ns(void)
 static void draw_now(void)
 {
     if (!app.window) return;
+    if (capk__gl) {                    /* GL mode: gl.c draws the scene and app_draw's layer */
+        if (!app.animating) app.frame_ns = now_ns();
+        int ui = ui_dirty;
+        ui_dirty = 0;
+        if (capk__gl->frame(&app, ui)) frames++;
+        else ui_dirty |= ui;
+        return;
+    }
     ANativeWindow_Buffer b;
     if (ANativeWindow_lock(app.window, &b, NULL) != 0) {
         LOGE("ANativeWindow_lock failed");
@@ -90,6 +100,7 @@ static void draw_now(void)
 void capk_redraw(capk_app *a)
 {
     (void)a;
+    ui_dirty = 1;
     if (redraw_pending || redraw_pipe[1] < 0) return;
     redraw_pending = 1;
     char x = 1;
@@ -246,7 +257,9 @@ int capk_keep(capk_app *a, void *state, size_t size)
 static void onDestroy(ANativeActivity *a)
 {
     LOGI("onDestroy");
-    if (a == app.activity) app.activity = NULL;
+    if (a != app.activity) return;
+    app.activity = NULL;
+    if (capk__gl) capk__gl->destroy();
 }
 
 /* the system bars' insets, as the window reports them now; redraw if they moved */
@@ -273,7 +286,9 @@ static void onNativeWindowCreated(ANativeActivity *a, ANativeWindow *w)
     LOGI("window created %dx%d", ANativeWindow_getWidth(w), ANativeWindow_getHeight(w));
     app.activity = a;
     app.window = w;
-    ANativeWindow_setBuffersGeometry(w, 0, 0, WINDOW_FORMAT_RGBX_8888);
+    ui_dirty = 1;
+    if (capk__gl) capk__gl->window(&app, w);      /* EGL sets the buffers up */
+    else ANativeWindow_setBuffersGeometry(w, 0, 0, WINDOW_FORMAT_RGBX_8888);
     update_insets();
     draw_now();
     post_frame();
@@ -297,7 +312,9 @@ static void onNativeWindowDestroyed(ANativeActivity *a, ANativeWindow *w)
 {
     (void)a;
     LOGI("window destroyed%s", w == app.window ? "" : " (not current)");
-    if (w == app.window) app.window = NULL;
+    if (w != app.window) return;
+    if (capk__gl) capk__gl->window(&app, NULL);   /* before the window is gone */
+    app.window = NULL;
 }
 
 static void onInputQueueCreated(ANativeActivity *a, AInputQueue *q)
@@ -387,6 +404,8 @@ void ANativeActivity_onCreate(ANativeActivity *activity, void *saved, size_t sav
     frame_posted = 0;
     last_frame_ns = 0;
     redraw_pending = 0;
+    ui_dirty = 1;
+    capk__gl = NULL;              /* app_init calls capk_gl again */
     app.activity = activity;
     snprintf(data_dir, sizeof data_dir, "%s", activity->internalDataPath);
     char prop[PROP_VALUE_MAX] = "";

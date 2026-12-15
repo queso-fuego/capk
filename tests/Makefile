@@ -6,7 +6,8 @@
 #   files     runtime/files.c on the host under ASan + UBSan (assets faked from a directory)
 #   platform  for both toolchains and each ABI they build: each platform/include header
 #             compiles on its own (C99, -Wpedantic -Werror), its limits and types match the target
-#             (platform_abi.c), and every function the headers declare links against the stubs
+#             (platform_abi.c), and every function the headers declare links against the stubs;
+#             EGL and GLES3 match Khronos's headers where the host has them (khronos.sh)
 #   app-NAME  for each apps/NAME: clean build (every ABI), verify with checkapk, clean rebuild
 #             must be byte-identical, and (if both are installed) the other toolchain builds a
 #             valid APK for the ABIs it can
@@ -18,7 +19,8 @@
 #   device       (not part of check: needs adb and Waydroid, or an unlocked phone) installs
 #                and uses each app: taps, swipes, typing, a restart after the process is
 #                killed, a page fetched from a server here; checked with screenshots and logs.
-#                ONLY="pad fetch" runs just those
+#                ONLY="pad fetch" runs just those. rotation turns every app, or with
+#                apps named beside it only those: ONLY="fonts rotation"
 #
 # An app's directory name must equal its APP (apps/NAME/build/NAME.apk).
 TOP   := $(abspath ..)
@@ -111,10 +113,17 @@ P := $(B)/platform-$(TOOLCHAIN)-$(ABI)
 # the headers' own warnings, and these checks are about the headers
 HDRFLAGS = $(subst -isystem $(PLATFORM)/include,-I$(PLATFORM)/include,$(ACFLAGS))
 
-platform: platform-tc
+platform: platform-tc khronos
 ifneq ($(OTHER_TC),)
 	@$(MAKE) -s --no-print-directory platform-tc TOOLCHAIN=$(OTHER_TC)
 endif
+
+# EGL/egl.h and GLES3/gl3.h against Khronos's headers, where the host has them (mesa-dev has
+# EGL and KHR; KHRONOS_INC="/usr/include /path/to/OpenGL-Registry/api" adds GLES3)
+KHRONOS_INC ?= /usr/include
+khronos:
+	@./khronos.sh $(B)/khronos $(PLATFORM)/include "$(KHRONOS_INC)" $(ACC) \
+	    $(filter-out -std=c99 -Wpedantic,$(HDRFLAGS))
 
 platform-tc:
 	@for a in $(ABIS); do $(MAKE) -s --no-print-directory platform-abi ABI=$$a || exit 1; done
@@ -147,13 +156,14 @@ endif
 DEVLIBS := /apex/com.android.runtime/lib64/bionic/libc.so /apex/com.android.runtime/lib64/bionic/libm.so \
            /apex/com.android.runtime/lib64/bionic/libdl.so /system/lib64/liblog.so /system/lib64/libandroid.so \
            /system/lib64/libaaudio.so /system/lib64/libjnigraphics.so /system/lib64/libcamera2ndk.so \
-           /system/lib64/libmediandk.so
+           /system/lib64/libmediandk.so /system/lib64/libEGL.so /system/lib64/libGLESv3.so
 device-syms: $(CHECK)
 	@mkdir -p $(B)/device
 	@for p in $(DEVLIBS); do $(ADB) pull $$p $(B)/device/ >/dev/null || exit 1; done
 	@for l in $(STUBLIBS); do $(CHECK) -l $(B)/device/$$l.so $(PLATFORM)/lib/$$l.syms || exit 1; done
 
-DEVICE_APPS := hello bounce paint tilt keys pad fetch devinfo timer calc snake tuner view camera fonts
+DEVICE_APPS := hello bounce paint tilt keys pad fetch devinfo timer calc snake tuner view camera fonts \
+               gltests
 $(B)/device_test: device_test.c | $(B)
 	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -D_GNU_SOURCE -o $@ $< -lpthread -lm
 device: $(B)/device_test
@@ -184,4 +194,4 @@ tamper: app-hello
 clean:
 	rm -rf $(B)
 
-.PHONY: check kat gfx font files net png tuner platform platform-tc platform-abi device-syms device tamper keygen clean
+.PHONY: check kat gfx font files net png tuner platform platform-tc platform-abi khronos device-syms device tamper keygen clean

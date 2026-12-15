@@ -28,6 +28,9 @@
 static const char *adb = "adb", *top, *shots_dir;  /* every screenshot, a quarter size */
 static int failures, checks;
 static const char *app_name = "";
+/* the tests asked for (argv after CAPK_TOP); none: all of them */
+static char **asked;
+static int nasked;
 
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { failures++; \
     printf("FAIL %s: ", app_name); printf(__VA_ARGS__); printf("  (%s:%d)\n", __FILE__, __LINE__); } } while (0)
@@ -673,11 +676,18 @@ static void test_rotation(void)
 {
     static const char *const apps[] = { "hello", "bounce", "paint", "tilt", "keys", "pad",
                                          "fetch", "devinfo", "timer", "calc", "snake", "tuner",
-                                         "view", "camera", "fonts" };
+                                         "view", "camera", "fonts", "gltests" };
     char *was = out(NULL, "shell wm user-rotation");               /* "lock 0" or "free" */
     was[strcspn(was, "\r\n")] = 0;
     sh("shell wm user-rotation lock 0");
+    /* only the apps asked for with it (ONLY="fonts rotation"), or all if none was */
+    int some = 0;
+    for (size_t i = 0; i < sizeof apps / sizeof *apps; i++)
+        for (int k = 0; k < nasked; k++) some |= !strcmp(asked[k], apps[i]);
     for (size_t i = 0; i < sizeof apps / sizeof *apps; i++) {
+        int want = !some;
+        for (int k = 0; k < nasked; k++) want |= !strcmp(asked[k], apps[i]);
+        if (!want) continue;
         screen s;
         if (!strcmp(apps[i], "tuner") &&
             !sh("install -r %s/apps/tuner/build/tuner.apk", top))  /* no permission dialog */
@@ -1310,6 +1320,93 @@ static int requests;
 static char request[1024];
 static const char page[] = "capk device test\nline two\nline three\n";
 
+/* pixels in r more red than blue: the bursts, not the blue fountain */
+static int warm(const shot *s, box r)
+{
+    int n = 0;
+    for (int y = r.y; y < r.y + r.h; y++)
+        for (int x = r.x; x < r.x + r.w; x++) {
+            uint32_t c = at(s, x, y);
+            n += (int)(c >> 16 & 255) > (int)(c & 255) + 60;
+        }
+    return n;
+}
+
+/* gltests: a GLES 3 context, particles that move under bars that stay; MORE and LESS; a burst
+   where the scene is tapped; the theme; home and back keeps the context; a restart keeps the
+   count */
+static void test_gltests(void)
+{
+    screen s;
+    box more, less, tab;
+    sh("shell pm clear org.capk.gltests");          /* 20000 particles */
+    if (start("gltests", &s)) return;
+    CHECK(wait_log("gl: OpenGL ES 3.", 2000), "no GLES 3 context");
+    CHECK(wait_log("gltests: PARTICLES, 20000 particles,", 4000), "no frame rate at 20000");
+    if (!button(&s, "MORE", &more) || !button(&s, "LESS", &less)
+        || !button(&s, "PARTICLES", &tab)) {
+        CHECK(0, "no MORE, LESS or PARTICLES button");
+        finish();
+        return;
+    }
+    box scene = { 0, tab.y + tab.h, s.w, more.y - dp(&s, 8) - tab.y - tab.h };
+    box jet = { s.w / 2 - dp(&s, 40), scene.y + scene.h - dp(&s, 160), dp(&s, 80), dp(&s, 120) };
+    shot a = take();
+    msleep(200);
+    shot b = take();
+    CHECK(changed(&a, &b, scene) > 1000, "the particles do not move: %ld pixels changed",
+          changed(&a, &b, scene));
+    CHECK(colors(&a, jet) > 20, "the fountain has %d colors", colors(&a, jet));
+    CHECK(changed(&a, &b, less) == 0 && changed(&a, &b, tab) == 0,
+          "the buttons do not stay over the moving scene");
+    CHECK(at(&a, tab.x + tab.w / 2, tab.y + 2) != at(&a, s.w / 2, scene.y + dp(&s, 12)),
+          "no tab over the scene");
+
+    sh("logcat -c");
+    CHECK(press("MORE") && wait_log("gltests: 50000 particles", 2000), "MORE does not add");
+    CHECK(wait_log("gltests: PARTICLES, 50000 particles,", 4000), "no frame rate at 50000");
+    CHECK(press("LESS") && press("LESS") && wait_log("gltests: 10000 particles", 2000),
+          "LESS twice does not go to 10000");
+    char fps[32] = "";
+    CHECK(wait_log("gltests: PARTICLES, 10000 particles,", 4000)
+          && log_value("10000 particles, ", " ", fps, sizeof fps) && atof(fps) >= 20,
+          "10000 particles at %s fps", fps);
+
+    int bx = s.w / 3, by = scene.y + scene.h / 2;   /* a burst, warm, where tapped */
+    box near = around(bx, by, dp(&s, 60));
+    shot c = take();
+    sh("logcat -c");
+    tap(bx, by);
+    char want[64];
+    snprintf(want, sizeof want, "gltests: burst at %d %d", bx, by);
+    CHECK(wait_log(want, 2000), "no %s", want);
+    shot d = take();
+    CHECK(warm(&d, near) > warm(&c, near) + 20, "no burst: %d warm pixels, %d before",
+          warm(&d, near), warm(&c, near));
+    msleep(1600);                                   /* it is over */
+
+    check_theme(&s, dp(&s, 16), scene.y + dp(&s, 8));   /* above the fountain's top */
+
+    sh("logcat -c");                                /* home and back: the same context */
+    sh("shell input keyevent HOME");
+    CHECK(wait_log("window destroyed", 3000), "home: the window stays");
+    sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
+       "-n %s/android.app.NativeActivity", pkg);
+    CHECK(wait_log("gl: surface on the window", 3000) && !log_has("gltests: new GL context"),
+          "back: no surface, or a new context");
+    msleep(500);
+    shot e = take();
+    msleep(200);
+    shot f = take();
+    CHECK(changed(&e, &f, scene) > 1000, "back: the particles do not move");
+
+    CHECK(press("MORE") && press("MORE"), "no MORE button");    /* 10000 to 50000 */
+    restart(&s);
+    CHECK(wait_log("gltests: PARTICLES, 50000 particles,", 5000), "50000 is not kept");
+    free(a.px); free(b.px); free(c.px); free(d.px); free(e.px); free(f.px);
+    finish();
+}
+
 static void *server(void *arg)
 {
     int ls = *(int *)arg;
@@ -1469,9 +1566,11 @@ int main(int argc, char **argv)
         { "tilt", test_tilt }, { "keys", test_keys }, { "pad", test_pad }, { "fetch", test_fetch },
         { "devinfo", test_devinfo }, { "timer", test_timer }, { "calc", test_calc },
         { "snake", test_snake }, { "tuner", test_tuner }, { "view", test_view },
-        { "camera", test_camera }, { "fonts", test_fonts }, { "sound", test_sound },
-        { "rotation", test_rotation },
+        { "camera", test_camera }, { "fonts", test_fonts }, { "gltests", test_gltests },
+        { "sound", test_sound }, { "rotation", test_rotation },
     };
+    asked = argv + 2;
+    nasked = argc - 2;
     for (size_t i = 0; i < sizeof tests / sizeof *tests; i++) {
         int wanted = argc == 2;
         for (int k = 2; k < argc; k++) wanted |= !strcmp(argv[k], tests[i].name);

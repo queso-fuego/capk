@@ -365,6 +365,24 @@ const char *capk_http_header(const capk_http_response *r, const char *name, char
    capk_audio_start does not link libaaudio. */
 void capk_on_lifecycle(void (*fn)(int resumed));
 
+/* GPU drawing (runtime/gl.c), with OpenGL ES 3 (<GLES3/gl3.h>): for scenes the canvas is too
+   slow for. Call capk_gl from app_init. The runtime then draws each frame in two parts:
+   - scene(a, fresh), with a GLES 3 context current, the window's framebuffer bound and the
+     viewport set to the whole window (a->width x a->height). It draws the scene, clearing it
+     first. fresh is 1 the first time after app_init and after the context was lost: make the
+     programs, buffers and textures then, since earlier ones are gone.
+   - then app_draw's canvas, laid over the scene: buttons, the 5x7 font and TrueType text work
+     as always, and the parts app_draw leaves alone show the scene. app_draw is not called each
+     frame but only when the canvas must change: after capk_redraw, a resize, a theme change.
+     Its canvas starts transparent each time: draw no background (no capk_clear).
+   With capk_animate, scene runs at each vsync and app_draw still only on capk_redraw. The
+   runtime may change any GL state outside scene: set the state scene needs each time.
+   Returns 0, or -1 if the phone has no GLES 3 (the app then draws with the canvas as usual). */
+int      capk_gl(capk_app *a, void (*scene)(capk_app *a, int fresh));
+/* compile a vertex and a fragment shader (GLSL ES source) and link them: the program, or 0
+   after logging why not */
+unsigned capk_gl_program(const char *vertex, const char *fragment);
+
 /* internal */
 const char *capk__data_dir(void);                         /* internalDataPath, kept */
 int  capk__read_insets(capk_app *a);
@@ -383,6 +401,13 @@ void capk__alpha_draw(capk_canvas *c, const uint8_t *mask, int w, int h, int x, 
 void capk__yuv_to_canvas(const capk__yuv *f, int turn, int mirror, capk_canvas *c);
 void capk__ui_frame(void);                                /* ui.c: a frame starts */
 int  capk__ui_drawn(int i, capk_box *b, const char **label);  /* its i-th button, if any */
+/* gl.c, set by capk_gl: capk.c draws through these (so an app without capk_gl links no GL) */
+typedef struct {
+    int  (*frame)(capk_app *a, int ui);    /* ui: app_draw must run; 0 if nothing was drawn */
+    void (*window)(capk_app *a, ANativeWindow *w);    /* a new window, or NULL: it is going */
+    void (*destroy)(void);                 /* the activity is gone: free the context */
+} capk__gl_hooks;
+extern const capk__gl_hooks *capk__gl;
 
 /* supplied by the app */
 void app_init(capk_app *a);

@@ -13,7 +13,7 @@ whose code is one C shared library. Every APK step is a small C program:
 | `tools/stubgen.c` | the NDK's link-time stub libraries (`libc.so`, `libandroid.so`, ...) |
 | `tools/mkkey.c` | keytool / `openssl req -x509` (RSA-2048 key + self-signed debug certificate) |
 | `platform/include/` | the NDK sysroot headers: a small subset of Bionic + the NDK API + `jni.h`, written for capk |
-| `runtime/` | android_native_app_glue + a software renderer, a 5x7 font and a TrueType rasterizer |
+| `runtime/` | android_native_app_glue + a software renderer, a 5x7 font, a TrueType rasterizer and GLES 3 drawing |
 
 Nothing is downloaded: no NDK, no SDK. `platform/lib/*.syms` lists the symbols each system
 library provides; `stubgen` turns each list into a stub `.so` that the linker resolves against,
@@ -132,6 +132,14 @@ stay in the 5x7 font, as in every capk app:
 
 ![fonts](docs/fonts.png)
 
+`apps/gltests` draws with the GPU (OpenGL ES 3), one scene at a time, behind bars still drawn
+by the CPU in the 5x7 font. The first scene is a fountain of particles, worked out by the
+vertex shader from each point's index and the time, with nothing uploaded per frame. LESS and
+MORE go from 1000 to 200000 particles, and a tap starts a burst there. On a Pixel 8, all
+200000 draw at 60 fps:
+
+![gltests](docs/gltests.png)
+
 Each app draws its own launcher icon in C (`icon.c`), at build time:
 
 ![the launcher icons](docs/icons.png)
@@ -150,7 +158,7 @@ match the wallpaper (here in Waydroid's colors):
 | host | `adb` (optional: an APK can also be copied to the phone and tapped to install) | install / run |
 | host | `pulseaudio` (optional; run only for Waydroid by `scripts/waydroid.sh`) | sound under Waydroid |
 | host | `cmp`, `grep`, `sed`; `gcc -aux-info`; the compiler's ASan/UBSan runtime | `make check` only |
-| phone | Android: `NativeActivity` (the OS's Java class that loads `libmain.so`), the system `libc` / `libandroid` / `liblog` (and `libaaudio` for sound, `libjnigraphics` for images, `libcamera2ndk` and `libmediandk` for the camera), and the package installer (verifies the signature) | running apps |
+| phone | Android: `NativeActivity` (the OS's Java class that loads `libmain.so`), the system `libc` / `libandroid` / `liblog` (and `libaaudio` for sound, `libjnigraphics` for images, `libcamera2ndk` and `libmediandk` for the camera, `libEGL` and `libGLESv3` for the GPU), and the package installer (verifies the signature) | running apps |
 
 No NDK, SDK, Gradle, Java, Python or OpenSSL.
 
@@ -266,13 +274,16 @@ it, and delete the two overlay files.
 - `checkapk -t` corrupts hello.apk in memory 8 ways; each must be rejected for the right reason
 - for each toolchain and ABI: every `platform/include` header compiles standalone
   (C99 `-Wpedantic -Werror`), its limits and types match the target (`tests/platform_abi.c`), and
-  every function they declare links against the stubs
+  every function they declare links against the stubs; `EGL/egl.h` and `GLES3/gl3.h` must
+  match Khronos's own headers (the same types, functions and values) where the host has them
+  (`tests/khronos.sh`: mesa-dev has EGL; `KHRONOS_INC=` adds a directory with `GLES3/gl3.h`)
 - a fresh `mkkey` key signs hello.apk and checkapk verifies it (mkkey also self-checks the key
   with a sign/verify round trip before writing anything)
 
 On a device (Waydroid, or an unlocked phone), with `ANDROID_SERIAL` set:
 
     make -C tests device                # every app; ONLY="pad fetch" for some
+    make -C tests device ONLY="fonts rotation"   # fonts, then rotation turning only fonts
 
 `tests/device_test.c` installs each app and uses it through adb: taps, swipes and typing; a
 restart after its process is killed in the background (the state must come back); for fetch, a
@@ -323,6 +334,20 @@ What the runtime offers, and an app that shows each:
     draws), CFF outlines (so no CJK, whose system fonts are CFF), shaping (Arabic, the Indic
     scripts) and color emoji. A character the font lacks draws its `.notdef` glyph.
   - `apps/fonts` shows it.
+- **GPU drawing** (`runtime/gl.c`), with OpenGL ES 3 (`<GLES3/gl3.h>`, all of ES 3.0), for
+  scenes the canvas is too slow for. `capk_gl(a, scene)` in `app_init` makes the runtime set up
+  EGL on the window; each frame it calls `scene(a, fresh)` to draw with GL, then lays
+  `app_draw`'s canvas over it, so buttons and text are drawn as in any capk app. `fresh` says
+  the context is new: make the programs, buffers and textures then. `capk_gl_program` compiles
+  and links two shaders, logging why not.
+  - `app_draw` runs only when the canvas must change (`capk_redraw`, a resize, the theme), on a
+    transparent canvas, and only the rows that changed are uploaded: a whole 1080x2400 layer
+    takes some 11 ms to upload on a Pixel 8, and a redraw that changes a label about 5 ms in
+    all. `scene` runs every frame, with `capk_animate`.
+  - The runtime may change any GL state outside `scene`: set what it needs each time. The
+    context lives on while the window comes and goes (home and back), and only an app that
+    calls `capk_gl` links libEGL and libGLESv3.
+  - `apps/gltests` shows it.
 - **Assets and files**: files in the app's `assets/` directory go into the APK, and
   `capk_asset(a, "name", &size)` reads one. `capk_load` and `capk_save` read and write files
   in the app's private data directory (the save is atomic). `apps/paint` uses all three.
