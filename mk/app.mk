@@ -8,6 +8,11 @@ include $(TOP)/mk/toolchain.mk
 
 RUNTIME  := $(addprefix $(TOP)/runtime/,capk.c gfx.c ui.c font.c gl.c files.c audio.c sensor.c jni.c net.c \
                                         image.c camera.c)
+# WAKE := 1: an alarm can start the app again after Android killed it (capk_wake_at in capk.h).
+# The APK then has a classes.dex, with the one class that loads libmain.so for the broadcast.
+WAKE     ?=
+DEX      := $(if $(WAKE),$(OUT)/classes.dex)
+RUNTIME  += $(if $(WAKE),$(TOP)/runtime/wake.c)
 ALLSRC   := $(SRCS) $(RUNTIME)
 vpath %.c $(sort $(dir $(ALLSRC)))
 
@@ -55,6 +60,9 @@ $(foreach a,$(ABIS),$(eval $(call abi_rules,$(a))))
 $(OUT)/AndroidManifest.bin: AndroidManifest.xml $(T)/axml $(ARSC) | $(OUT)
 	$(T)/axml $(if $(ARSC),-r $(OUT)/res.ids) $< $@
 
+$(OUT)/classes.dex: $(T)/mkdex | $(OUT)
+	$< $@
+
 # icon: 432 px is 108dp at xxxhdpi, the largest density; Android scales it down
 $(OUT)/mkicon: icon.c $(TOP)/tools/mkicon.c $(TOP)/tools/png.c $(TOP)/tools/png.h \
     $(TOP)/runtime/gfx.c $(TOP)/runtime/capk.h | $(OUT)
@@ -87,9 +95,10 @@ $(OUT)/res/mipmap-anydpi-v26/icon.xml: $(ICON_XML) $(OUT)/resources.arsc $(T)/ax
 	$(T)/axml -r $(OUT)/res.ids $< $@
 
 $(OUT)/$(APP).unsigned.apk: $(OUT)/AndroidManifest.bin $(ABIS:%=$(OUT)/%/libmain.so) $(T)/apkzip \
-    $(OUT)/assets.list $(ASSETS) $(ARSC) $(RES:%=$(OUT)/%)
+    $(OUT)/assets.list $(ASSETS) $(ARSC) $(RES:%=$(OUT)/%) $(DEX)
 	$(T)/apkzip -o $@ AndroidManifest.xml=$(OUT)/AndroidManifest.bin \
 	    $(foreach a,$(ABIS),lib/$(a)/libmain.so=$(OUT)/$(a)/libmain.so) \
+	    $(if $(DEX),classes.dex=$(DEX)) \
 	    $(if $(ARSC),resources.arsc=$(ARSC)) $(foreach f,$(RES),$f=$(OUT)/$f) \
 	    $(foreach f,$(ASSETS),$f=$f)
 

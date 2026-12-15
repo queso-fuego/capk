@@ -858,9 +858,35 @@ void capk_notify_cancel(capk_app *a, int id)
 
 /* ------------------------------------------------------------------ waking up */
 
-/* The receiver: a framework class that ignores what it gets, so the app needs no code of its
-   own for it. The broadcast is what counts: it thaws the process, whose looper then runs. */
-#define WAKE_RECEIVER "android.appwidget.AppWidgetProvider"
+/* The receiver, the one Java class an app can have: tools/mkdex.c writes it, and it calls
+   capk__wake. The broadcast thaws a frozen process, whose looper then runs, and starts a new
+   one if Android killed it. */
+#define WAKE_RECEIVER "capk.Wake"
+
+/* a process with no activity yet: keeps the JavaVM and the Application, as remember() does,
+   and gives the data directory, the one NativeActivity calls internalDataPath */
+int capk__adopt(void *jnienv, void *context, char *dir, size_t size)
+{
+    JNIEnv *env = jnienv;
+    if ((*env)->GetJavaVM(env, &vm) || J(PushLocalFrame, 16) < 0) {
+        (*env)->ExceptionClear(env);
+        return -1;
+    }
+    jrun r = run(env);
+    sdk = jstatic_field(&r, "android/os/Build$VERSION", "SDK_INT", "I").i;
+    jobject ctx = jcall(&r, context, "getApplicationContext", "()Landroid/content/Context;").l;
+    jobject files = jcall(&r, ctx, "getFilesDir", "()Ljava/io/File;").l;
+    jstring js = jcall(&r, files, "getAbsolutePath", "()Ljava/lang/String;").l;
+    char *path = js ? cstr(env, js) : NULL;
+    int ok = path && strlen(path) < size;
+    if (ok) {
+        strcpy(dir, path);
+        if (!app_ctx) app_ctx = J(NewGlobalRef, ctx);
+    }
+    free(path);
+    end(env);
+    return ok ? 0 : -1;
+}
 
 int capk_wake_at(capk_app *a, int64_t when)
 {

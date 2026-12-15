@@ -538,6 +538,25 @@ static void test_timer(void)
     CHECK(strstr(notes, "pkg=org.capk.timer") == NULL, "its notifications are still there");
     free(notes);
 
+    /* killed in the background, as a swipe off the recents does: the alarm starts the app
+       again, which posts the alert */
+    CHECK(press("START"), "no START button for the killed countdown");
+    sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.HOME");
+    msleep(1500);
+    sh("logcat -c");
+    sh("shell am kill org.capk.timer");
+    msleep(500);
+    char *pid = out(NULL, "shell pidof org.capk.timer");
+    CHECK(!pid[strspn(pid, " \r\n")], "am kill leaves it running");
+    free(pid);
+    CHECK(wait_log("timer: alert posted", 15000), "killed, no alert at the end");
+    CHECK(log_has("woken by the alarm"), "the alert is not from a new process");
+    sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
+       "-n org.capk.timer/android.app.NativeActivity");
+    CHECK(wait_log("timer: ringing", 5000), "opened after the alert, it does not ring");
+    msleep(800);
+    CHECK(press("STOP"), "no STOP button after the alarm started it");
+
     /* the alarm: RESET makes it the next whole minute, when it rings; SNOOZE sets it 10
        minutes on, a restart keeps it, and CANCEL stops it */
     sh("logcat -c");

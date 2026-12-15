@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Pure-C NativeActivity app: no Java, no classes.dex -->
+<!-- NativeActivity app in C; its classes.dex holds only capk.Wake, written by tools/mkdex.c -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
           package="org.capk.timer"
           android:versionCode="1"
@@ -10,7 +10,7 @@
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>
     <uses-permission android:name="android.permission.USE_EXACT_ALARM"/>
-    <application android:label="C Timer" android:icon="@mipmap/icon" android:hasCode="false" android:debuggable="true"
+    <application android:label="C Timer" android:icon="@mipmap/icon" android:hasCode="true" android:debuggable="true"
                  android:extractNativeLibs="false">
         <activity android:name="android.app.NativeActivity"
                   android:exported="true"
@@ -21,7 +21,7 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
-        <!-- a framework receiver that ignores what it gets: a broadcast to it wakes the app -->
-        <receiver android:name="android.appwidget.AppWidgetProvider" android:exported="false"/>
+        <!-- gets the alarm's broadcast (capk_wake_at), which wakes the app or starts it -->
+        <receiver android:name="capk.Wake" android:exported="false"/>
     </application>
 </manifest>

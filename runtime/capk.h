@@ -4,7 +4,7 @@
  * No android_native_app_glue, no threads: everything runs on the activity's
  * main thread, driven by its ALooper. The app provides three functions:
  *
- *   void app_init(capk_app *a);                       at each onCreate
+ *   void app_init(capk_app *a);                       at each onCreate (and see capk_wake_at)
  *   void app_draw(capk_app *a, capk_canvas *c);       when a redraw is needed
  *   int  app_input(capk_app *a, const AInputEvent *e) return 1 if handled
  *
@@ -328,12 +328,16 @@ void  capk_notify_cancel(capk_app *a, int id);
 
 /* Android freezes an app soon after it leaves the screen, and then its looper and timerfds
    wait. capk_wake_at(a, when) thaws it at `when` (CLOCK_BOOTTIME, ns) with an alarm, so a
-   timerfd due then runs on time; 0 cancels. Only a process still alive can wake: an app that
-   was closed and killed meanwhile starts again only when the user opens it. Needs, in the
-   manifest, <uses-permission android:name="android.permission.USE_EXACT_ALARM"/> (else the
-   alarm can be minutes late) and, inside <application>,
-   <receiver android:name="android.appwidget.AppWidgetProvider" android:exported="false"/>
-   (a receiver from the framework, which ignores the broadcast: waking is all it is for). */
+   timerfd due then runs on time; 0 cancels. If Android killed the process meanwhile (the app
+   swiped off the recents, say), the alarm starts a new one, and app_init runs in it with
+   a->activity NULL: load the state, see what is due, capk_notify. Opened after that, the app
+   gets app_init again, now with its activity. Only a force stop cancels the alarm, and a
+   reboot: set it again when the app is next opened.
+   Needs WAKE := 1 in the app's Makefile, which adds the class capk.Wake to the APK
+   (tools/mkdex.c), and in the manifest
+   <uses-permission android:name="android.permission.USE_EXACT_ALARM"/> (else the alarm can be
+   minutes late), android:hasCode="true" and, inside <application>,
+   <receiver android:name="capk.Wake" android:exported="false"/>. */
 int   capk_wake_at(capk_app *a, int64_t when);
 
 /* show the activity over the lock screen, turning the screen on (on 1), or not (0) */
@@ -387,6 +391,8 @@ unsigned capk_gl_program(const char *vertex, const char *fragment);
 
 /* internal */
 const char *capk__data_dir(void);                         /* internalDataPath, kept */
+void capk__wake(void *env, void *context);                /* from wake.c: the alarm came */
+int  capk__adopt(void *env, void *context, char *dir, size_t size);   /* jni.c: no activity yet */
 int  capk__read_insets(capk_app *a);
 int  capk__light_bars(capk_app *a, int light);           /* jni.c: dark icons on the bars */
 int  capk__read_config(capk_app *a, AConfiguration *cfg);  /* jni.c: the current one; 0 or -1 */

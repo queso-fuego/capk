@@ -7,6 +7,7 @@ whose code is one C shared library. Every APK step is a small C program:
 |---|---|
 | `tools/axml.c` | aapt2's manifest compilation (text XML -> Android binary XML) |
 | `tools/arsc.c` | aapt2's resource table (`resources.arsc`), for the launcher icon |
+| `tools/mkdex.c` | javac and d8, for the one class an app can need (see "Waking the app" below) |
 | `tools/mkicon.c` (+ `png.c`) | an image editor: draws the launcher icon with capk's renderer and saves a PNG |
 | `tools/apkzip.c` | zip + zipalign (stored entries, `.so` 16 KiB-aligned) |
 | `tools/apksign.c` (+ `sha256.c`, `rsa.c`) | apksigner (APK Signature Scheme v2, own SHA-256 and RSA) |
@@ -75,7 +76,8 @@ at each change: a running stopwatch, timer or alarm keeps going while the app is
 killed, and through the phone's sleep; the alarm is kept as the wall-clock time it is for, so
 it also survives a reboot. Away from the app, each running clock shows as a notification
 whose clock the system keeps going, as a status bar chip on Android 16+. When a countdown
-ends in the background, an alert notification rings; on the lock screen it opens the app.
+ends in the background, an alert notification rings; on the lock screen it opens the app. That
+works with the app swiped off the recents too: the system's alarm starts it again.
 
 ![timer](docs/timer.png)
 
@@ -418,16 +420,21 @@ What the runtime offers, and an app that shows each:
   looper: `ALooper_addFd(ALooper_forThread(), fd, ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT,
   cb, NULL)`. A `timerfd` (`<sys/timerfd.h>`) on `CLOCK_BOOTTIME` makes a timer that also
   counts while the phone sleeps. `apps/timer` uses one for its countdown and one for its ring.
-- **Waking a frozen app**: once the app leaves the screen, Android freezes its process within
-  a minute or so, and its looper waits too.
+- **Waking the app**: once the app leaves the screen, Android freezes its process within a
+  minute or so, and its looper waits too. A swipe off the recents kills the process.
   - `capk_wake_at(a, when)` sets an exact alarm that thaws the process at `when`, so a timerfd
     due then runs on time.
-  - With no Java code the app has no receiver of its own, so the alarm's broadcast goes to a
-    framework class that ignores it, `android.appwidget.AppWidgetProvider`, declared as a
-    `<receiver>` in the manifest: the broadcast is what wakes the app.
-  - A process that Android killed meanwhile stays down, and so does its native code, until the
-    user opens the app again.
-  - An alarm cannot open the app either: Android 13+ blocks activity starts from the
+  - If the process was killed, the alarm starts a new one, and `app_init` runs in it with
+    `a->activity` NULL: `apps/timer` loads its file there, sees what has ended, and posts the
+    alert.
+  - This needs a class in the APK. Android loads native code by itself only for a
+    `NativeActivity`, so the alarm's broadcast goes to `capk.Wake`, a receiver that loads
+    `libmain.so` and whose one method is C (`runtime/wake.c`). `tools/mkdex.c` writes it, a
+    `classes.dex` of 732 bytes, with no Java compiler.
+  - To use it, put `WAKE := 1` in the app's Makefile, and in the manifest
+    `android:hasCode="true"` and `<receiver android:name="capk.Wake" android:exported="false"/>`.
+  - A force stop and a reboot both cancel the alarm, until the app is next opened.
+  - An alarm cannot open the app's activity: Android 13+ blocks activity starts from the
     background, except a notification's full-screen intent, which the system sends.
 - **Light and dark**: `a->dark` says whether to draw dark. It follows the system's dark mode
   setting, and changes while the app runs, unless the app's override says otherwise:

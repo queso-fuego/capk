@@ -395,6 +395,17 @@ static void onConfigurationChanged(ANativeActivity *a)
     capk_redraw(&app);
 }
 
+/* The wake-up broadcast (runtime/wake.c). In a process that Android has just started for it,
+   app_init runs, without an activity, as it can also be after onDestroy. */
+void capk__wake(void *env, void *context)
+{
+    if (data_dir[0]) return;      /* not a new process: app_init ran in it before */
+    if (capk__adopt(env, context, data_dir, sizeof data_dir)) return;
+    LOGI("woken by the alarm, in a new process");
+    app.dpi = 160;
+    app_init(&app);
+}
+
 __attribute__((visibility("default")))
 void ANativeActivity_onCreate(ANativeActivity *activity, void *saved, size_t saved_size)
 {

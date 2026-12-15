@@ -17,8 +17,8 @@
  * one, with a clock the system keeps going (a status bar chip on Android 16+). Android freezes
  * an app in the background, so an alarm (capk_wake_at, for the first end to come) thaws it
  * when a countdown ends; the timerfd then fires, and an alert notification rings and opens the
- * app on the lock screen. If Android killed the app meanwhile, it rings when the user next
- * opens it. */
+ * app on the lock screen. If the app was killed meanwhile, or swiped off the recents, the
+ * alarm starts it again without its activity, and app_init posts the alert. */
 #include "capk.h"
 #include <android/looper.h>
 #include <ctype.h>
@@ -876,5 +876,5 @@ void app_init(capk_app *a)
         if (st.cd[i].state == T_RUNNING && t >= st.cd[i].end) expire(i);   /* ended meanwhile */
         else if (st.cd[i].state == T_DONE) capk_lock_screen(a, 1);   /* opened by the alert */
     }
-    ring(any_due(t));
+    if (a->activity) ring(any_due(t));  /* started by the alarm: the alert rings, not the app */
 }
