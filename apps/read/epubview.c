@@ -3,14 +3,10 @@
  * the book searched. Each job's result comes back through a pipe to the main thread, the only
  * one to change what is here. */
 #include "views.h"
-#include <android/looper.h>
-#include <fcntl.h>
 #include <limits.h>
-#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 #define N_LAID 4                        /* chapters kept laid out */
 #define N_PICS 12                       /* pictures kept decoded */
@@ -44,7 +40,7 @@ static shared *book_now;
 static slot laids[N_LAID];
 static picture_slot pics[N_PICS];
 static unsigned clock_now;
-static int jobs, done_pipe[2] = { -1, -1 };
+static int jobs;
 static look now;
 static int look_gen, book_gen;          /* old results are known by these */
 static int find_gen;                    /* also read by the search's thread, to stop */
@@ -76,11 +72,6 @@ static void free_job(job *j)
     free(j);
 }
 
-static void hand_back(job *j)
-{
-    if (write(done_pipe[1], &j, sizeof j) != (ssize_t)sizeof j) LOGE("read: cannot hand back a job");
-}
-
 /* the text around what was found, on one line */
 static void around(const doc *d, int from, int len, hit *h)
 {
@@ -97,6 +88,7 @@ static void around(const doc *d, int from, int len, hit *h)
     if (h->from > k) h->from = k;
 }
 
+static void on_done(void *data);
 static void find_all(job *j)            /* a job back for each chapter; j itself is the last */
 {
     const epub *b = j->b->b;
@@ -121,11 +113,11 @@ static void find_all(job *j)            /* a job back for each chapter; j itself
         if (!r) continue;
         r->what = FIND;
         r->gen = j->gen;
-        hand_back(r);
+        if (capk_post(on_done, r)) free_job(r);
     }
 }
 
-static void *work(void *arg)
+static void work(void *arg)
 {
     job *j = arg;
     if (j->what == LAY) {
@@ -139,16 +131,13 @@ static void *work(void *arg)
         find_all(j);
         j->done = 1;
     }
-    hand_back(j);
-    return NULL;
 }
 
 static int start(job *j)                /* takes j over: 1 if it runs */
 {
-    pthread_t t;
-    if (done_pipe[1] < 0 || pthread_create(&t, NULL, work, j)) { free_job(j); return 0; }
-    pthread_detach(t);
-    return 1;
+    if (!capk_thread(work, on_done, j)) return 1;
+    free_job(j);
+    return 0;
 }
 
 static void put_picture(job *j)
@@ -175,35 +164,31 @@ static void put_hits(job *j)
     nhits += j->nhits;
 }
 
-static int on_done(int fd, int events, void *data)
+static void on_done(void *data)
 {
-    (void)events; (void)data;
-    job *j;
-    while (read(fd, &j, sizeof j) == (ssize_t)sizeof j) {
-        int fresh = 0;
-        if (j->what == LAY) {
-            jobs--;
-            for (int i = 0; i < N_LAID && j->gen == look_gen; i++) {
-                if (laids[i].state != WAITING || laids[i].chapter != j->chapter) continue;
-                laids[i].state = READY;
-                laids[i].t = j->t;
-                fresh = 1;
-                if (j->t) LOGI("read: chapter %d laid out, %d pages", j->chapter + 1, j->t->npg);
-                else LOGE("read: chapter %d does not read", j->chapter + 1);
-                j->t = NULL;
-            }
-        } else if (j->what == PICTURE) {
-            jobs--;
-            if (j->gen == book_gen) { put_picture(j); fresh = 1; }
-        } else if (j->gen == find_gen) {
-            if (j->nhits) put_hits(j);
-            if (j->done) { searching = 0; LOGI("read: found %d", nhits); }
+    job *j = data;
+    int fresh = 0;
+    if (j->what == LAY) {
+        jobs--;
+        for (int i = 0; i < N_LAID && j->gen == look_gen; i++) {
+            if (laids[i].state != WAITING || laids[i].chapter != j->chapter) continue;
+            laids[i].state = READY;
+            laids[i].t = j->t;
             fresh = 1;
+            if (j->t) LOGI("read: chapter %d laid out, %d pages", j->chapter + 1, j->t->npg);
+            else LOGE("read: chapter %d does not read", j->chapter + 1);
+            j->t = NULL;
         }
-        free_job(j);
-        if (fresh && book_now) tell(app);
+    } else if (j->what == PICTURE) {
+        jobs--;
+        if (j->gen == book_gen) { put_picture(j); fresh = 1; }
+    } else if (j->gen == find_gen) {
+        if (j->nhits) put_hits(j);
+        if (j->done) { searching = 0; LOGI("read: found %d", nhits); }
+        fresh = 1;
     }
-    return 1;
+    free_job(j);
+    if (fresh && book_now) tell(app);
 }
 
 /* ------------------------------------------------------------------ chapters and pictures */
@@ -473,10 +458,6 @@ int epubview_open(capk_app *a, const char *path, place to, char *err, size_t n, 
     epubview_close();
     app = a;
     tell = changed;
-    if (done_pipe[0] < 0 && pipe2(done_pipe, O_CLOEXEC) == 0) {
-        fcntl(done_pipe[0], F_SETFL, O_NONBLOCK);
-        ALooper_addFd(ALooper_forThread(), done_pipe[0], ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, on_done, NULL);
-    }
     epub *b = epub_open(path, err, n);
     shared *s = b ? calloc(1, sizeof *s) : NULL;
     if (!s) { epub_close(b); return -1; }

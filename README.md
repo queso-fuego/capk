@@ -383,6 +383,10 @@ What the runtime offers, and an app that shows each:
     draws), CFF outlines (so no CJK, whose system fonts are CFF), shaping (Arabic, the Indic
     scripts) and color emoji. A character the font lacks draws its `.notdef` glyph.
   - `apps/fonts` shows it.
+- **Threads and timers** (`runtime/loop.c`): `capk_thread(work, done, data)` runs `work` on a
+  thread of its own, then `done` on the main thread, where drawing and input are, so nothing needs
+  a lock. `capk_post` hands over results on the way there, and `capk_timer_start` calls a function
+  some milliseconds from now. `apps/view` makes its previews so.
 - **GPU drawing** (`runtime/gl.c`), with OpenGL ES 3 (`<GLES3/gl3.h>`, all of ES 3.0), for
   scenes the canvas is too slow for. `capk_gl(a, scene)` in `app_init` makes the runtime set up
   EGL on the window; each frame it calls `scene(a, fresh)` to draw with GL, then lays

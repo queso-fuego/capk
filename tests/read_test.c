@@ -58,16 +58,18 @@ size_t AFont_getCollectionIndex(const AFont *f) { (void)f; return 0; }
 void AFont_close(AFont *f) { (void)f; }
 
 /* ---- the looper: what the app and pdf.c watch, polled by run() */
-static struct { int fd; ALooper_callbackFunc fn; } watched[16];
+static struct { int fd; ALooper_callbackFunc fn; void *data; } watched[16];
 static int nwatched;
 ALooper *ALooper_forThread(void) { return NULL; }
 int ALooper_addFd(ALooper *l, int fd, int ident, int events, ALooper_callbackFunc fn, void *data)
 {
-    (void)l; (void)ident; (void)events; (void)data;
+    (void)l; (void)ident; (void)events;
     watched[nwatched].fd = fd;
+    watched[nwatched].data = data;
     watched[nwatched++].fn = fn;
     return 1;
 }
+int ALooper_removeFd(ALooper *l, int fd) { (void)l; (void)fd; return 1; }       /* no timer is freed here */
 
 /* ---- the activity and the runtime's other helpers */
 static ANativeActivity activity;
@@ -229,7 +231,7 @@ static void pump(int ms)
         struct pollfd p[16];
         for (int i = 0; i < nwatched; i++) p[i] = (struct pollfd){ watched[i].fd, POLLIN, 0 };
         int got = poll(p, (nfds_t)nwatched, the_app.animating || want_redraw ? 0 : 10);
-        for (int i = 0; got > 0 && i < nwatched; i++) if (p[i].revents) watched[i].fn(watched[i].fd, 1, NULL);
+        for (int i = 0; got > 0 && i < nwatched; i++) if (p[i].revents) watched[i].fn(watched[i].fd, 1, watched[i].data);
         int drew = want_redraw || the_app.animating;
         if (drew) frame();
         quiet = got > 0 || drew ? 0 : quiet + 1;

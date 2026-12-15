@@ -7,11 +7,8 @@
  * fitted to the screen; two fingers, a double tap, a mouse wheel or + and - zoom it, and a drag
  * moves it. PREV and NEXT, a swipe while it fits, or the arrow keys go to another. */
 #include "capk.h"
-#include <android/looper.h>
 #include <dirent.h>
-#include <fcntl.h>
 #include <math.h>
-#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -169,7 +166,7 @@ typedef struct {
 } thumb;
 static thumb thumbs[N_THUMBS];
 static unsigned thumb_clock;
-static int jobs, done_pipe[2] = { -1, -1 };
+static int jobs;
 
 typedef struct { char path[PATH + 256]; int side, ms; capk_canvas img; } job;
 
@@ -180,7 +177,7 @@ static thumb *find_thumb(const char *path)
     return NULL;
 }
 
-static void *thumb_worker(void *arg)            /* img.px stays NULL if it does not decode */
+static void thumb_worker(void *arg)            /* img.px stays NULL if it does not decode */
 {
     job *j = arg;
     int64_t t0 = capk_now_ns();
@@ -189,28 +186,22 @@ static void *thumb_worker(void *arg)            /* img.px stays NULL if it does 
     if (data) capk_image_decode(data, size, j->side, j->side, &j->img);
     free(data);
     j->ms = (int)((capk_now_ns() - t0) / 1000000);
-    if (write(done_pipe[1], &j, sizeof j) != (ssize_t)sizeof j) LOGE("view: cannot hand back a preview");
-    return NULL;
 }
 
-static int on_thumb(int fd, int events, void *data)
+static void on_thumb(void *data)
 {
-    (void)events; (void)data;
-    job *j;
-    while (read(fd, &j, sizeof j) == (ssize_t)sizeof j) {
-        jobs--;
-        thumb *t = find_thumb(j->path);
-        if (t && t->state == THUMB_LOADING) {
-            t->state = j->img.px ? THUMB_READY : THUMB_FAILED;
-            t->img = j->img;
-            LOGI("view: preview of %s %dx%d in %d ms", strrchr(j->path, '/') + 1, t->img.w, t->img.h, j->ms);
-        } else {
-            capk_image_free(&j->img);           /* forgotten meanwhile */
-        }
-        free(j);
-        if (kept.browsing) capk_redraw(app);
+    job *j = data;
+    jobs--;
+    thumb *t = find_thumb(j->path);
+    if (t && t->state == THUMB_LOADING) {
+        t->state = j->img.px ? THUMB_READY : THUMB_FAILED;
+        t->img = j->img;
+        LOGI("view: preview of %s %dx%d in %d ms", strrchr(j->path, '/') + 1, t->img.w, t->img.h, j->ms);
+    } else {
+        capk_image_free(&j->img);           /* forgotten meanwhile */
     }
-    return 1;
+    free(j);
+    if (kept.browsing) capk_redraw(app);
 }
 
 /* the preview of the image at path, started if it is new; NULL while too many are under way */
@@ -218,7 +209,7 @@ static thumb *get_thumb(capk_app *a, const char *path)
 {
     thumb *t = find_thumb(path);
     if (!t) {
-        if (jobs >= N_JOBS || done_pipe[1] < 0) return NULL;
+        if (jobs >= N_JOBS) return NULL;
         for (int i = 0; i < N_THUMBS; i++)      /* a free one (used 0), or the oldest */
             if (thumbs[i].state != THUMB_LOADING && (!t || thumbs[i].used < t->used)) t = &thumbs[i];
         job *j = calloc(1, sizeof *j);
@@ -227,9 +218,7 @@ static thumb *get_thumb(capk_app *a, const char *path)
         snprintf(t->path, sizeof t->path, "%s", path);
         snprintf(j->path, sizeof j->path, "%s", path);
         j->side = thumb_side(a);
-        pthread_t id;
-        if (pthread_create(&id, NULL, thumb_worker, j) == 0) {
-            pthread_detach(id);
+        if (!capk_thread(thumb_worker, on_thumb, j)) {
             t->state = THUMB_LOADING;
             jobs++;
         } else {
@@ -432,11 +421,6 @@ static int fitted(void) { return kept.zoom < 1.001f; }
 void app_init(capk_app *a)
 {
     app = a;
-    if (done_pipe[0] < 0 && pipe2(done_pipe, O_CLOEXEC) == 0) {     /* once per process */
-        fcntl(done_pipe[0], F_SETFL, O_NONBLOCK);
-        ALooper_addFd(ALooper_forThread(), done_pipe[0], ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT,
-                      on_thumb, NULL);
-    }
     capk_keep(a, &kept, sizeof kept);
     kept.folder[sizeof kept.folder - 1] = kept.dir[sizeof kept.dir - 1] = 0;
     kept.file[sizeof kept.file - 1] = 0;

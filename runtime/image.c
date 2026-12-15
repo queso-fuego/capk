@@ -3,11 +3,8 @@
    never decodes does not link libjnigraphics. */
 #include "capk.h"
 #include <android/imagedecoder.h>
-#include <android/looper.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/timerfd.h>
-#include <unistd.h>
 
 #define MAX_SIDE 16384               /* larger sides are refused: 1 GiB of pixels at most */
 
@@ -98,7 +95,7 @@ struct capk_anim {
     AImageDecoderFrameInfo *info;
     int32_t repeat, plays, frame;   /* plays: times through the last frame */
     int64_t due;                    /* CLOCK_MONOTONIC ns: when the next frame is */
-    int timer;                      /* a timerfd for due, on the main looper; -1 */
+    capk_timer timer;               /* for due */
 };
 
 /* how long the current frame shows. As browsers do, a GIF's 0 or 10 ms means 100 ms. */
@@ -109,29 +106,17 @@ static int64_t duration(capk_anim *m)
     return ns > 10000000 ? ns : 100000000;
 }
 
-static int on_timer(int fd, int events, void *data)
-{
-    (void)events;
-    capk_anim *m = data;
-    uint64_t n;
-    if (read(fd, &n, sizeof n) == (ssize_t)sizeof n) capk_redraw(m->a);
-    return 1;
-}
+static void on_timer(void *data) { capk_redraw(((capk_anim *)data)->a); }
 
 static void arm(capk_anim *m)
 {
-    struct itimerspec it = { { 0, 0 }, { (time_t)(m->due / 1000000000), (long)(m->due % 1000000000) } };
-    if (m->timer >= 0 && timerfd_settime(m->timer, TFD_TIMER_ABSTIME, &it, NULL))
-        LOGE("image: timerfd_settime failed");
+    int64_t ns = m->due - capk_now_ns();
+    capk_timer_start(&m->timer, ns > 0 ? (int)((ns + 999999) / 1000000) : 0, on_timer, m);
 }
 
 static void stop(capk_anim *m)                  /* the last frame stays */
 {
-    if (m->timer >= 0) {
-        ALooper_removeFd(ALooper_forThread(), m->timer);
-        close(m->timer);
-        m->timer = -1;
-    }
+    capk_timer_free(&m->timer);
     AImageDecoderFrameInfo_delete(m->info);
     m->info = NULL;
     AImageDecoder_delete(m->d);
@@ -148,7 +133,6 @@ capk_anim *capk_anim_open(capk_app *a, const void *data, size_t size, int max_w,
     memcpy(copy, data, size);
     m->a = a;
     m->data = copy;
-    m->timer = -1;
     if (open_decoder(copy, size, max_w, max_h, &m->d, &m->img) || decode_frame(m->d, &m->img)) {
         capk_anim_close(m);
         return NULL;
@@ -156,10 +140,7 @@ capk_anim *capk_anim_open(capk_app *a, const void *data, size_t size, int max_w,
     if (!AImageDecoder_isAnimated(m->d)) { stop(m); return m; }
     m->repeat = AImageDecoder_getRepeatCount(m->d);
     m->info = AImageDecoderFrameInfo_create();
-    m->timer = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
-    if (!m->info || m->timer < 0) { LOGE("image: cannot animate"); stop(m); return m; }
-    ALooper_addFd(ALooper_forThread(), m->timer, ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT,
-                  on_timer, m);
+    if (!m->info) { LOGE("image: cannot animate"); stop(m); return m; }
     m->due = capk_now_ns() + duration(m);
     arm(m);
     return m;

@@ -78,7 +78,25 @@ void        capk_set_theme(capk_app *a, int theme);   /* past DARK: AUTO again *
 /* on=1: call app_draw once per vsync (via AChoreographer) while resumed with a window.
    on=0: back to on-demand drawing. Safe to call from app_draw. */
 void capk_animate(capk_app *a, int on);
-int64_t capk_now_ns(void);      /* CLOCK_MONOTONIC in nanoseconds, as frame_ns; from any thread (runtime/loop.c) */
+
+/* threads, timers and the clock (runtime/loop.c). Drawing, input and every callback run on the
+   main thread, so what takes longer than a frame belongs on another one.
+   capk_thread: work(data) on a thread of its own, then done(data) on the main thread, so what
+   data points to is handed over, with no lock needed. -1: no thread, and neither is called.
+   capk_post: fn(data) on the main thread, in the order posted: for work to hand over results as
+   they come, before done. Any thread may call it, once the main thread has called either. -1: fn
+   is not called. */
+typedef void capk_call(void *data);
+int  capk_thread(capk_call *work, capk_call *done, void *data);
+int  capk_post(capk_call *fn, void *data);
+/* fn(data) on the main thread once, ms milliseconds from now; t->on until then. Starting it again
+   starts over. A timer is all 0 at first, stays where it is in memory, and can be used again and
+   again; capk_timer_free before its memory goes. Main thread only. -1: it will not fire. */
+typedef struct { int made, fd, on; capk_call *fn; void *data; } capk_timer;
+int  capk_timer_start(capk_timer *t, int ms, capk_call *fn, void *data);
+void capk_timer_stop(capk_timer *t);
+void capk_timer_free(capk_timer *t);
+int64_t capk_now_ns(void);              /* CLOCK_MONOTONIC in nanoseconds, as frame_ns; on any thread */
 
 /* drawing helpers */
 void capk_clear(capk_canvas *c, uint32_t color);

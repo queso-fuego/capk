@@ -11,8 +11,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <sys/timerfd.h>
-#include <android/looper.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -51,7 +49,8 @@ static int scrolled;                    /* it went up or down first, so that the
 static int pinching;                    /* two fingers zoom */
 static int moving;                      /* sliding or flying on by itself */
 static int slider = -1;                 /* the slider's permille while a finger is on it */
-static int tap_fd = -1, tap_x, tap_y;   /* a tap on a PDF waits: it may be the first of two */
+static capk_timer tap_wait;             /* a tap on a PDF waits: it may be the first of two */
+static int tap_x, tap_y;
 static int sure;                        /* DELETE COPY was tapped once */
 
 /* ------------------------------------------------------------------ colors and boxes */
@@ -834,37 +833,25 @@ static void tap_page(capk_app *a, float x, float y)
     else show_bars(a, 1);
 }
 
-static int on_tap(int fd, int events, void *data)               /* no second tap came */
+static void on_tap(void *data)                  /* no second tap came */
 {
-    (void)events; (void)data;
-    uint64_t n;
-    if (read(fd, &n, sizeof n) == (ssize_t)sizeof n && in_book() && now->pdf && !listing())
-        tap_page(app, (float)tap_x, (float)tap_y);
-    return 1;
-}
-
-static void wait_tap(int ms)
-{
-    struct itimerspec it = { { 0, 0 }, { 0, (long)ms * 1000000 } };
-    timerfd_settime(tap_fd, 0, &it, NULL);
+    (void)data;
+    if (in_book() && now->pdf && !listing()) tap_page(app, (float)tap_x, (float)tap_y);
 }
 
 static void tap_pdf(capk_app *a, float x, float y)
 {
-    struct itimerspec left;
-    int near = abs((int)x - tap_x) < capk_dp(a, 40) && abs((int)y - tap_y) < capk_dp(a, 40);
-    timerfd_gettime(tap_fd, &left);
-    if (left.it_value.tv_nsec && near) {
-        wait_tap(0);
+    if (tap_wait.on && abs((int)x - tap_x) < capk_dp(a, 40) && abs((int)y - tap_y) < capk_dp(a, 40)) {
+        capk_timer_stop(&tap_wait);
         pdfview_zoom(pdfview_zoomed() > 1.2f ? 0 : 2.5f, x, y);         /* 0: until it fits */
         capk_redraw(a);
         return;
     }
     int turns = paged() && !zoomed() && side_of(a, x);          /* at once, as that is done often */
-    if (bars || panel == LOOK || turns || tap_fd < 0) { tap_page(a, x, y); return; }
+    if (bars || panel == LOOK || turns) { tap_page(a, x, y); return; }
     tap_x = (int)x;
     tap_y = (int)y;
-    wait_tap(280);
+    if (capk_timer_start(&tap_wait, 280, on_tap, NULL)) tap_page(a, x, y);
 }
 
 static void press_library(capk_app *a, float x, float y)        /* the bars, of both list screens */
@@ -1154,9 +1141,6 @@ void app_init(capk_app *a)
         loaded = 1;
         load_fonts();
         library_load(a);
-        tap_fd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
-        if (tap_fd >= 0)
-            ALooper_addFd(ALooper_forThread(), tap_fd, ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, on_tap, NULL);
     } else if (now) {                           /* a second activity: one book at a time */
         close_book(a);
     }

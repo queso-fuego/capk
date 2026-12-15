@@ -30,6 +30,7 @@ int ALooper_addFd(ALooper *l, int fd, int ident, int events, ALooper_callbackFun
     loop_fd = fd; loop_cb = cb; loop_data = data;
     return 1;
 }
+int ALooper_removeFd(ALooper *l, int fd) { (void)l; (void)fd; return 1; }
 int __android_log_print(int prio, const char *tag, const char *fmt, ...)
 {
     (void)prio; (void)tag; (void)fmt;          /* net.c logs each failure; the test checks them */

@@ -18,7 +18,6 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#define LOOPER_ID_NET 5
 #define TIMEOUT_MS 15000                  /* to connect, and between bytes received */
 #define MAX_RESPONSE (16 << 20)
 
@@ -37,7 +36,6 @@ typedef struct job {
     capk_http_response r;
 } job;
 
-static int done_pipe[2] = { -1, -1 };
 
 __attribute__((format(printf, 2, 3)))
 static void fail(job *j, const char *fmt, ...)
@@ -242,7 +240,7 @@ static void parse_response(job *j)
     j->r.size = j->size - (size_t)(end + skip - d);
 }
 
-static void *worker(void *arg)
+static void worker(void *arg)
 {
     job *j = arg;
     if (j->https) {
@@ -261,62 +259,44 @@ static void *worker(void *arg)
             close(fd);
         }
     }
-    if (write(done_pipe[1], &j, sizeof j) != (ssize_t)sizeof j)
-        LOGE("http: cannot hand back the response to %s", j->url);
-    return NULL;
 }
 
-static int on_done(int fd, int events, void *data)
+static void on_done(void *data)
 {
-    (void)events; (void)data;
-    job *j;
-    while (read(fd, &j, sizeof j) == (ssize_t)sizeof j) {
-        if (j->error[0]) {
-            j->r.status = 0;
-            j->r.error = j->error;
-            j->r.headers = j->r.body = "";
-            j->r.size = 0;
-            j->r.tls = NULL;
-            LOGE("http: %s: %s", j->url, j->error);
-        }
-        j->r.url = j->url;
-        j->r.ms = (int)((capk_now_ns() - j->start_ns) / 1000000);
-        if (!j->error[0])
-            LOGI("http: %s: %d, %zu bytes in %d ms%s%s", j->url, j->r.status, j->r.size, j->r.ms,
-                 j->r.tls ? ", " : "", j->r.tls ? j->r.tls : "");
-        j->fn(j->app, j->user, &j->r);
-        free(j->url); free(j->host); free(j->port); free(j->path); free(j->data);
-        free(j);
+    job *j = data;
+    if (j->error[0]) {
+        j->r.status = 0;
+        j->r.error = j->error;
+        j->r.headers = j->r.body = "";
+        j->r.size = 0;
+        j->r.tls = NULL;
+        LOGE("http: %s: %s", j->url, j->error);
     }
-    return 1;
+    j->r.url = j->url;
+    j->r.ms = (int)((capk_now_ns() - j->start_ns) / 1000000);
+    if (!j->error[0])
+        LOGI("http: %s: %d, %zu bytes in %d ms%s%s", j->url, j->r.status, j->r.size, j->r.ms,
+             j->r.tls ? ", " : "", j->r.tls ? j->r.tls : "");
+    j->fn(j->app, j->user, &j->r);
+    free(j->url); free(j->host); free(j->port); free(j->path); free(j->data);
+    free(j);
 }
 
 int capk_http_get(capk_app *a, const char *url, capk_http_fn *fn, void *user)
 {
-    if (done_pipe[0] < 0) {
-        if (pipe2(done_pipe, O_CLOEXEC) < 0) { LOGE("http: no pipe: %s", strerror(errno)); return -1; }
-        fcntl(done_pipe[0], F_SETFL, O_NONBLOCK);
-        ALooper_addFd(ALooper_forThread(), done_pipe[0], LOOPER_ID_NET, ALOOPER_EVENT_INPUT,
-                      on_done, NULL);
-    }
     job *j = calloc(1, sizeof *j);
     if (!j || !(j->url = strdup(url))) { free(j); LOGE("http: out of memory"); return -1; }
     j->app = a;
     j->fn = fn;
     j->user = user;
     j->start_ns = capk_now_ns();
-    pthread_t t;
     if (!parse_url(j) && j->https && capk__java_ready(a))
         fail(j, "https needs Java, and there is none");
-    if (j->error[0]) {                                  /* answer through the pipe all the same */
-        if (write(done_pipe[1], &j, sizeof j) == (ssize_t)sizeof j) return 0;
-    } else if (pthread_create(&t, NULL, worker, j) == 0) {
-        pthread_detach(t);
-        return 0;
-    } else {
+    if (!j->error[0]) {
+        if (!capk_thread(worker, on_done, j)) return 0;
         fail(j, "cannot start a thread");
-        if (write(done_pipe[1], &j, sizeof j) == (ssize_t)sizeof j) return 0;
     }
+    if (!capk_post(on_done, j)) return 0;               /* an answer too, after this returns */
     free(j->url); free(j->host); free(j->port); free(j->path); free(j);
     return -1;
 }

@@ -1,19 +1,15 @@
 /* capk PDF: Android's PdfRenderer (by JNI, in jni.c) on a thread of its own, the only one to
- * touch it. The main thread sends it commands through a pipe and gets events back through
- * another, which its ALooper watches: pointers, whose memory goes with them. Closing the command
- * pipe ends the thread, and its last event frees the rest. */
+ * touch it. The main thread sends it commands through a pipe, and it posts events back (capk_post):
+ * pointers, whose memory goes with them. Closing the pipe ends the thread. */
 #include "capk.h"
-#include <android/looper.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
-#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
-#define LOOPER_ID_PDF 7
 #define MAX_WANT 16
 #define MEASURE 32                      /* pages in one event, at most; fewer if a command waits */
 #define MAX_PIXELS (64 << 20)
@@ -35,7 +31,6 @@ typedef struct {                        /* a command: what to draw, or what to l
     capk_pdf_view want[MAX_WANT];
 } command;
 
-enum { GONE = 100 };                    /* the thread's last event */
 typedef struct {
     capk_pdf *pdf;
     int what, page, n, find, ms;
@@ -58,12 +53,9 @@ typedef struct {                        /* the thread's */
     int find, first, searched;          /* from page first, searched pages so far */
 } worker;
 
-static int done_pipe[2] = { -1, -1 };
+static void on_event(void *data);
+static void post(event *e) { capk_post(on_event, e); }
 
-static void post(event *e)
-{
-    if (write(done_pipe[1], &e, sizeof e) != (ssize_t)sizeof e) LOGE("pdf: cannot hand back a result");
-}
 static event *new_event(worker *w, int what)
 {
     event *e = calloc(1, sizeof *e);
@@ -161,12 +153,12 @@ static void search(worker *w)
     if (e) { e->find = w->find; post(e); }
 }
 
-static void *work(void *arg)
+static void work(void *arg)
 {
     worker *w = arg;
-    event *gone = new_event(w, GONE), *e = new_event(w, CAPK_PDF_READY);
+    event *e = new_event(w, CAPK_PDF_READY);
     char err[120] = "out of memory";
-    if (e && gone) w->r = capk__pdf_open(w->fd, &w->pages, err, sizeof err);
+    if (e) w->r = capk__pdf_open(w->fd, &w->pages, err, sizeof err);
     else close(w->fd);
     if (e) {
         if (w->r && w->pages > 0) {
@@ -190,51 +182,48 @@ static void *work(void *arg)
     if (w->r) capk__pdf_close(w->r);
     close(w->cmd);
     free(w->text);
-    free(w);
-    if (gone) post(gone);
-    return NULL;
 }
 
-static int on_event(int fd, int events, void *data)
+static void gone(void *data)                            /* the thread is, and no event is on its way */
 {
-    (void)events; (void)data;
-    event *e;
-    while (read(fd, &e, sizeof e) == (ssize_t)sizeof e) {
-        capk_pdf *p = e->pdf;
-        capk_pdf_event out = { e->what, e->error[0] ? e->error : NULL, e->view, &e->img, e->page, e->n, e->box };
-        int tell = p->fn != NULL;
-        if (e->what == CAPK_PDF_READY) {
-            p->pages = 0;
-            p->size = calloc((size_t)e->n, sizeof *p->size);
-            float w = e->size && (*e->size)[0] > 0 ? (*e->size)[0] : 612, h = e->size && (*e->size)[1] > 0 ? (*e->size)[1] : 792;
-            if (p->size) p->pages = e->n;
-            for (int i = 0; i < p->pages; i++) { p->size[i][0] = w; p->size[i][1] = h; }
-            if (!p->size) { out.what = CAPK_PDF_FAILED; out.error = "out of memory"; }
-            LOGI("pdf: %d pages, the first %gx%g points", p->pages, (double)w, (double)h);
-        } else if (e->what == CAPK_PDF_FAILED) {
-            LOGE("pdf: does not open: %s", e->error);
-        } else if (e->what == CAPK_PDF_SIZES) {
-            for (int i = 0; i < e->n && e->page + i < p->pages; i++)
-                if (e->size[i][0] > 0 && e->size[i][1] > 0) memcpy(p->size[e->page + i], e->size[i], sizeof *e->size);
-            if (e->page + e->n >= p->pages) LOGI("pdf: all %d pages measured", p->pages);
-        } else if (e->what == CAPK_PDF_DRAWN) {
-            p->got++;
-            LOGI("pdf: page %d drawn %dx%d of %dx%d in %d ms%s", e->view.page + 1, e->view.w, e->view.h, e->view.pw,
-                 e->view.ph, e->ms, e->img.px ? "" : ": failed");
-        } else if (e->what == GONE) {
-            free(p->size);
-            free(p);
-            tell = 0;
-        } else if (e->find != p->find) {
-            tell = 0;                                   /* of an earlier search */
-        }
-        if (tell) p->fn(p->app, p->user, &out);
-        free(e->img.px);
-        free(e->size);
-        free(e->box);
-        free(e);
+    worker *w = data;
+    free(w->pdf->size);
+    free(w->pdf);
+    free(w);
+}
+
+static void on_event(void *data)
+{
+    event *e = data;
+    capk_pdf *p = e->pdf;
+    capk_pdf_event out = { e->what, e->error[0] ? e->error : NULL, e->view, &e->img, e->page, e->n, e->box };
+    int tell = p->fn != NULL;
+    if (e->what == CAPK_PDF_READY) {
+        p->pages = 0;
+        p->size = calloc((size_t)e->n, sizeof *p->size);
+        float w = e->size && (*e->size)[0] > 0 ? (*e->size)[0] : 612, h = e->size && (*e->size)[1] > 0 ? (*e->size)[1] : 792;
+        if (p->size) p->pages = e->n;
+        for (int i = 0; i < p->pages; i++) { p->size[i][0] = w; p->size[i][1] = h; }
+        if (!p->size) { out.what = CAPK_PDF_FAILED; out.error = "out of memory"; }
+        LOGI("pdf: %d pages, the first %gx%g points", p->pages, (double)w, (double)h);
+    } else if (e->what == CAPK_PDF_FAILED) {
+        LOGE("pdf: does not open: %s", e->error);
+    } else if (e->what == CAPK_PDF_SIZES) {
+        for (int i = 0; i < e->n && e->page + i < p->pages; i++)
+            if (e->size[i][0] > 0 && e->size[i][1] > 0) memcpy(p->size[e->page + i], e->size[i], sizeof *e->size);
+        if (e->page + e->n >= p->pages) LOGI("pdf: all %d pages measured", p->pages);
+    } else if (e->what == CAPK_PDF_DRAWN) {
+        p->got++;
+        LOGI("pdf: page %d drawn %dx%d of %dx%d in %d ms%s", e->view.page + 1, e->view.w, e->view.h, e->view.pw,
+             e->view.ph, e->ms, e->img.px ? "" : ": failed");
+    } else if (e->find != p->find) {
+        tell = 0;                                   /* of an earlier search */
     }
-    return 1;
+    if (tell) p->fn(p->app, p->user, &out);
+    free(e->img.px);
+    free(e->size);
+    free(e->box);
+    free(e);
 }
 
 capk_pdf *capk_pdf_open(capk_app *a, int fd, capk_pdf_fn *fn, void *user)
@@ -242,18 +231,12 @@ capk_pdf *capk_pdf_open(capk_app *a, int fd, capk_pdf_fn *fn, void *user)
     int cmd[2] = { -1, -1 };
     capk_pdf *p = calloc(1, sizeof *p);
     worker *w = calloc(1, sizeof *w);
-    if (done_pipe[0] < 0 && pipe2(done_pipe, O_CLOEXEC) == 0) {
-        fcntl(done_pipe[0], F_SETFL, O_NONBLOCK);
-        ALooper_addFd(ALooper_forThread(), done_pipe[0], LOOPER_ID_PDF, ALOOPER_EVENT_INPUT, on_event, NULL);
-    }
-    pthread_t t;
-    if (!p || !w || done_pipe[0] < 0 || capk__java_ready(a) || pipe2(cmd, O_CLOEXEC)) goto bad;
+    if (!p || !w || capk__java_ready(a) || pipe2(cmd, O_CLOEXEC)) goto bad;
     *p = (capk_pdf){ .app = a, .fn = fn, .user = user, .cmd = cmd[1] };
     w->pdf = p;
     w->fd = fd;
     w->cmd = cmd[0];
-    if (pthread_create(&t, NULL, work, w)) goto bad;
-    pthread_detach(t);
+    if (capk_thread(work, gone, w)) goto bad;
     return p;
 bad:
     LOGE("pdf: cannot start its thread");

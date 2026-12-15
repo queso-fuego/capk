@@ -8,12 +8,10 @@
  * hardware one. All the notes are in one file, notes.txt, saved a second after a change and
  * whenever a note or the app is left. */
 #include "capk.h"
-#include <android/looper.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/timerfd.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -39,7 +37,8 @@ static struct {                         /* survives a restart: see capk_keep */
 
 static capk_app *app;
 static capk_font *font;                 /* NULL: no TrueType font, the 5x7 one instead */
-static int dirty, save_fd = -1;
+static int dirty;
+static capk_timer save_timer;
 static int follow;                      /* the next draw scrolls to the cursor */
 
 /* ------------------------------------------------------------------ the notes */
@@ -169,23 +168,12 @@ static void load(capk_app *a)
     LOGI("notes: loaded %d", nnotes);
 }
 
-static void save_in(int seconds)
-{
-    struct itimerspec it = { { 0, 0 }, { seconds, 0 } };
-    timerfd_settime(save_fd, 0, &it, NULL);
-}
-static int on_save(int fd, int events, void *data)
-{
-    (void)events; (void)data;
-    uint64_t n;
-    if (read(fd, &n, sizeof n) == (ssize_t)sizeof n) save(app);
-    return 1;
-}
+static void on_save(void *data) { (void)data; save(app); }
 
 static void changed(capk_app *a)        /* saved a second after the first change */
 {
     if (kept.open >= 0) notes[kept.open].edited = time(NULL);
-    if (!dirty) save_in(1);
+    if (!dirty) capk_timer_start(&save_timer, 1000, on_save, NULL);
     dirty = 1;
     capk_redraw(a);
 }
@@ -581,10 +569,9 @@ void app_init(capk_app *a)
 {
     app = a;
     capk_keep(a, &kept, sizeof kept);
-    if (save_fd < 0) {                          /* once per process: the notes stay in memory */
-        save_fd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
-        ALooper_addFd(ALooper_forThread(), save_fd, ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT,
-                      on_save, NULL);
+    static int loaded;
+    if (!loaded) {                              /* once per process: the notes stay in memory */
+        loaded = 1;
         font = capk_font_system("sans-serif");
         load(a);
     }

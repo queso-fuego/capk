@@ -1,14 +1,11 @@
 #include "library.h"
 #include "epub.h"
-#include <android/looper.h>
 #include <dirent.h>
 #include <fcntl.h>
-#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/timerfd.h>
 #include <unistd.h>
 
 #define FILE_NAME "library.txt"
@@ -19,7 +16,8 @@ book **books;
 int nbooks;
 settings look_of = { 0, 18, 1, 0 };
 
-static int dirty, save_fd = -1;
+static int dirty;
+static capk_timer save_timer;
 static capk_app *app;
 
 int is_book(const char *name)
@@ -233,31 +231,18 @@ void library_load(capk_app *a)
     LOGI("read: %d books remembered", nbooks);
 }
 
-static int on_save(int fd, int events, void *data)
-{
-    (void)events; (void)data;
-    uint64_t n;
-    if (read(fd, &n, sizeof n) == (ssize_t)sizeof n) library_save(app);
-    return 1;
-}
-
+static void on_save(void *data) { (void)data; library_save(app); }
 void library_changed(void)              /* saved once nothing changes for two seconds */
 {
     dirty = 1;
-    if (save_fd < 0) {
-        save_fd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
-        if (save_fd < 0) return;
-        ALooper_addFd(ALooper_forThread(), save_fd, ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, on_save, NULL);
-    }
-    struct itimerspec it = { { 0, 0 }, { 2, 0 } };
-    timerfd_settime(save_fd, 0, &it, NULL);
+    capk_timer_start(&save_timer, 2000, on_save, NULL);
 }
 
 /* ------------------------------------------------------------------ looking for books */
 
 typedef struct { char *path, *title, *author; int64_t size; int pdf; } found;
 typedef struct { found *f; int n, cap, folders, ms; } search;
-static int scan_pipe[2] = { -1, -1 }, scanning;
+static int scanning;
 static void (*on_change)(capk_app *a);
 
 static int64_t file_size(const char *path)
@@ -297,7 +282,7 @@ static void look_in(search *s, char *path, size_t len, int depth)
     closedir(d);
 }
 
-static void *scan_work(void *arg)
+static void scan_work(void *arg)
 {
     search *s = arg;
     int64_t t0 = capk_now_ns();
@@ -312,8 +297,6 @@ static void *scan_work(void *arg)
         epub_close(e);
     }
     s->ms = (int)((capk_now_ns() - t0) / 1000000);
-    if (write(scan_pipe[1], &s, sizeof s) != (ssize_t)sizeof s) LOGE("read: cannot hand back the books found");
-    return NULL;
 }
 
 static void take(const found *f)
@@ -336,30 +319,26 @@ static void take(const found *f)
     if (f->title && f->author) library_name(b, f->title, f->author);
 }
 
-static int on_scan(int fd, int events, void *data)
+static void on_scan(void *data)
 {
-    (void)events; (void)data;
-    search *s;
-    while (read(fd, &s, sizeof s) == (ssize_t)sizeof s) {
-        scanning = 0;
-        for (int i = 0; i < nbooks; i++) books[i]->here = books[i]->read && access(books[i]->path, R_OK) == 0;
-        for (int i = 0; i < s->n; i++) {
-            if (s->f[i].path) take(&s->f[i]);
-            free(s->f[i].path); free(s->f[i].title); free(s->f[i].author);
-        }
-        int n = 0;                              /* what is gone and was never read is forgotten */
-        for (int i = 0; i < nbooks; i++) {
-            if (books[i]->here || books[i]->read) books[n++] = books[i];
-            else free_book(books[i]);
-        }
-        nbooks = n;
-        library_sort();
-        LOGI("read: found %d books in %d folders, in %d ms", s->n, s->folders, s->ms);
-        free(s->f);
-        free(s);
-        if (on_change) on_change(app);
+    search *s = data;
+    scanning = 0;
+    for (int i = 0; i < nbooks; i++) books[i]->here = books[i]->read && access(books[i]->path, R_OK) == 0;
+    for (int i = 0; i < s->n; i++) {
+        if (s->f[i].path) take(&s->f[i]);
+        free(s->f[i].path); free(s->f[i].title); free(s->f[i].author);
     }
-    return 1;
+    int n = 0;                              /* what is gone and was never read is forgotten */
+    for (int i = 0; i < nbooks; i++) {
+        if (books[i]->here || books[i]->read) books[n++] = books[i];
+        else free_book(books[i]);
+    }
+    nbooks = n;
+    library_sort();
+    LOGI("read: found %d books in %d folders, in %d ms", s->n, s->folders, s->ms);
+    free(s->f);
+    free(s);
+    if (on_change) on_change(app);
 }
 
 void library_scan(capk_app *a, void (*changed)(capk_app *a))
@@ -367,15 +346,8 @@ void library_scan(capk_app *a, void (*changed)(capk_app *a))
     app = a;
     on_change = changed;
     if (scanning) return;
-    if (scan_pipe[0] < 0) {
-        if (pipe2(scan_pipe, O_CLOEXEC) < 0) return;
-        fcntl(scan_pipe[0], F_SETFL, O_NONBLOCK);
-        ALooper_addFd(ALooper_forThread(), scan_pipe[0], ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, on_scan, NULL);
-    }
     search *s = calloc(1, sizeof *s);
-    pthread_t t;
-    if (!s || pthread_create(&t, NULL, scan_work, s)) { free(s); return; }
-    pthread_detach(t);
+    if (!s || capk_thread(scan_work, on_scan, s)) { free(s); return; }
     scanning = 1;
 }
 int library_scanning(void) { return scanning; }
