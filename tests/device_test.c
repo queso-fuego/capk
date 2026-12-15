@@ -715,7 +715,7 @@ static void test_rotation(void)
 {
     static const char *const apps[] = { "hello", "bounce", "paint", "tilt", "keys", "pad",
                                          "fetch", "devinfo", "timer", "calc", "snake", "tuner",
-                                         "view", "camera", "fonts", "gltests" };
+                                         "view", "camera", "fonts", "gltests", "notes" };
     char *was = out(NULL, "shell wm user-rotation");               /* "lock 0" or "free" */
     was[strcspn(was, "\r\n")] = 0;
     sh("shell wm user-rotation lock 0");
@@ -1298,6 +1298,61 @@ static void test_pad(void)
     finish();
 }
 
+/* notes.txt holds text (or with want 0 does not), within the second or so a save takes */
+static int noted(const char *text, int want)
+{
+    for (int t = 0; t < 4000; t += 400) {
+        char *file = out(NULL, "shell run-as org.capk.notes cat files/notes.txt");
+        int has = strstr(file, text) != NULL;
+        free(file);
+        if (has == want) return 1;
+        msleep(400);
+    }
+    return 0;
+}
+
+/* Works on a list of its own, deleted at the end: the phone's owner may keep notes in the app,
+   so its data is not cleared. A new note is the first, so "To do" is the test's. */
+static void test_notes(void)
+{
+    screen s;
+    if (start("notes", &s)) return;
+    CHECK(press("+ TODO LIST"), "no + TODO LIST button");
+    msleep(1000);
+    sh("shell input text capk%%sone");
+    sh("shell input keyevent ENTER");
+    sh("shell input text capk%%stwo");
+    sh("shell input keyevent ENTER ENTER");          /* on an empty todo: the list ends */
+    sh("shell input text after");
+    CHECK(noted("To do\n[ ] capk one\n[ ] capk two\nafter\n", 1), "the list typed is not saved");
+    sh("logcat -c");
+    CHECK(press("TICK 1") && wait_log("notes: 1 of 2 done", 3000), "a tap does not tick a todo");
+    CHECK(press("TODO") && noted("\n[ ] after\n", 1), "TODO does not give the line a box");
+    sh("shell input keyevent MOVE_HOME DEL");
+    CHECK(noted("\nafter\n", 1), "backspace at a todo's start does not take its box away");
+    /* a tap at the end of the first todo puts the cursor there */
+    box b;
+    CHECK(!list(&s) && button(&s, "TICK 1", &b), "no box on the first todo");
+    tap(s.w - dp(&s, 40), b.y + b.h / 2);
+    msleep(800);
+    sh("shell input text ZZ");
+    CHECK(noted("[x] capk oneZZ\n[ ] capk two\n", 1), "a tap does not place the cursor");
+    restart(&s);
+    CHECK(button(&s, "LIST", &b) && button(&s, "TICK 2", &b), "the open note is not kept");
+    CHECK(press("DELETE") && noted("capk oneZZ", 0), "DELETE does not delete");
+    CHECK(press("UNDO") && noted("capk oneZZ", 1), "UNDO does not bring it back");
+    CHECK(press("To do") && button_now("TICK 2"), "a tap in the list does not open the note");
+    CHECK(press("DELETE") && noted("capk oneZZ", 0), "DELETE after UNDO does not delete");
+    /* a note with nothing written in it is not kept */
+    char *before = out(NULL, "shell run-as org.capk.notes cat files/notes.txt");
+    CHECK(press("+ NOTE") && press("LIST"), "no + NOTE or LIST button");
+    msleep(500);
+    char *after = out(NULL, "shell run-as org.capk.notes cat files/notes.txt");
+    CHECK(!strcmp(before, after), "an empty note is kept");
+    free(before); free(after);
+    finish();
+}
+
 /* how many different colors r has: anti-aliased text has many */
 static int colors(const shot *s, box r)
 {
@@ -1736,6 +1791,7 @@ int main(int argc, char **argv)
         { "devinfo", test_devinfo }, { "timer", test_timer }, { "calc", test_calc },
         { "snake", test_snake }, { "tuner", test_tuner }, { "view", test_view },
         { "camera", test_camera }, { "fonts", test_fonts }, { "gltests", test_gltests },
+        { "notes", test_notes },
         { "sound", test_sound }, { "rotation", test_rotation },
     };
     asked = argv + 2;

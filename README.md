@@ -146,6 +146,15 @@ STOP holds it still. It draws into a 4x multisampled framebuffer, for smooth edg
 
 ![gltests](docs/gltests.png)
 
+`apps/notes` keeps notes and todo lists. A note is plain text; a line starting with `[ ]` or
+`[x]` is a todo, shown with a box that a tap ticks, so one note can hold both. TODO gives the
+cursor's line a box or takes it away, and Enter in a list starts the next todo. The list of
+notes has the last edited first, with how much of each is done and what comes next. DELETE can
+be undone until another note is opened. The text is in the phone's own font, wrapped, with a
+cursor placed by a tap, and everything is saved as it is typed, in one file:
+
+![notes](docs/notes.png)
+
 Each app draws its own launcher icon in C (`icon.c`), at build time:
 
 ![the launcher icons](docs/icons.png)

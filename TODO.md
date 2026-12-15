@@ -128,3 +128,6 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       out in the vertex shader, with bursts where tapped; and a lit torus, cube or trefoil
       knot that turns by itself or with a drag, drawn with 4x multisampling. More scenes can
       come as tabs
+- [x] **notes**: notes and todo lists in plain text, with boxes to tick, a cursor placed by a
+      tap, undo for a deleted note, all in one file saved as it is typed.
+      Not done: selecting text, a search, emoji (the TrueType font has no color glyphs)
