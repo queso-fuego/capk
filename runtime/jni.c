@@ -7,6 +7,7 @@
 #include <android/asset_manager_jni.h>
 #include <android/choreographer.h>
 #include <jni.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,30 +45,6 @@ static int threw(JNIEnv *env, const char *what)
     (*env)->ExceptionClear(env);
     LOGE("JNI: %s failed", what);
     return 1;
-}
-
-/* lookups pass NULL along, so a chain of them needs one check at the end */
-static jclass cls(JNIEnv *env, const char *name)
-{
-    jclass c = J(FindClass, name);
-    return threw(env, name) ? NULL : c;
-}
-static jmethodID method(JNIEnv *env, jclass c, const char *name, const char *sig)
-{
-    if (!c) return NULL;
-    jmethodID m = J(GetMethodID, c, name, sig);
-    return threw(env, name) ? NULL : m;
-}
-static jmethodID static_method(JNIEnv *env, jclass c, const char *name, const char *sig)
-{
-    if (!c) return NULL;
-    jmethodID m = J(GetStaticMethodID, c, name, sig);
-    return threw(env, name) ? NULL : m;
-}
-/* an object's method, by the object's own class */
-static jmethodID method_of(JNIEnv *env, jobject o, const char *name, const char *sig)
-{
-    return o ? method(env, J(GetObjectClass, o), name, sig) : NULL;
 }
 
 static void remember(JNIEnv *env, capk_app *a)
@@ -159,31 +136,203 @@ static char *cstr(JNIEnv *env, jstring js)
     return s;
 }
 
-/* context.getSystemService(name) */
-static jobject service_of(JNIEnv *env, jobject ctx, const char *name)
+/* ------------------------------------------------------------------ runs of calls */
+
+/* A run of calls into Java: once one fails (it threw, or the object to call is NULL), the
+   rest do nothing and return 0 or NULL. So a function makes its calls one after the other,
+   passing on what they return, and looks at ok once, at the end. A call that throws is logged
+   with its stack (threw) and cleared; in a quiet run it is kept in thrown instead, for the
+   caller to say what went wrong. A NULL that a call returns does not stop the run; calling
+   something on it does. */
+typedef struct {
+    JNIEnv *env;
+    int ok, quiet;
+    jthrowable thrown;
+} jrun;
+
+static jrun run(JNIEnv *env)
 {
-    jmethodID get = method_of(env, ctx, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;");
-    jstring n = get ? jstr(env, name) : NULL;
-    if (!n) return NULL;
-    jobject s = J(CallObjectMethod, ctx, get, n);
-    return threw(env, "getSystemService") ? NULL : s;
+    jrun r = { env, 1, 0, NULL };
+    return r;
 }
 
-static jobject service(JNIEnv *env, capk_app *a, const char *name)
+static const jvalue none;
+
+/* 1 if the last call threw: the run has failed */
+static int failed(jrun *r, const char *what)
 {
-    return service_of(env, a->activity->clazz, name);
+    JNIEnv *env = r->env;
+    if (!(*env)->ExceptionCheck(env)) return 0;
+    if (r->quiet) {
+        r->thrown = (*env)->ExceptionOccurred(env);
+        (*env)->ExceptionClear(env);
+    } else {
+        threw(env, what);
+    }
+    r->ok = 0;
+    return 1;
+}
+
+/* the method of class c, or a static one (obj NULL), called with the Call...MethodV that its
+   signature's return type asks for, as CheckJNI (on for debuggable apps) insists */
+static jvalue invoke(jrun *r, jclass c, jobject obj, const char *name, const char *sig, va_list ap)
+{
+    JNIEnv *env = r->env;
+    jmethodID m = obj ? J(GetMethodID, c, name, sig) : J(GetStaticMethodID, c, name, sig);
+    if (failed(r, name)) return none;
+    jvalue v = none;
+#define CALL(T, field) v.field = obj ? J(Call##T##MethodV, obj, m, ap) : J(CallStatic##T##MethodV, c, m, ap)
+    switch (strchr(sig, ')')[1]) {
+    case 'V':
+        if (obj) J(CallVoidMethodV, obj, m, ap);
+        else J(CallStaticVoidMethodV, c, m, ap);
+        break;
+    case 'Z': CALL(Boolean, z); break;
+    case 'B': CALL(Byte, b); break;
+    case 'C': CALL(Char, c); break;
+    case 'S': CALL(Short, s); break;
+    case 'I': CALL(Int, i); break;
+    case 'J': CALL(Long, j); break;
+    case 'F': CALL(Float, f); break;
+    case 'D': CALL(Double, d); break;
+    default: CALL(Object, l); break;
+    }
+#undef CALL
+    return failed(r, name) ? none : v;
+}
+
+/* obj.name(...), by obj's own class */
+static jvalue jcall(jrun *r, jobject obj, const char *name, const char *sig, ...)
+{
+    if (!r->ok || !obj) { r->ok = 0; return none; }
+    JNIEnv *env = r->env;
+    jclass c = J(GetObjectClass, obj);
+    va_list ap;
+    va_start(ap, sig);
+    jvalue v = invoke(r, c, obj, name, sig, ap);
+    va_end(ap);
+    J(DeleteLocalRef, c);
+    return v;
+}
+
+/* the class's static method, cls in JNI's form: "android/widget/Toast" */
+static jvalue jstatic(jrun *r, const char *cls, const char *name, const char *sig, ...)
+{
+    if (!r->ok) return none;
+    JNIEnv *env = r->env;
+    jclass c = J(FindClass, cls);
+    if (failed(r, cls)) return none;
+    va_list ap;
+    va_start(ap, sig);
+    jvalue v = invoke(r, c, NULL, name, sig, ap);
+    va_end(ap);
+    J(DeleteLocalRef, c);
+    return v;
+}
+
+/* new cls(...), sig the constructor's: "(II)V" */
+static jobject jnew(jrun *r, const char *cls, const char *sig, ...)
+{
+    if (!r->ok) return NULL;
+    JNIEnv *env = r->env;
+    jclass c = J(FindClass, cls);
+    if (failed(r, cls)) return NULL;
+    jmethodID m = J(GetMethodID, c, "<init>", sig);
+    jobject o = NULL;
+    if (!failed(r, cls)) {
+        va_list ap;
+        va_start(ap, sig);
+        o = J(NewObjectV, c, m, ap);
+        va_end(ap);
+        if (failed(r, cls)) o = NULL;
+    }
+    J(DeleteLocalRef, c);
+    return o;
+}
+
+/* a method of the class, for a caller that calls it many times itself */
+static jmethodID jmethod(jrun *r, const char *cls, const char *name, const char *sig)
+{
+    if (!r->ok) return NULL;
+    JNIEnv *env = r->env;
+    jclass c = J(FindClass, cls);
+    if (failed(r, cls)) return NULL;
+    jmethodID m = J(GetMethodID, c, name, sig);
+    J(DeleteLocalRef, c);
+    return failed(r, name) ? NULL : m;
+}
+
+/* obj.name, an int field, read or written */
+static jfieldID int_field(jrun *r, jobject obj, const char *name)
+{
+    if (!r->ok || !obj) { r->ok = 0; return NULL; }
+    JNIEnv *env = r->env;
+    jclass c = J(GetObjectClass, obj);
+    jfieldID f = J(GetFieldID, c, name, "I");
+    J(DeleteLocalRef, c);
+    return failed(r, name) ? NULL : f;
+}
+static jint jget_int(jrun *r, jobject obj, const char *name)
+{
+    jfieldID f = int_field(r, obj, name);
+    return f ? (*r->env)->GetIntField(r->env, obj, f) : 0;
+}
+static void jset_int(jrun *r, jobject obj, const char *name, jint value)
+{
+    jfieldID f = int_field(r, obj, name);
+    if (f) (*r->env)->SetIntField(r->env, obj, f, value);
+}
+
+/* the class's static field: type "I" (in .i) or an object's ("Landroid/...;", in .l) */
+static jvalue jstatic_field(jrun *r, const char *cls, const char *name, const char *type)
+{
+    if (!r->ok) return none;
+    JNIEnv *env = r->env;
+    jclass c = J(FindClass, cls);
+    if (failed(r, cls)) return none;
+    jfieldID f = J(GetStaticFieldID, c, name, type);
+    jvalue v = none;
+    if (!failed(r, name)) {
+        if (*type == 'I') v.i = J(GetStaticIntField, c, f);
+        else v.l = J(GetStaticObjectField, c, f);
+    }
+    J(DeleteLocalRef, c);
+    return v;
+}
+
+/* jstr in a run */
+static jstring jtext(jrun *r, const char *s)
+{
+    if (!r->ok) return NULL;
+    jstring js = jstr(r->env, s);
+    if (!js) r->ok = 0;
+    return js;
+}
+
+/* new String[] { s } */
+static jobjectArray jstrings(jrun *r, jstring s)
+{
+    if (!r->ok) return NULL;
+    JNIEnv *env = r->env;
+    jclass c = J(FindClass, "java/lang/String");
+    if (failed(r, "String")) return NULL;
+    jobjectArray a = J(NewObjectArray, 1, c, s);
+    J(DeleteLocalRef, c);
+    return failed(r, "NewObjectArray") ? NULL : a;
+}
+
+/* context.getSystemService(name) */
+static jobject service(jrun *r, jobject ctx, const char *name)
+{
+    return jcall(r, ctx, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;",
+                 jtext(r, name)).l;
 }
 
 /* activity.getWindow().getDecorView() */
-static jobject decor_view(JNIEnv *env, capk_app *a)
+static jobject decor_view(jrun *r, capk_app *a)
 {
-    jobject act = a->activity->clazz;
-    jmethodID gw = method_of(env, act, "getWindow", "()Landroid/view/Window;");
-    jobject w = gw ? J(CallObjectMethod, act, gw) : NULL;
-    if (!gw || threw(env, "getWindow") || !w) return NULL;
-    jmethodID gd = method_of(env, w, "getDecorView", "()Landroid/view/View;");
-    jobject v = gd ? J(CallObjectMethod, w, gd) : NULL;
-    return !gd || threw(env, "getDecorView") ? NULL : v;
+    jobject w = jcall(r, a->activity->clazz, "getWindow", "()Landroid/view/Window;").l;
+    return jcall(r, w, "getDecorView", "()Landroid/view/View;").l;
 }
 
 /* the activity's configuration: uiMode's night bits. AConfiguration lags behind it in
@@ -196,14 +345,9 @@ int capk__read_config(capk_app *a, AConfiguration *cfg)
        landscape, it still says portrait. getResources().getAssets() is the current one. */
     JNIEnv *env = begin(a);
     if (!env) return -1;
-    jobject act = a->activity->clazz;
-    jmethodID gr = method_of(env, act, "getResources", "()Landroid/content/res/Resources;");
-    jobject res = gr ? J(CallObjectMethod, act, gr) : NULL;
-    if (gr && threw(env, "getResources")) res = NULL;
-    jmethodID ga = res ? method_of(env, res, "getAssets",
-                                   "()Landroid/content/res/AssetManager;") : NULL;
-    jobject am = ga ? J(CallObjectMethod, res, ga) : NULL;
-    if (ga && threw(env, "getAssets")) am = NULL;
+    jrun r = run(env);
+    jobject res = jcall(&r, a->activity->clazz, "getResources", "()Landroid/content/res/Resources;").l;
+    jobject am = jcall(&r, res, "getAssets", "()Landroid/content/res/AssetManager;").l;
     AAssetManager *m = am ? AAssetManager_fromJava(env, am) : NULL;
     if (m) AConfiguration_fromAssetManager(cfg, m);     /* copied while the object lives */
     end(env);
@@ -216,23 +360,13 @@ int capk__light_bars(capk_app *a, int light)
     enum { LIGHT_STATUS_BARS = 8, LIGHT_NAVIGATION_BARS = 16 };   /* WindowInsetsController */
     JNIEnv *env = begin(a);
     if (!env) return -1;
-    jobject act = a->activity->clazz;
-    jmethodID gw = method_of(env, act, "getWindow", "()Landroid/view/Window;");
-    jobject w = gw ? J(CallObjectMethod, act, gw) : NULL;
-    if (gw && threw(env, "getWindow")) w = NULL;
-    jmethodID gc = w ? method_of(env, w, "getInsetsController",
-                                 "()Landroid/view/WindowInsetsController;") : NULL;
-    jobject ic = gc ? J(CallObjectMethod, w, gc) : NULL;
-    if (gc && threw(env, "getInsetsController")) ic = NULL;
-    jmethodID set = ic ? method_of(env, ic, "setSystemBarsAppearance", "(II)V") : NULL;
-    int ret = -1;
-    if (set) {
-        jint mask = LIGHT_STATUS_BARS | LIGHT_NAVIGATION_BARS;
-        J(CallVoidMethod, ic, set, light ? mask : 0, mask);
-        ret = threw(env, "setSystemBarsAppearance") ? -1 : 0;
-    }
+    jrun r = run(env);
+    jobject w = jcall(&r, a->activity->clazz, "getWindow", "()Landroid/view/Window;").l;
+    jobject ic = jcall(&r, w, "getInsetsController", "()Landroid/view/WindowInsetsController;").l;
+    jint mask = LIGHT_STATUS_BARS | LIGHT_NAVIGATION_BARS;
+    jcall(&r, ic, "setSystemBarsAppearance", "(II)V", light ? mask : 0, mask);
     end(env);
-    return ret;
+    return r.ok ? 0 : -1;
 }
 
 /* ------------------------------------------------------------------ the helpers */
@@ -241,19 +375,12 @@ void capk_toast(capk_app *a, const char *text)
 {
     JNIEnv *env = begin(a);
     if (!env) return;
-    jclass toast = cls(env, "android/widget/Toast");
-    jmethodID make = static_method(env, toast, "makeText",
-        "(Landroid/content/Context;Ljava/lang/CharSequence;I)Landroid/widget/Toast;");
-    jmethodID show = method(env, toast, "show", "()V");
-    jstring s = make && show ? jstr(env, text) : NULL;
-    if (s) {
-        jint duration = strlen(text) > 40;            /* LENGTH_SHORT, or LENGTH_LONG */
-        jobject t = J(CallStaticObjectMethod, toast, make, a->activity->clazz, s, duration);
-        if (!threw(env, "Toast.makeText")) {
-            J(CallVoidMethod, t, show);
-            threw(env, "Toast.show");
-        }
-    }
+    jrun r = run(env);
+    jint duration = strlen(text) > 40;                /* LENGTH_SHORT, or LENGTH_LONG */
+    jobject t = jstatic(&r, "android/widget/Toast", "makeText",
+                        "(Landroid/content/Context;Ljava/lang/CharSequence;I)Landroid/widget/Toast;",
+                        a->activity->clazz, jtext(&r, text), duration).l;
+    jcall(&r, t, "show", "()V");
     end(env);
 }
 
@@ -261,93 +388,62 @@ int capk_vibrate(capk_app *a, int ms)
 {
     JNIEnv *env = begin(a);
     if (!env) return -1;
-    int ret = -1;
-    jobject vib = service(env, a, "vibrator");
-    jclass fx = cls(env, "android/os/VibrationEffect");
-    jmethodID one = static_method(env, fx, "createOneShot", "(JI)Landroid/os/VibrationEffect;");
-    jmethodID vibrate = method_of(env, vib, "vibrate", "(Landroid/os/VibrationEffect;)V");
+    jrun r = run(env);
+    jobject vib = service(&r, a->activity->clazz, "vibrator");
+    jobject e = jstatic(&r, "android/os/VibrationEffect", "createOneShot",
+                        "(JI)Landroid/os/VibrationEffect;", (jlong)ms, (jint)-1).l;  /* default strength */
     /* Android 13+: say it is media vibration. With no usage it counts as touch feedback, which
        the phone's settings may turn off (and do on the Pixel 8 this was tested on) */
-    jclass va = a->activity->sdkVersion >= 33 ? cls(env, "android/os/VibrationAttributes") : NULL;
-    jmethodID for_usage = static_method(env, va, "createForUsage", "(I)Landroid/os/VibrationAttributes;");
-    jmethodID vibrate_as = for_usage ? method_of(env, vib, "vibrate",
-        "(Landroid/os/VibrationEffect;Landroid/os/VibrationAttributes;)V") : NULL;
-    jfieldID media = vibrate_as ? J(GetStaticFieldID, va, "USAGE_MEDIA", "I") : NULL;
-    if (vibrate_as && threw(env, "USAGE_MEDIA")) media = NULL;
-    if (one && vibrate) {
-        jobject e = J(CallStaticObjectMethod, fx, one, (jlong)ms, (jint)-1);   /* default strength */
-        jobject attr = NULL;
-        int ok = !threw(env, "VibrationEffect.createOneShot");
-        if (ok && media) {
-            attr = J(CallStaticObjectMethod, va, for_usage, J(GetStaticIntField, va, media));
-            if (threw(env, "createForUsage")) attr = NULL;
-        }
-        if (ok) {
-            if (attr) J(CallVoidMethod, vib, vibrate_as, e, attr);
-            else J(CallVoidMethod, vib, vibrate, e);
-            if (threw(env, "Vibrator.vibrate"))
-                LOGE("vibrating needs <uses-permission android:name=\"android.permission.VIBRATE\"/>");
-            else
-                ret = 0;
-        }
+    jobject attr = NULL;
+    if (a->activity->sdkVersion >= 33) {
+        jrun o = run(env);
+        const char *va = "android/os/VibrationAttributes";
+        attr = jstatic(&o, va, "createForUsage", "(I)Landroid/os/VibrationAttributes;",
+                       jstatic_field(&o, va, "USAGE_MEDIA", "I").i).l;
+        if (!o.ok) attr = NULL;
     }
+    int ready = r.ok;
+    if (attr)
+        jcall(&r, vib, "vibrate", "(Landroid/os/VibrationEffect;Landroid/os/VibrationAttributes;)V",
+              e, attr);
+    else
+        jcall(&r, vib, "vibrate", "(Landroid/os/VibrationEffect;)V", e);
+    if (ready && !r.ok)
+        LOGE("vibrating needs <uses-permission android:name=\"android.permission.VIBRATE\"/>");
     end(env);
-    return ret;
+    return r.ok ? 0 : -1;
 }
 
 int capk_clipboard_set(capk_app *a, const char *text)
 {
     JNIEnv *env = begin(a);
     if (!env) return -1;
-    int ret = -1;
-    jobject cm = service(env, a, "clipboard");
-    jclass clip = cls(env, "android/content/ClipData");
-    jmethodID plain = static_method(env, clip, "newPlainText",
-        "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;");
-    jmethodID set = method_of(env, cm, "setPrimaryClip", "(Landroid/content/ClipData;)V");
-    jstring label = plain && set ? jstr(env, "text") : NULL, s = label ? jstr(env, text) : NULL;
-    if (s) {
-        jobject c = J(CallStaticObjectMethod, clip, plain, label, s);
-        if (!threw(env, "ClipData.newPlainText")) {
-            J(CallVoidMethod, cm, set, c);
-            ret = threw(env, "setPrimaryClip") ? -1 : 0;
-        }
-    }
+    jrun r = run(env);
+    jobject cm = service(&r, a->activity->clazz, "clipboard");
+    jstring label = jtext(&r, "text"), s = jtext(&r, text);
+    jobject clip = jstatic(&r, "android/content/ClipData", "newPlainText",
+        "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;", label, s).l;
+    jcall(&r, cm, "setPrimaryClip", "(Landroid/content/ClipData;)V", clip);
     end(env);
-    return ret;
+    return r.ok ? 0 : -1;
 }
 
 char *capk_clipboard_get(capk_app *a)
 {
     JNIEnv *env = begin(a);
     if (!env) return NULL;
-    char *ret = NULL;
-    jobject clip, item, cs;
-    jstring s;
-    jint n;
-    jmethodID count, item_at, coerce, str;
-    jobject cm = service(env, a, "clipboard");
-    jmethodID get = method_of(env, cm, "getPrimaryClip", "()Landroid/content/ClipData;");
-    if (!get) goto out;
-    clip = J(CallObjectMethod, cm, get);
-    if (threw(env, "getPrimaryClip") || !clip) goto out;      /* an empty clipboard */
-    count = method_of(env, clip, "getItemCount", "()I");
-    item_at = method_of(env, clip, "getItemAt", "(I)Landroid/content/ClipData$Item;");
-    if (!count || !item_at) goto out;
-    n = J(CallIntMethod, clip, count);
-    if (threw(env, "getItemCount") || n < 1) goto out;
-    item = J(CallObjectMethod, clip, item_at, (jint)0);
-    if (threw(env, "getItemAt") || !item) goto out;
+    jrun r = run(env);
+    jobject act = a->activity->clazz;
+    jobject cm = service(&r, act, "clipboard");
+    jobject clip = jcall(&r, cm, "getPrimaryClip", "()Landroid/content/ClipData;").l;  /* NULL: empty */
+    jint n = jcall(&r, clip, "getItemCount", "()I").i;
+    jobject item = n > 0 ? jcall(&r, clip, "getItemAt", "(I)Landroid/content/ClipData$Item;", (jint)0).l
+                         : NULL;
     /* coerceToText: also turns a copied link or intent into text */
-    coerce = method_of(env, item, "coerceToText", "(Landroid/content/Context;)Ljava/lang/CharSequence;");
-    if (!coerce) goto out;
-    cs = J(CallObjectMethod, item, coerce, a->activity->clazz);
-    if (threw(env, "coerceToText") || !cs) goto out;
-    str = method_of(env, cs, "toString", "()Ljava/lang/String;");
-    if (!str) goto out;
-    s = J(CallObjectMethod, cs, str);
-    if (!threw(env, "toString") && s) ret = cstr(env, s);
-out:
+    jobject cs = jcall(&r, item, "coerceToText",
+                       "(Landroid/content/Context;)Ljava/lang/CharSequence;", act).l;
+    jstring s = jcall(&r, cs, "toString", "()Ljava/lang/String;").l;
+    char *ret = s ? cstr(env, s) : NULL;
     end(env);
     return ret;
 }
@@ -356,25 +452,15 @@ int capk_open_url(capk_app *a, const char *url)
 {
     JNIEnv *env = begin(a);
     if (!env) return -1;
-    int ret = -1;
-    jobject uri, intent;
-    jstring u, view;
-    jobject act = a->activity->clazz;
-    jclass uri_c = cls(env, "android/net/Uri"), intent_c = cls(env, "android/content/Intent");
-    jmethodID parse = static_method(env, uri_c, "parse", "(Ljava/lang/String;)Landroid/net/Uri;");
-    jmethodID init = method(env, intent_c, "<init>", "(Ljava/lang/String;Landroid/net/Uri;)V");
-    jmethodID start = method_of(env, act, "startActivity", "(Landroid/content/Intent;)V");
-    if (!parse || !init || !start) goto out;
-    if (!(u = jstr(env, url)) || !(view = jstr(env, "android.intent.action.VIEW"))) goto out;
-    uri = J(CallStaticObjectMethod, uri_c, parse, u);
-    if (threw(env, "Uri.parse")) goto out;
-    intent = J(NewObject, intent_c, init, view, uri);
-    if (threw(env, "new Intent")) goto out;
-    J(CallVoidMethod, act, start, intent);         /* no app for it: ActivityNotFoundException */
-    ret = threw(env, "startActivity") ? -1 : 0;
-out:
+    jrun r = run(env);
+    jobject uri = jstatic(&r, "android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;",
+                          jtext(&r, url)).l;
+    jobject intent = jnew(&r, "android/content/Intent", "(Ljava/lang/String;Landroid/net/Uri;)V",
+                          jtext(&r, "android.intent.action.VIEW"), uri);
+    /* no app for it: ActivityNotFoundException */
+    jcall(&r, a->activity->clazz, "startActivity", "(Landroid/content/Intent;)V", intent);
     end(env);
-    return ret;
+    return r.ok ? 0 : -1;
 }
 
 int capk_media_scan(capk_app *a, const char *path)
@@ -382,21 +468,14 @@ int capk_media_scan(capk_app *a, const char *path)
     jobject ctx;
     JNIEnv *env = begin_ctx(a, &ctx);
     if (!env) return -1;
-    int ret = -1;
-    jclass scanner = cls(env, "android/media/MediaScannerConnection");
-    jclass str = cls(env, "java/lang/String");
-    jmethodID scan = static_method(env, scanner, "scanFile",
-        "(Landroid/content/Context;[Ljava/lang/String;[Ljava/lang/String;"
-        "Landroid/media/MediaScannerConnection$OnScanCompletedListener;)V");
-    jstring p = scan && str ? jstr(env, path) : NULL;
-    jobjectArray paths = p ? J(NewObjectArray, 1, str, p) : NULL;
-    if (paths && !threw(env, "NewObjectArray")) {
-        /* the scan runs on a thread of the framework's; no listener, no MIME types (guessed) */
-        J(CallStaticVoidMethod, scanner, scan, ctx, paths, NULL, NULL);
-        ret = threw(env, "MediaScannerConnection.scanFile") ? -1 : 0;
-    }
+    jrun r = run(env);
+    /* the scan runs on a thread of the framework's; no listener, no MIME types (guessed) */
+    jstatic(&r, "android/media/MediaScannerConnection", "scanFile",
+            "(Landroid/content/Context;[Ljava/lang/String;[Ljava/lang/String;"
+            "Landroid/media/MediaScannerConnection$OnScanCompletedListener;)V",
+            ctx, jstrings(&r, jtext(&r, path)), NULL, NULL);
     end(env);
-    return ret;
+    return r.ok ? 0 : -1;
 }
 
 int capk_key_char(capk_app *a, const AInputEvent *e)
@@ -404,21 +483,14 @@ int capk_key_char(capk_app *a, const AInputEvent *e)
     if (AInputEvent_getType(e) != AINPUT_EVENT_TYPE_KEY) return 0;
     JNIEnv *env = begin(a);
     if (!env) return 0;
-    int ret = 0;
+    jrun r = run(env);
     /* KeyCharacterMap.load(deviceId).get(keyCode, metaState), as KeyEvent.getUnicodeChar does */
-    jclass kcm = cls(env, "android/view/KeyCharacterMap");
-    jmethodID load = static_method(env, kcm, "load", "(I)Landroid/view/KeyCharacterMap;");
-    jmethodID get = method(env, kcm, "get", "(II)I");
-    if (load && get) {
-        jobject map = J(CallStaticObjectMethod, kcm, load, (jint)AInputEvent_getDeviceId(e));
-        if (!threw(env, "KeyCharacterMap.load")) {
-            jint c = J(CallIntMethod, map, get, (jint)AKeyEvent_getKeyCode(e),
-                       (jint)AKeyEvent_getMetaState(e));
-            if (!threw(env, "KeyCharacterMap.get")) ret = c & 0x7fffffff;   /* drop the dead-key bit */
-        }
-    }
+    jobject map = jstatic(&r, "android/view/KeyCharacterMap", "load", "(I)Landroid/view/KeyCharacterMap;",
+                          (jint)AInputEvent_getDeviceId(e)).l;
+    jint c = jcall(&r, map, "get", "(II)I", (jint)AKeyEvent_getKeyCode(e),
+                   (jint)AKeyEvent_getMetaState(e)).i;
     end(env);
-    return ret;
+    return r.ok ? c & 0x7fffffff : 0;                   /* without the dead-key bit */
 }
 
 /* ------------------------------------------------------------------ the on-screen keyboard */
@@ -439,26 +511,16 @@ static int kb_seen;                      /* the keyboard has been seen up since 
 
 static jobject make_edit(JNIEnv *env, capk_app *a)
 {
+    jrun r = run(env);
     jobject act = a->activity->clazz;
-    jclass ec = cls(env, "android/widget/EditText");
-    jclass lc = cls(env, "android/view/ViewGroup$LayoutParams");
-    jmethodID init = method(env, ec, "<init>", "(Landroid/content/Context;)V");
-    jmethodID type = method(env, ec, "setInputType", "(I)V");
-    jmethodID lp_init = method(env, lc, "<init>", "(II)V");
-    jmethodID add = method_of(env, act, "addContentView",
-                              "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V");
-    if (!init || !type || !lp_init || !add) return NULL;
-    jobject e = J(NewObject, ec, init, act);
-    if (threw(env, "new EditText")) return NULL;
+    jobject e = jnew(&r, "android/widget/EditText", "(Landroid/content/Context;)V", act);
     /* TYPE_CLASS_TEXT | TYPE_TEXT_FLAG_MULTI_LINE | TYPE_TEXT_FLAG_NO_SUGGESTIONS: enter types
        "\n", and keyboards commit each character rather than composing whole words */
-    J(CallVoidMethod, e, type, (jint)(0x1 | 0x20000 | 0x80000));
-    if (threw(env, "setInputType")) return NULL;
-    jobject lp = J(NewObject, lc, lp_init, (jint)1, (jint)1);
-    if (threw(env, "new LayoutParams")) return NULL;
-    J(CallVoidMethod, act, add, e, lp);
-    if (threw(env, "addContentView")) return NULL;
-    return J(NewGlobalRef, e);
+    jcall(&r, e, "setInputType", "(I)V", (jint)(0x1 | 0x20000 | 0x80000));
+    jobject lp = jnew(&r, "android/view/ViewGroup$LayoutParams", "(II)V", (jint)1, (jint)1);
+    jcall(&r, act, "addContentView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V",
+          e, lp);
+    return r.ok ? J(NewGlobalRef, e) : NULL;
 }
 
 /* move what was typed into the field to the app, unless the keyboard is still composing */
@@ -466,28 +528,14 @@ static void take_text(void)
 {
     JNIEnv *env = begin(text_app);
     if (!env) return;
-    char *s = NULL;
-    jobject ed, str;
-    jint n, composing;
-    jclass bic = cls(env, "android/view/inputmethod/BaseInputConnection");
-    jmethodID comp = static_method(env, bic, "getComposingSpanStart", "(Landroid/text/Spannable;)I");
-    jmethodID get = method_of(env, edit, "getText", "()Landroid/text/Editable;");
-    if (!comp || !get) goto out;
-    ed = J(CallObjectMethod, edit, get);
-    if (threw(env, "getText") || !ed) goto out;
-    composing = J(CallStaticIntMethod, bic, comp, ed);
-    if (threw(env, "getComposingSpanStart") || composing >= 0) goto out;
-    jmethodID len = method_of(env, ed, "length", "()I");
-    jmethodID ts = method_of(env, ed, "toString", "()Ljava/lang/String;");
-    jmethodID clear = method_of(env, ed, "clear", "()V");
-    if (!len || !ts || !clear) goto out;
-    n = J(CallIntMethod, ed, len);
-    if (threw(env, "length") || n < 1) goto out;
-    str = J(CallObjectMethod, ed, ts);
-    if (threw(env, "toString") || !str) goto out;
-    J(CallVoidMethod, ed, clear);
-    if (!threw(env, "clear")) s = cstr(env, str);
-out:
+    jrun r = run(env);
+    jobject ed = jcall(&r, edit, "getText", "()Landroid/text/Editable;").l;
+    jint composing = jstatic(&r, "android/view/inputmethod/BaseInputConnection",
+                             "getComposingSpanStart", "(Landroid/text/Spannable;)I", ed).i;
+    jint n = composing < 0 ? jcall(&r, ed, "length", "()I").i : 0;
+    jstring str = n > 0 ? jcall(&r, ed, "toString", "()Ljava/lang/String;").l : NULL;
+    if (str) jcall(&r, ed, "clear", "()V");
+    char *s = str && r.ok ? cstr(env, str) : NULL;
     end(env);
     if (s && text_fn) text_fn(text_app, s);
     free(s);
@@ -497,22 +545,13 @@ out:
    is hidden, -1 if that cannot be read */
 static int ime_height(JNIEnv *env, capk_app *a)
 {
-    jobject decor = decor_view(env, a);
-    jmethodID root = method_of(env, decor, "getRootWindowInsets", "()Landroid/view/WindowInsets;");
-    jobject ins = root ? J(CallObjectMethod, decor, root) : NULL;
-    if (!root || threw(env, "getRootWindowInsets") || !ins) return -1;
+    jrun r = run(env);
+    jobject ins = jcall(&r, decor_view(&r, a), "getRootWindowInsets", "()Landroid/view/WindowInsets;").l;
     /* insets.getInsets(Type.ime()).bottom */
-    jclass type = cls(env, "android/view/WindowInsets$Type");
-    jmethodID ime = static_method(env, type, "ime", "()I");
-    jmethodID get = method_of(env, ins, "getInsets", "(I)Landroid/graphics/Insets;");
-    if (!ime || !get) return -1;
-    jint mask = J(CallStaticIntMethod, type, ime);
-    if (threw(env, "Type.ime")) return -1;
-    jobject in = J(CallObjectMethod, ins, get, mask);
-    if (threw(env, "WindowInsets.getInsets") || !in) return -1;
-    jfieldID f = J(GetFieldID, J(GetObjectClass, in), "bottom", "I");
-    if (threw(env, "bottom")) return -1;
-    return J(GetIntField, in, f);
+    jint mask = jstatic(&r, "android/view/WindowInsets$Type", "ime", "()I").i;
+    jobject in = jcall(&r, ins, "getInsets", "(I)Landroid/graphics/Insets;", mask).l;
+    jint h = jget_int(&r, in, "bottom");
+    return r.ok ? h : -1;
 }
 
 /* Every frame while the keyboard is up: hand over what was typed, and follow the keyboard's
@@ -565,28 +604,26 @@ void capk_keyboard(capk_app *a, int show, capk_text_fn *fn)
     kb_seen = 0;
     text_check(show);
 
-    jobject imm = service(env, a, "input_method"), decor = imm ? decor_view(env, a) : NULL;
-    if (imm && show) {
+    jrun r = run(env);
+    jobject imm = service(&r, a->activity->clazz, "input_method"), decor = decor_view(&r, a);
+    if (show) {
         /* the field takes the focus; without one, ask on the root view: newer Android (17 on a
            Pixel 8) serves input there and ignores ANativeActivity_showSoftInput's request */
-        jobject target = text_on ? edit : decor;
-        jmethodID focus = text_on ? method_of(env, edit, "requestFocus", "()Z") : NULL;
-        if (focus) { J(CallBooleanMethod, edit, focus); threw(env, "requestFocus"); }
-        jmethodID m = target ? method_of(env, imm, "showSoftInput", "(Landroid/view/View;I)Z") : NULL;
-        if (m) {
-            done = J(CallBooleanMethod, imm, m, target, (jint)0);
-            if (threw(env, "showSoftInput")) done = 0;
+        if (text_on) {
+            jrun f = run(env);
+            jcall(&f, edit, "requestFocus", "()Z");
         }
-    } else if (decor) {
-        jmethodID tok = method_of(env, decor, "getWindowToken", "()Landroid/os/IBinder;");
-        jmethodID m = method_of(env, imm, "hideSoftInputFromWindow", "(Landroid/os/IBinder;I)Z");
-        jobject t = tok && m ? J(CallObjectMethod, decor, tok) : NULL;
-        if (tok && m && !threw(env, "getWindowToken") && t) {
-            done = J(CallBooleanMethod, imm, m, t, (jint)0);
-            if (threw(env, "hideSoftInputFromWindow")) done = 0;
+        done = jcall(&r, imm, "showSoftInput", "(Landroid/view/View;I)Z", text_on ? edit : decor,
+                     (jint)0).z && r.ok;
+    } else {
+        jobject t = jcall(&r, decor, "getWindowToken", "()Landroid/os/IBinder;").l;
+        if (t)
+            done = jcall(&r, imm, "hideSoftInputFromWindow", "(Landroid/os/IBinder;I)Z", t,
+                         (jint)0).z && r.ok;
+        if (edit) {
+            jrun f = run(env);
+            jcall(&f, edit, "clearFocus", "()V");
         }
-        jmethodID unfocus = edit ? method_of(env, edit, "clearFocus", "()V") : NULL;
-        if (unfocus) { J(CallVoidMethod, edit, unfocus); threw(env, "clearFocus"); }
     }
     end(env);
     if (done) return;
@@ -602,38 +639,18 @@ int capk__read_insets(capk_app *a)
 {
     JNIEnv *env = begin(a);
     if (!env) return -1;
-    int ret = -1, v[4] = { 0, 0, 0, 0 };         /* left, top, right, bottom */
-    jobject decor = decor_view(env, a);
-    jmethodID root = method_of(env, decor, "getRootWindowInsets", "()Landroid/view/WindowInsets;");
-    jobject ins = root ? J(CallObjectMethod, decor, root) : NULL;
-    if (root && !threw(env, "getRootWindowInsets") && ins) {
-        /* insets.getInsets(Type.systemBars() | Type.displayCutout()) */
-        jclass type = cls(env, "android/view/WindowInsets$Type");
-        jmethodID bars = static_method(env, type, "systemBars", "()I");
-        jmethodID cut = static_method(env, type, "displayCutout", "()I");
-        jmethodID get = method_of(env, ins, "getInsets", "(I)Landroid/graphics/Insets;");
-        jint mask = 0;
-        if (bars && cut && get) {
-            mask = J(CallStaticIntMethod, type, bars);
-            if (threw(env, "systemBars")) mask = 0;
-            else mask |= J(CallStaticIntMethod, type, cut);
-            if (mask && threw(env, "displayCutout")) mask = 0;
-        }
-        jobject in = mask ? J(CallObjectMethod, ins, get, mask) : NULL;
-        if (mask && !threw(env, "WindowInsets.getInsets") && in) {
-            static const char *f[4] = { "left", "top", "right", "bottom" };
-            jclass ic = J(GetObjectClass, in);
-            ret = 0;
-            for (int i = 0; i < 4 && !ret; i++) {
-                jfieldID id = J(GetFieldID, ic, f[i], "I");
-                if (threw(env, f[i])) ret = -1;
-                else v[i] = J(GetIntField, in, id);
-            }
-        }
-    }
+    jrun r = run(env);
+    jobject ins = jcall(&r, decor_view(&r, a), "getRootWindowInsets", "()Landroid/view/WindowInsets;").l;
+    /* insets.getInsets(Type.systemBars() | Type.displayCutout()) */
+    const char *type = "android/view/WindowInsets$Type";
+    jint bars = jstatic(&r, type, "systemBars", "()I").i;
+    jint cut = jstatic(&r, type, "displayCutout", "()I").i;
+    jobject in = jcall(&r, ins, "getInsets", "(I)Landroid/graphics/Insets;", bars | cut).l;
+    int left = jget_int(&r, in, "left"), top = jget_int(&r, in, "top");
+    int right = jget_int(&r, in, "right"), bottom = jget_int(&r, in, "bottom");
     end(env);
-    if (ret) return -1;
-    a->safe_left = v[0]; a->safe_top = v[1]; a->safe_right = v[2]; a->safe_bottom = v[3];
+    if (!r.ok) return -1;
+    a->safe_left = left; a->safe_top = top; a->safe_right = right; a->safe_bottom = bottom;
     return 0;
 }
 
@@ -644,15 +661,11 @@ int capk__display_rotation(capk_app *a)
 {
     JNIEnv *env = begin(a);
     if (!env) return -1;
-    jobject act = a->activity->clazz;
-    jmethodID gd = method_of(env, act, "getDisplay", "()Landroid/view/Display;");
-    jobject d = gd ? J(CallObjectMethod, act, gd) : NULL;
-    if (gd && threw(env, "getDisplay")) d = NULL;
-    jmethodID gr = method_of(env, d, "getRotation", "()I");
-    jint r = gr ? J(CallIntMethod, d, gr) : -1;
-    if (gr && threw(env, "getRotation")) r = -1;
+    jrun r = run(env);
+    jobject d = jcall(&r, a->activity->clazz, "getDisplay", "()Landroid/view/Display;").l;
+    jint rot = jcall(&r, d, "getRotation", "()I").i;
     end(env);
-    return r >= 0 && r <= 3 ? r * 90 : -1;
+    return r.ok && rot >= 0 && rot <= 3 ? rot * 90 : -1;
 }
 
 /* ------------------------------------------------------------------ permissions */
@@ -662,24 +675,15 @@ int capk_permission(capk_app *a, const char *name, int ask)
     jobject ctx;
     JNIEnv *env = begin_ctx(a, &ctx);
     if (!env) return 0;
-    int granted = 0;
-    jmethodID check = method_of(env, ctx, "checkSelfPermission", "(Ljava/lang/String;)I");
-    jstring s = check ? jstr(env, name) : NULL;
-    if (s) {
-        jint r = J(CallIntMethod, ctx, check, s);
-        granted = !threw(env, "checkSelfPermission") && r == 0;     /* PERMISSION_GRANTED */
-    }
-    if (s && !granted && ask && a->activity) {
+    jrun r = run(env);
+    jstring s = jtext(&r, name);
+    jint state = jcall(&r, ctx, "checkSelfPermission", "(Ljava/lang/String;)I", s).i;
+    int granted = r.ok && state == 0;                          /* PERMISSION_GRANTED */
+    if (r.ok && !granted && ask && a->activity) {
         /* the answer comes to onRequestPermissionsResult, which NativeActivity ignores: ask
            again with ask 0 when it matters, as after the next onResume */
-        jobject act = a->activity->clazz;
-        jmethodID req = method_of(env, act, "requestPermissions", "([Ljava/lang/String;I)V");
-        jclass sc = cls(env, "java/lang/String");
-        jobjectArray names = req && sc ? J(NewObjectArray, 1, sc, s) : NULL;
-        if (names && !threw(env, "NewObjectArray")) {
-            J(CallVoidMethod, act, req, names, (jint)1);
-            threw(env, "requestPermissions");
-        }
+        jcall(&r, a->activity->clazz, "requestPermissions", "([Ljava/lang/String;I)V",
+              jstrings(&r, s), (jint)1);
     }
     end(env);
     return granted;
@@ -689,125 +693,86 @@ int capk_permission(capk_app *a, const char *name, int ask)
 
 #define PI_FLAGS (0x04000000 | 0x08000000)          /* FLAG_IMMUTABLE | FLAG_UPDATE_CURRENT */
 
-/* new Intent(action or NULL), for this app's class `name` */
-static jobject intent_for(JNIEnv *env, jobject ctx, const char *action, const char *name)
+/* new Intent(), with the action (unless NULL), for this app's class `name` */
+static jobject intent_for(jrun *r, jobject ctx, const char *action, const char *name)
 {
-    jclass ic = cls(env, "android/content/Intent");
-    jmethodID init0 = method(env, ic, "<init>", "()V");
-    jmethodID act = method(env, ic, "setAction", "(Ljava/lang/String;)Landroid/content/Intent;");
-    jmethodID cname = method(env, ic, "setClassName",
-                             "(Landroid/content/Context;Ljava/lang/String;)Landroid/content/Intent;");
-    jstring n = init0 && act && cname ? jstr(env, name) : NULL;
-    jstring ac = n && action ? jstr(env, action) : NULL;
-    if (!n || (action && !ac)) return NULL;
-    jobject in = J(NewObject, ic, init0);
-    if (threw(env, "new Intent")) return NULL;
-    if (ac) J(CallObjectMethod, in, act, ac);
-    J(CallObjectMethod, in, cname, ctx, n);
-    return threw(env, "Intent") ? NULL : in;
+    jobject in = jnew(r, "android/content/Intent", "()V");
+    if (action)
+        jcall(r, in, "setAction", "(Ljava/lang/String;)Landroid/content/Intent;", jtext(r, action));
+    jcall(r, in, "setClassName", "(Landroid/content/Context;Ljava/lang/String;)Landroid/content/Intent;",
+          ctx, jtext(r, name));
+    return r->ok ? in : NULL;
 }
 
 /* a PendingIntent that opens the app as its launcher icon does: its task comes to the front,
    or the app starts */
-static jobject open_app(JNIEnv *env, jobject ctx)
+static jobject open_app(jrun *r, jobject ctx)
 {
-    jobject in = intent_for(env, ctx, "android.intent.action.MAIN", "android.app.NativeActivity");
-    jclass ic = cls(env, "android/content/Intent"), pic = cls(env, "android/app/PendingIntent");
-    jmethodID cat = method(env, ic, "addCategory", "(Ljava/lang/String;)Landroid/content/Intent;");
-    jmethodID flags = method(env, ic, "setFlags", "(I)Landroid/content/Intent;");
-    jmethodID get = static_method(env, pic, "getActivity",
-        "(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;");
-    jstring launcher = in && cat ? jstr(env, "android.intent.category.LAUNCHER") : NULL;
-    if (!launcher || !flags || !get) return NULL;
-    J(CallObjectMethod, in, cat, launcher);
+    jobject in = intent_for(r, ctx, "android.intent.action.MAIN", "android.app.NativeActivity");
+    jcall(r, in, "addCategory", "(Ljava/lang/String;)Landroid/content/Intent;",
+          jtext(r, "android.intent.category.LAUNCHER"));
     /* NEW_TASK | CLEAR_TOP | SINGLE_TOP: the app's activity comes back, however its task began
        (from the launcher or not); only a closed app gets a new one */
-    J(CallObjectMethod, in, flags, (jint)(0x10000000 | 0x04000000 | 0x20000000));
-    if (threw(env, "Intent")) return NULL;
-    jobject pi = J(CallStaticObjectMethod, pic, get, ctx, (jint)0, in, (jint)PI_FLAGS);
-    return threw(env, "PendingIntent.getActivity") ? NULL : pi;
-}
-
-/* obj.name(args), for the methods whose result is not needed (the builders return themselves).
-   The call matches the return type, which CheckJNI (on for debuggable apps) insists on. */
-static void call(JNIEnv *env, jobject obj, const char *name, const char *sig, ...)
-{
-    jmethodID m = method_of(env, obj, name, sig);
-    if (!m) return;
-    va_list ap;
-    va_start(ap, sig);
-    if (sig[strlen(sig) - 1] == 'V') J(CallVoidMethodV, obj, m, ap);
-    else J(CallObjectMethodV, obj, m, ap);
-    va_end(ap);
-    threw(env, name);
+    jcall(r, in, "setFlags", "(I)Landroid/content/Intent;", (jint)(0x10000000 | 0x04000000 | 0x20000000));
+    return jstatic(r, "android/app/PendingIntent", "getActivity",
+                   "(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;",
+                   ctx, (jint)0, in, (jint)PI_FLAGS).l;
 }
 
 /* the two channels: one for what runs, and one that rings like an alarm. The first has the
    default importance but no sound or vibration: a low importance would make its notifications
    "silent", which the lock screen may hide. (A channel's importance is fixed when it is first
-   made, hence the id capk.running, not the earlier capk.status.) */
-static int channel(JNIEnv *env, jobject nm, int alert)
+   made, hence the id capk.running, not the earlier capk.status.) Its settings are wishes: one
+   that fails is logged, and the channel is made all the same. */
+static void channel(jrun *r, jobject nm, int alert)
 {
-    jclass cc = cls(env, "android/app/NotificationChannel");
-    jmethodID init = method(env, cc, "<init>", "(Ljava/lang/String;Ljava/lang/CharSequence;I)V");
-    jmethodID create = method_of(env, nm, "createNotificationChannel",
-                                 "(Landroid/app/NotificationChannel;)V");
-    jstring id = init && create ? jstr(env, alert ? "capk.alert" : "capk.running") : NULL;
-    jstring name = id ? jstr(env, alert ? "Alerts" : "Running") : NULL;
-    if (!name) return -1;
-    jobject ch = J(NewObject, cc, init, id, name, (jint)(alert ? 4 : 3));  /* IMPORTANCE_HIGH, _DEFAULT */
-    if (threw(env, "new NotificationChannel")) return -1;
+    jobject ch = jnew(r, "android/app/NotificationChannel",
+                      "(Ljava/lang/String;Ljava/lang/CharSequence;I)V",
+                      jtext(r, alert ? "capk.alert" : "capk.running"),
+                      jtext(r, alert ? "Alerts" : "Running"), (jint)(alert ? 4 : 3));  /* HIGH, DEFAULT */
+    if (!r->ok) return;
+    jrun o = run(r->env);
+    const char *sound = "(Landroid/net/Uri;Landroid/media/AudioAttributes;)V";
     if (alert) {
         /* the alarm sound (or the notification sound, where no alarm sound is set), played as
            an alarm: it sounds in Do Not Disturb's alarms-only mode, at the alarm volume */
-        jclass rm = cls(env, "android/media/RingtoneManager");
-        jmethodID uri_of = static_method(env, rm, "getDefaultUri", "(I)Landroid/net/Uri;");
-        jobject uri = uri_of ? J(CallStaticObjectMethod, rm, uri_of, (jint)4) : NULL;    /* TYPE_ALARM */
-        if (uri_of && !threw(env, "getDefaultUri") && !uri)
-            uri = J(CallStaticObjectMethod, rm, uri_of, (jint)2);                       /* TYPE_NOTIFICATION */
-        jclass ab = cls(env, "android/media/AudioAttributes$Builder");
-        jmethodID ab_init = method(env, ab, "<init>", "()V");
-        jobject b = ab_init ? J(NewObject, ab, ab_init) : NULL;
-        if (b && !threw(env, "new AudioAttributes.Builder")) {
-            call(env, b, "setUsage", "(I)Landroid/media/AudioAttributes$Builder;", (jint)4);  /* ALARM */
-            call(env, b, "setContentType", "(I)Landroid/media/AudioAttributes$Builder;", (jint)4);
-            jmethodID build = method_of(env, b, "build", "()Landroid/media/AudioAttributes;");
-            jobject attr = build ? J(CallObjectMethod, b, build) : NULL;
-            if (build && !threw(env, "AudioAttributes.build") && uri)
-                call(env, ch, "setSound", "(Landroid/net/Uri;Landroid/media/AudioAttributes;)V", uri, attr);
-        }
-        call(env, ch, "enableVibration", "(Z)V", (jboolean)1);
-        call(env, ch, "setBypassDnd", "(Z)V", (jboolean)1);  /* if the user allows it in settings */
+        const char *rm = "android/media/RingtoneManager";
+        jobject uri = jstatic(&o, rm, "getDefaultUri", "(I)Landroid/net/Uri;", (jint)4).l;   /* ALARM */
+        if (!uri) uri = jstatic(&o, rm, "getDefaultUri", "(I)Landroid/net/Uri;", (jint)2).l;
+        jobject b = jnew(&o, "android/media/AudioAttributes$Builder", "()V");
+        jcall(&o, b, "setUsage", "(I)Landroid/media/AudioAttributes$Builder;", (jint)4);   /* ALARM */
+        jcall(&o, b, "setContentType", "(I)Landroid/media/AudioAttributes$Builder;", (jint)4);
+        jobject attr = jcall(&o, b, "build", "()Landroid/media/AudioAttributes;").l;
+        if (uri) jcall(&o, ch, "setSound", sound, uri, attr);
+        o = run(r->env);
+        jcall(&o, ch, "enableVibration", "(Z)V", (jboolean)1);
+        jcall(&o, ch, "setBypassDnd", "(Z)V", (jboolean)1);     /* if the user allows it in settings */
     } else {
-        call(env, ch, "setSound", "(Landroid/net/Uri;Landroid/media/AudioAttributes;)V", NULL, NULL);
-        call(env, ch, "enableVibration", "(Z)V", (jboolean)0);
-        call(env, ch, "setShowBadge", "(Z)V", (jboolean)0);
+        jcall(&o, ch, "setSound", sound, NULL, NULL);
+        jcall(&o, ch, "enableVibration", "(Z)V", (jboolean)0);
+        jcall(&o, ch, "setShowBadge", "(Z)V", (jboolean)0);
     }
-    call(env, ch, "setLockscreenVisibility", "(I)V", (jint)1);    /* VISIBILITY_PUBLIC */
-    J(CallVoidMethod, nm, create, ch);
-    return threw(env, "createNotificationChannel") ? -1 : 0;
+    o = run(r->env);
+    jcall(&o, ch, "setLockscreenVisibility", "(I)V", (jint)1);    /* VISIBILITY_PUBLIC */
+    jcall(r, nm, "createNotificationChannel", "(Landroid/app/NotificationChannel;)V", ch);
 }
 
 /* the small icon: the app's canvas (only its alpha counts), or the launcher icon */
-static jobject small_icon(JNIEnv *env, jobject ctx, const capk_canvas *c)
+static jobject small_icon(jrun *r, jobject ctx, const capk_canvas *c)
 {
-    jclass ic = cls(env, "android/graphics/drawable/Icon");
-    if (!ic) return NULL;
+    const char *icon = "android/graphics/drawable/Icon";
     if (!c) {
-        jmethodID info = method_of(env, ctx, "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;");
-        jobject ai = info ? J(CallObjectMethod, ctx, info) : NULL;
-        if (!ai || threw(env, "getApplicationInfo")) return NULL;
-        jfieldID f = J(GetFieldID, J(GetObjectClass, ai), "icon", "I");
-        jmethodID res = static_method(env, ic, "createWithResource",
-                                      "(Landroid/content/Context;I)Landroid/graphics/drawable/Icon;");
-        if (threw(env, "ApplicationInfo.icon") || !f || !res) return NULL;
-        jobject r = J(CallStaticObjectMethod, ic, res, ctx, J(GetIntField, ai, f));
-        return threw(env, "Icon.createWithResource") ? NULL : r;
+        jobject ai = jcall(r, ctx, "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;").l;
+        jint res = jget_int(r, ai, "icon");
+        return jstatic(r, icon, "createWithResource",
+                       "(Landroid/content/Context;I)Landroid/graphics/drawable/Icon;", ctx, res).l;
     }
+    if (!r->ok) return NULL;
+    JNIEnv *env = r->env;
     jint n = c->w * c->h;
     jint *argb = malloc((size_t)n * sizeof *argb);
     jintArray arr = argb ? J(NewIntArray, n) : NULL;
-    if (!arr) { free(argb); threw(env, "NewIntArray"); return NULL; }
+    if (!arr) { free(argb); failed(r, "NewIntArray"); r->ok = 0; return NULL; }
     for (int y = 0; y < c->h; y++)
         for (int x = 0; x < c->w; x++) {
             uint32_t p = c->px[y * c->stride + x];                    /* 0xAABBGGRR */
@@ -815,19 +780,13 @@ static jobject small_icon(JNIEnv *env, jobject ctx, const capk_canvas *c)
         }
     J(SetIntArrayRegion, arr, 0, n, argb);
     free(argb);
-    jclass bc = cls(env, "android/graphics/Bitmap"), cc = cls(env, "android/graphics/Bitmap$Config");
-    jfieldID f = cc ? J(GetStaticFieldID, cc, "ARGB_8888", "Landroid/graphics/Bitmap$Config;") : NULL;
-    if (cc && threw(env, "ARGB_8888")) f = NULL;
-    jmethodID make = static_method(env, bc, "createBitmap",
-        "([IIILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;");
-    jmethodID with = static_method(env, ic, "createWithBitmap",
-                                   "(Landroid/graphics/Bitmap;)Landroid/graphics/drawable/Icon;");
-    if (!f || !make || !with) return NULL;
-    jobject bmp = J(CallStaticObjectMethod, bc, make, arr, (jint)c->w, (jint)c->h,
-                    J(GetStaticObjectField, cc, f));
-    if (threw(env, "Bitmap.createBitmap")) return NULL;
-    jobject r = J(CallStaticObjectMethod, ic, with, bmp);
-    return threw(env, "Icon.createWithBitmap") ? NULL : r;
+    jobject config = jstatic_field(r, "android/graphics/Bitmap$Config", "ARGB_8888",
+                                   "Landroid/graphics/Bitmap$Config;").l;
+    jobject bmp = jstatic(r, "android/graphics/Bitmap", "createBitmap",
+                          "([IIILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;",
+                          arr, (jint)c->w, (jint)c->h, config).l;
+    return jstatic(r, icon, "createWithBitmap", "(Landroid/graphics/Bitmap;)Landroid/graphics/drawable/Icon;",
+                   bmp).l;
 }
 
 /* a CLOCK_BOOTTIME time as wall-clock milliseconds, which notifications take */
@@ -845,20 +804,16 @@ int capk_notify(capk_app *a, int id, const capk_notice *n)
     jobject ctx;
     JNIEnv *env = begin_ctx(a, &ctx);
     if (!env) return -1;
-    int ret = -1;
-    jobject nm = service_of(env, ctx, "notification");
-    jclass bc = cls(env, "android/app/Notification$Builder");
-    jmethodID init = method(env, bc, "<init>", "(Landroid/content/Context;Ljava/lang/String;)V");
-    jmethodID build = method(env, bc, "build", "()Landroid/app/Notification;");
-    jmethodID post = method_of(env, nm, "notify", "(ILandroid/app/Notification;)V");
-    jstring chan = init && build && post ? jstr(env, n->alert ? "capk.alert" : "capk.running") : NULL;
-    jstring title = chan ? jstr(env, n->title ? n->title : "") : NULL;
-    jstring text = title && n->text ? jstr(env, n->text) : NULL;
-    jobject icon = title ? small_icon(env, ctx, n->icon) : NULL, open = icon ? open_app(env, ctx) : NULL;
-    if (!open || channel(env, nm, n->alert)) goto out;
-    jobject b = J(NewObject, bc, init, ctx, chan);
-    if (threw(env, "new Notification.Builder")) goto out;
-#define B(name, sig, ...) call(env, b, name, "(" sig ")Landroid/app/Notification$Builder;", __VA_ARGS__)
+    jrun r = run(env);
+    jobject nm = service(&r, ctx, "notification");
+    jstring title = jtext(&r, n->title ? n->title : "");
+    jstring text = n->text ? jtext(&r, n->text) : NULL;
+    jobject icon = small_icon(&r, ctx, n->icon), open = open_app(&r, ctx);
+    channel(&r, nm, n->alert);
+    jobject b = jnew(&r, "android/app/Notification$Builder",
+                     "(Landroid/content/Context;Ljava/lang/String;)V",
+                     ctx, jtext(&r, n->alert ? "capk.alert" : "capk.running"));
+#define B(name, sig, ...) jcall(&r, b, name, "(" sig ")Landroid/app/Notification$Builder;", __VA_ARGS__)
     B("setSmallIcon", "Landroid/graphics/drawable/Icon;", icon);
     B("setContentTitle", "Ljava/lang/CharSequence;", title);
     if (text) B("setContentText", "Ljava/lang/CharSequence;", text);
@@ -872,8 +827,7 @@ int capk_notify(capk_app *a, int id, const capk_notice *n)
     }
     if (n->timeout > 0) B("setTimeoutAfter", "J", (jlong)n->timeout * 1000);
     if (n->alert) {
-        jstring cat = jstr(env, "alarm");
-        if (cat) B("setCategory", "Ljava/lang/String;", cat);
+        B("setCategory", "Ljava/lang/String;", jtext(&r, "alarm"));
         B("setFullScreenIntent", "Landroid/app/PendingIntent;Z", open, (jboolean)1);
         B("setAutoCancel", "Z", (jboolean)1);
     } else {
@@ -884,17 +838,12 @@ int capk_notify(capk_app *a, int id, const capk_notice *n)
         if (sdk >= 36) B("setRequestPromotedOngoing", "Z", (jboolean)1);
     }
 #undef B
-    jobject note = J(CallObjectMethod, b, build);
-    if (threw(env, "Notification.Builder.build")) goto out;
-    if (n->alert) {                     /* FLAG_INSISTENT: the sound repeats until it is seen */
-        jfieldID f = J(GetFieldID, J(GetObjectClass, note), "flags", "I");
-        if (!threw(env, "Notification.flags") && f) J(SetIntField, note, f, J(GetIntField, note, f) | 4);
-    }
-    J(CallVoidMethod, nm, post, (jint)id, note);
-    ret = threw(env, "NotificationManager.notify") ? -1 : 0;
-out:
+    jobject note = jcall(&r, b, "build", "()Landroid/app/Notification;").l;
+    if (n->alert)                       /* FLAG_INSISTENT: the sound repeats until it is seen */
+        jset_int(&r, note, "flags", jget_int(&r, note, "flags") | 4);
+    jcall(&r, nm, "notify", "(ILandroid/app/Notification;)V", (jint)id, note);
     end(env);
-    return ret;
+    return r.ok ? 0 : -1;
 }
 
 void capk_notify_cancel(capk_app *a, int id)
@@ -902,12 +851,8 @@ void capk_notify_cancel(capk_app *a, int id)
     jobject ctx;
     JNIEnv *env = begin_ctx(a, &ctx);
     if (!env) return;
-    jobject nm = service_of(env, ctx, "notification");
-    jmethodID cancel = method_of(env, nm, "cancel", "(I)V");
-    if (cancel) {
-        J(CallVoidMethod, nm, cancel, (jint)id);
-        threw(env, "NotificationManager.cancel");
-    }
+    jrun r = run(env);
+    jcall(&r, service(&r, ctx, "notification"), "cancel", "(I)V", (jint)id);
     end(env);
 }
 
@@ -922,58 +867,40 @@ int capk_wake_at(capk_app *a, int64_t when)
     jobject ctx;
     JNIEnv *env = begin_ctx(a, &ctx);
     if (!env) return -1;
-    int ret = -1;
-    jobject am = service_of(env, ctx, "alarm");
-    jobject in = am ? intent_for(env, ctx, NULL, WAKE_RECEIVER) : NULL;
-    jclass pic = cls(env, "android/app/PendingIntent");
-    jmethodID get = static_method(env, pic, "getBroadcast",
-        "(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;");
-    jobject pi = in && get ? J(CallStaticObjectMethod, pic, get, ctx, (jint)0, in, (jint)PI_FLAGS) : NULL;
-    if (!pi || threw(env, "PendingIntent.getBroadcast")) goto out;
+    jrun r = run(env);
+    jobject am = service(&r, ctx, "alarm");
+    jobject in = intent_for(&r, ctx, NULL, WAKE_RECEIVER);
+    jobject pi = jstatic(&r, "android/app/PendingIntent", "getBroadcast",
+        "(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;",
+        ctx, (jint)0, in, (jint)PI_FLAGS).l;
+    if (!pi) r.ok = 0;
     if (!when) {
-        jmethodID cancel = method_of(env, am, "cancel", "(Landroid/app/PendingIntent;)V");
-        if (cancel) {
-            J(CallVoidMethod, am, cancel, pi);
-            ret = threw(env, "AlarmManager.cancel") ? -1 : 0;
-        }
-        goto out;
-    }
-    /* exact needs USE_EXACT_ALARM (or SCHEDULE_EXACT_ALARM granted); without it, an inexact
-       alarm, which can come minutes late */
-    int exact = 1;
-    jmethodID can = method_of(env, am, "canScheduleExactAlarms", "()Z");
-    if (can) {
-        exact = J(CallBooleanMethod, am, can);
-        if (threw(env, "canScheduleExactAlarms")) exact = 0;
+        jcall(&r, am, "cancel", "(Landroid/app/PendingIntent;)V", pi);
+    } else if (r.ok) {
+        /* exact needs USE_EXACT_ALARM (or SCHEDULE_EXACT_ALARM granted); without it, an
+           inexact alarm, which can come minutes late */
+        jrun q = run(env);
+        int exact = jcall(&q, am, "canScheduleExactAlarms", "()Z").z && q.ok;
         if (!exact) LOGE("wake: no exact alarms: add <uses-permission "
                          "android:name=\"android.permission.USE_EXACT_ALARM\"/>");
+        /* ELAPSED_REALTIME_WAKEUP: SystemClock.elapsedRealtime() is CLOCK_BOOTTIME */
+        jcall(&r, am, exact ? "setExactAndAllowWhileIdle" : "setAndAllowWhileIdle",
+              "(IJLandroid/app/PendingIntent;)V", (jint)2, (jlong)(when / 1000000), pi);
     }
-    jmethodID set = method_of(env, am, exact ? "setExactAndAllowWhileIdle" : "setAndAllowWhileIdle",
-                              "(IJLandroid/app/PendingIntent;)V");
-    if (set) {   /* ELAPSED_REALTIME_WAKEUP: SystemClock.elapsedRealtime() is CLOCK_BOOTTIME */
-        J(CallVoidMethod, am, set, (jint)2, (jlong)(when / 1000000), pi);
-        ret = threw(env, "AlarmManager.set") ? -1 : 0;
-    }
-out:
     end(env);
-    return ret;
+    return r.ok ? 0 : -1;
 }
 
 int capk_lock_screen(capk_app *a, int show)
 {
     JNIEnv *env = begin(a);
     if (!env) return -1;
+    jrun r = run(env);
     jobject act = a->activity->clazz;
-    jmethodID shown = method_of(env, act, "setShowWhenLocked", "(Z)V");
-    jmethodID wake = method_of(env, act, "setTurnScreenOn", "(Z)V");
-    int ret = -1;
-    if (shown && wake) {
-        J(CallVoidMethod, act, shown, (jboolean)(show != 0));
-        J(CallVoidMethod, act, wake, (jboolean)(show != 0));
-        ret = threw(env, "setShowWhenLocked") ? -1 : 0;
-    }
+    jcall(&r, act, "setShowWhenLocked", "(Z)V", (jboolean)(show != 0));
+    jcall(&r, act, "setTurnScreenOn", "(Z)V", (jboolean)(show != 0));
     end(env);
-    return ret;
+    return r.ok ? 0 : -1;
 }
 
 /* ------------------------------------------------------------------ TLS, for https */
@@ -988,7 +915,7 @@ struct capk__tls {
     JNIEnv *env;
     jobject sock, in, out;
     jbyteArray buf;
-    jmethodID read, write, flush, close;
+    jmethodID read, write, flush;
 };
 #define TLS_BUF 16384
 
@@ -999,19 +926,12 @@ int capk__tls_ready(capk_app *a)
     return vm ? 0 : -1;
 }
 
-/* the pending exception, cleared, as a message in err: what it was is found down its causes */
-static void why_in(JNIEnv *env, jthrowable e, const char *host, char *err, size_t n);
-static void why(JNIEnv *env, const char *host, char *err, size_t n)
+/* what e (thrown in a quiet run) says, as a message in err: what it was is found down its
+   causes */
+static void why(JNIEnv *env, jthrowable e, const char *host, char *err, size_t n)
 {
-    jthrowable e = (*env)->ExceptionOccurred(env);
-    (*env)->ExceptionClear(env);
     snprintf(err, n, "TLS: failed with %s", host);
     if (!e || J(PushLocalFrame, 64) < 0) { (*env)->ExceptionClear(env); return; }
-    why_in(env, e, host, err, n);
-    J(PopLocalFrame, NULL);
-}
-static void why_in(JNIEnv *env, jthrowable e, const char *host, char *err, size_t n)
-{
     static const struct { const char *cls, *say; } kinds[] = {
         { "java/net/UnknownHostException", "cannot look up %s" },
         { "java/net/SocketTimeoutException", "timed out with %s" },
@@ -1020,31 +940,36 @@ static void why_in(JNIEnv *env, jthrowable e, const char *host, char *err, size_
         { "java/security/cert/CertificateException", "TLS: bad certificate from %s" },
         { "java/security/cert/CertPathValidatorException", "TLS: certificate of %s not trusted" },
     };                                    /* the last of these in the causes says it */
-    jclass T = (*env)->FindClass(env, "java/lang/Throwable");
-    jmethodID cause = T ? (*env)->GetMethodID(env, T, "getCause", "()Ljava/lang/Throwable;") : NULL;
-    jmethodID str = T ? (*env)->GetMethodID(env, T, "toString", "()Ljava/lang/String;") : NULL;
-    if ((*env)->ExceptionCheck(env) || !cause || !str) { (*env)->ExceptionClear(env); return; }
     int kind = -1;
     jthrowable root = e;
+    jrun q = run(env);
+    q.quiet = 1;
     for (int depth = 0; e && depth < 8; depth++) {
-        for (int k = 0; k < (int)(sizeof kinds / sizeof *kinds); k++) {
-            jclass c = (*env)->FindClass(env, kinds[k].cls);
+        for (int k = kind + 1; k < (int)(sizeof kinds / sizeof *kinds); k++) {
+            jclass c = J(FindClass, kinds[k].cls);
             if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); continue; }
-            if ((*env)->IsInstanceOf(env, e, c) && (kind < 0 || k > kind)) kind = k;
+            if (J(IsInstanceOf, e, c)) kind = k;
         }
         root = e;
-        e = (*env)->CallObjectMethod(env, e, cause);
-        if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); e = NULL; }
+        e = jcall(&q, e, "getCause", "()Ljava/lang/Throwable;").l;
     }
-    jstring s = (*env)->CallObjectMethod(env, root, str);
-    char *msg = s && !(*env)->ExceptionCheck(env) ? cstr(env, s) : NULL;
-    (*env)->ExceptionClear(env);
-    int k = 0;
-    if (kind >= 0) k = snprintf(err, n, kinds[kind].say, host);
-    else k = snprintf(err, n, "TLS: failed with %s", host);
+    q = run(env);
+    q.quiet = 1;
+    jstring s = jcall(&q, root, "toString", "()Ljava/lang/String;").l;
+    char *msg = s ? cstr(env, s) : NULL;
+    int k = snprintf(err, n, kind >= 0 ? kinds[kind].say : "TLS: failed with %s", host);
     if (msg && kind != 0 && kind != 1 && k > 0 && (size_t)k < n)   /* lookups, timeouts: clear */
         snprintf(err + k, n - (size_t)k, " (%s)", msg);
     free(msg);
+    J(PopLocalFrame, NULL);
+}
+
+/* the exception the last call threw, cleared, as why() takes it */
+static jthrowable taken(JNIEnv *env)
+{
+    jthrowable e = (*env)->ExceptionOccurred(env);
+    (*env)->ExceptionClear(env);
+    return e;
 }
 
 capk__tls *capk__tls_open(const char *host, int port, int timeout_ms, char *err, size_t n,
@@ -1064,97 +989,50 @@ capk__tls *capk__tls_open(const char *host, int port, int timeout_ms, char *err,
         return NULL;
     }
     t->env = env;
-    jobject plain = NULL, sock = NULL;
-#define OK(x) ((x), !(*env)->ExceptionCheck(env))
-    jclass Socket = J(FindClass, "java/net/Socket");
-    jclass Addr = Socket ? J(FindClass, "java/net/InetSocketAddress") : NULL;
-    jclass Factory = Addr ? J(FindClass, "javax/net/ssl/SSLSocketFactory") : NULL;
-    jclass Https = Factory ? J(FindClass, "javax/net/ssl/HttpsURLConnection") : NULL;
-    jclass Ssl = Https ? J(FindClass, "javax/net/ssl/SSLSocket") : NULL;
-    jclass Session = Ssl ? J(FindClass, "javax/net/ssl/SSLSession") : NULL;
-    jclass Verifier = Session ? J(FindClass, "javax/net/ssl/HostnameVerifier") : NULL;
-    jclass In = Verifier ? J(FindClass, "java/io/InputStream") : NULL;
-    jclass Out = In ? J(FindClass, "java/io/OutputStream") : NULL;
-    if (!Out) goto failed;
-    jmethodID close = J(GetMethodID, Socket, "close", "()V");
-    if (!OK(plain = J(NewObject, Socket, J(GetMethodID, Socket, "<init>", "()V")))) goto failed;
-    jstring jhost = jstr(env, host);
-    jobject addr = jhost ? J(NewObject, Addr, J(GetMethodID, Addr, "<init>", "(Ljava/lang/String;I)V"),
-                             jhost, (jint)port) : NULL;
-    if ((*env)->ExceptionCheck(env) || !addr) goto failed;
-    if (!OK(J(CallVoidMethod, plain, J(GetMethodID, Socket, "connect", "(Ljava/net/SocketAddress;I)V"),
-              addr, (jint)timeout_ms)))
-        goto failed;
-    if (!OK(J(CallVoidMethod, plain, J(GetMethodID, Socket, "setSoTimeout", "(I)V"), (jint)timeout_ms)))
-        goto failed;
-    jobject factory;
-    if (!OK(factory = J(CallStaticObjectMethod, Factory,
-                        J(GetStaticMethodID, Factory, "getDefault", "()Ljavax/net/SocketFactory;"))))
-        goto failed;
-    if (!OK(sock = J(CallObjectMethod, factory,
-                     J(GetMethodID, Factory, "createSocket",
-                       "(Ljava/net/Socket;Ljava/lang/String;IZ)Ljava/net/Socket;"),
-                     plain, jhost, (jint)port, JNI_TRUE)))
-        goto failed;
-    if (!OK(J(CallVoidMethod, sock, J(GetMethodID, Ssl, "startHandshake", "()V")))) goto failed;
-    jobject session, verifier;
-    if (!OK(session = J(CallObjectMethod, sock,
-                        J(GetMethodID, Ssl, "getSession", "()Ljavax/net/ssl/SSLSession;"))))
-        goto failed;
-    if (!OK(verifier = J(CallStaticObjectMethod, Https,
-                         J(GetStaticMethodID, Https, "getDefaultHostnameVerifier",
-                           "()Ljavax/net/ssl/HostnameVerifier;"))))
-        goto failed;
-    jboolean match = J(CallBooleanMethod, verifier,
-                       J(GetMethodID, Verifier, "verify",
-                         "(Ljava/lang/String;Ljavax/net/ssl/SSLSession;)Z"), jhost, session);
-    if ((*env)->ExceptionCheck(env)) goto failed;
-    if (!match) {
-        J(CallVoidMethod, sock, close);
-        (*env)->ExceptionClear(env);
-        snprintf(err, n, "TLS: the certificate is not for %s", host);
-        goto out;
-    }
-    const char *getter[2] = { "getProtocol", "getCipherSuite" };
-    proto[0] = 0;
-    for (int i = 0; i < 2; i++) {
-        jstring s = J(CallObjectMethod, session, J(GetMethodID, Session, getter[i], "()Ljava/lang/String;"));
-        char *c = s && !(*env)->ExceptionCheck(env) ? cstr(env, s) : NULL;
-        (*env)->ExceptionClear(env);
-        size_t k = strlen(proto);
-        snprintf(proto + k, pn - k, "%s%s", i ? " " : "", c ? c : "?");
+    jrun r = run(env);
+    r.quiet = 1;
+    jstring jhost = jtext(&r, host);
+    jobject plain = jnew(&r, "java/net/Socket", "()V");
+    jobject addr = jnew(&r, "java/net/InetSocketAddress", "(Ljava/lang/String;I)V", jhost, (jint)port);
+    jcall(&r, plain, "connect", "(Ljava/net/SocketAddress;I)V", addr, (jint)timeout_ms);
+    jcall(&r, plain, "setSoTimeout", "(I)V", (jint)timeout_ms);
+    jobject factory = jstatic(&r, "javax/net/ssl/SSLSocketFactory", "getDefault",
+                              "()Ljavax/net/SocketFactory;").l;
+    jobject sock = jcall(&r, factory, "createSocket",
+                         "(Ljava/net/Socket;Ljava/lang/String;IZ)Ljava/net/Socket;",
+                         plain, jhost, (jint)port, JNI_TRUE).l;
+    jcall(&r, sock, "startHandshake", "()V");
+    jobject session = jcall(&r, sock, "getSession", "()Ljavax/net/ssl/SSLSession;").l;
+    jobject verifier = jstatic(&r, "javax/net/ssl/HttpsURLConnection", "getDefaultHostnameVerifier",
+                               "()Ljavax/net/ssl/HostnameVerifier;").l;
+    jboolean match = jcall(&r, verifier, "verify", "(Ljava/lang/String;Ljavax/net/ssl/SSLSession;)Z",
+                           jhost, session).z;
+    jstring protocol = jcall(&r, session, "getProtocol", "()Ljava/lang/String;").l;
+    jstring cipher = jcall(&r, session, "getCipherSuite", "()Ljava/lang/String;").l;
+    jobject in = jcall(&r, sock, "getInputStream", "()Ljava/io/InputStream;").l;
+    jobject out = jcall(&r, sock, "getOutputStream", "()Ljava/io/OutputStream;").l;
+    t->read = jmethod(&r, "java/io/InputStream", "read", "([BII)I");
+    t->write = jmethod(&r, "java/io/OutputStream", "write", "([BII)V");
+    t->flush = jmethod(&r, "java/io/OutputStream", "flush", "()V");
+    jbyteArray buf = r.ok ? J(NewByteArray, TLS_BUF) : NULL;
+    if (r.ok && !buf) failed(&r, "NewByteArray");
+    if (r.ok && match) {
+        char *p = protocol ? cstr(env, protocol) : NULL, *c = cipher ? cstr(env, cipher) : NULL;
+        snprintf(proto, pn, "%s %s", p ? p : "?", c ? c : "?");
+        free(p);
         free(c);
+        t->sock = J(NewGlobalRef, sock);
+        t->in = J(NewGlobalRef, in);
+        t->out = J(NewGlobalRef, out);
+        t->buf = J(NewGlobalRef, buf);
+        J(PopLocalFrame, NULL);
+        return t;
     }
-    jobject in, out;
-    if (!OK(in = J(CallObjectMethod, sock, J(GetMethodID, Socket, "getInputStream", "()Ljava/io/InputStream;")))
-        || !OK(out = J(CallObjectMethod, sock,
-                       J(GetMethodID, Socket, "getOutputStream", "()Ljava/io/OutputStream;"))))
-        goto failed;
-    jbyteArray buf = J(NewByteArray, TLS_BUF);
-    t->read = J(GetMethodID, In, "read", "([BII)I");
-    t->write = J(GetMethodID, Out, "write", "([BII)V");
-    t->flush = J(GetMethodID, Out, "flush", "()V");
-    t->close = close;
-    if ((*env)->ExceptionCheck(env) || !buf || !t->read || !t->write || !t->flush || !close)
-        goto failed;
-    t->sock = J(NewGlobalRef, sock);
-    t->in = J(NewGlobalRef, in);
-    t->out = J(NewGlobalRef, out);
-    t->buf = J(NewGlobalRef, buf);
-    J(PopLocalFrame, NULL);
-    return t;
-#undef OK
-
-failed:
-    why(env, host, err, n);
-    {
-        jobject s = sock ? sock : plain;   /* the SSLSocket closes the plain one with it */
-        jclass c = s ? J(GetObjectClass, s) : NULL;
-        jmethodID m = c ? J(GetMethodID, c, "close", "()V") : NULL;
-        if (m) J(CallVoidMethod, s, m);
-        (*env)->ExceptionClear(env);
-    }
-out:
+    if (r.ok) snprintf(err, n, "TLS: the certificate is not for %s", host);   /* !match */
+    else why(env, r.thrown, host, err, n);
+    jrun q = run(env);                       /* the SSLSocket closes the plain one with it */
+    q.quiet = 1;
+    jcall(&q, sock ? sock : plain, "close", "()V");
     J(PopLocalFrame, NULL);
     free(t);
     (*vm)->DetachCurrentThread(vm);
@@ -1168,11 +1046,11 @@ int capk__tls_write(capk__tls *t, const void *p, size_t n, const char *host, cha
         jint k = (jint)(n - done < TLS_BUF ? n - done : TLS_BUF);
         J(SetByteArrayRegion, t->buf, 0, k, (const jbyte *)p + done);
         J(CallVoidMethod, t->out, t->write, t->buf, 0, k);
-        if ((*env)->ExceptionCheck(env)) { why(env, host, err, en); return -1; }
+        if ((*env)->ExceptionCheck(env)) { why(env, taken(env), host, err, en); return -1; }
         done += (size_t)k;
     }
     J(CallVoidMethod, t->out, t->flush);
-    if ((*env)->ExceptionCheck(env)) { why(env, host, err, en); return -1; }
+    if ((*env)->ExceptionCheck(env)) { why(env, taken(env), host, err, en); return -1; }
     return 0;
 }
 
@@ -1180,7 +1058,7 @@ long capk__tls_read(capk__tls *t, void *p, size_t n, const char *host, char *err
 {
     JNIEnv *env = t->env;
     jint k = J(CallIntMethod, t->in, t->read, t->buf, 0, (jint)(n < TLS_BUF ? n : TLS_BUF));
-    if ((*env)->ExceptionCheck(env)) { why(env, host, err, en); return -1; }
+    if ((*env)->ExceptionCheck(env)) { why(env, taken(env), host, err, en); return -1; }
     if (k <= 0) return 0;
     J(GetByteArrayRegion, t->buf, 0, k, p);
     return k;
@@ -1190,8 +1068,9 @@ void capk__tls_close(capk__tls *t)
 {
     if (!t) return;
     JNIEnv *env = t->env;
-    J(CallVoidMethod, t->sock, t->close);
-    (*env)->ExceptionClear(env);
+    jrun q = run(env);
+    q.quiet = 1;
+    jcall(&q, t->sock, "close", "()V");
     J(DeleteGlobalRef, t->sock);
     J(DeleteGlobalRef, t->in);
     J(DeleteGlobalRef, t->out);
