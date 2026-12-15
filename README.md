@@ -155,6 +155,23 @@ cursor placed by a tap, and everything is saved as it is typed, in one file:
 
 ![notes](docs/notes.png)
 
+`apps/read` reads PDF and EPUB books. Its library lists those on the phone, the ones being read
+first, once it may see all files (ALLOW FILES opens that page of the Settings); without that, it
+opens books that another app hands it, such as Files, and keeps a copy. A tap in the middle of a
+book brings up the bars: contents, search, bookmarks, a slider, settings. Each book opens where it
+was left.
+- Android draws the PDFs (`PdfRenderer`): one long scroll or single pages, zoomed with two
+  fingers or a double tap, and inverted for the night. The zoom stays from page to page, and
+  from one day to the next: a swipe past a page's edge, or a tap at the side, turns it.
+- EPUB is read in C, from the zip to the lines on the page: a tap at the side or a swipe turns
+  it, the text is serif or sans in any size, with three margins, on light, sepia or dark paper,
+  and links and footnotes work, with Back to return.
+- Not done: for PDF, the chapter list, files with a password, and search before Android 15. For
+  EPUB, copy-protected books, the book's own fonts, SVG, tables (each cell becomes a paragraph),
+  and the scripts `capk_font` does not draw. For both, selecting text and covers in the library.
+
+![read](docs/read.png)
+
 Each app draws its own launcher icon in C (`icon.c`), at build time:
 
 ![the launcher icons](docs/icons.png)
@@ -173,7 +190,7 @@ match the wallpaper (here in Waydroid's colors):
 | host | `adb` (optional: an APK can also be copied to the phone and tapped to install) | install / run |
 | host | `pulseaudio` (optional; run only for Waydroid by `scripts/waydroid.sh`) | sound under Waydroid |
 | host | `cmp`, `grep`, `sed`; `gcc -aux-info`; the compiler's ASan/UBSan runtime | `make check` only |
-| phone | Android: `NativeActivity` (the OS's Java class that loads `libmain.so`), the system `libc` / `libandroid` / `liblog` (and `libaaudio` for sound, `libjnigraphics` for images, `libcamera2ndk` and `libmediandk` for the camera, `libEGL` and `libGLESv3` for the GPU), and the package installer (verifies the signature) | running apps |
+| phone | Android: `NativeActivity` (the OS's Java class that loads `libmain.so`), the system `libc` / `libandroid` / `liblog` (and `libaaudio` for sound, `libjnigraphics` for images, `libz` for `apps/read`, `libcamera2ndk` and `libmediandk` for the camera, `libEGL` and `libGLESv3` for the GPU), and the package installer (verifies the signature) | running apps |
 
 No NDK, SDK, Gradle, Java, Python or OpenSSL.
 
@@ -286,6 +303,12 @@ it, and delete the two overlay files.
   127.0.0.1: headers, bodies with 0 bytes, 1 MiB in pieces, bad addresses, failures; and
   https through a fake TLS layer, including a connection cut instead of closed (the end only
   if Content-Length is all there)
+- `tests/epub_test.c` runs `apps/read`'s zip, XHTML, EPUB and page layout on books the test
+  makes (`tests/books.h`), then on 745 damaged copies, which must be refused or read without a
+  bad access. `epub_test -r FONT... -- BOOK...` reads books of yours and prints only counts
+- `tests/read_test.c` runs the whole of `apps/read` on a screen in memory, with touches from the
+  test and Android faked, `PdfRenderer` included; under ASan/UBSan, then TSan for its threads.
+  Both need the DejaVu fonts (`FONTS=DIR`), and are skipped without them
 - `tests/png_test.c` decodes what `tools/png.c` writes, with its own inflate, and compares
   every pixel
 - `checkapk -t` corrupts hello.apk in memory 8 ways; each must be rejected for the right reason
@@ -349,6 +372,10 @@ What the runtime offers, and an app that shows each:
     area it covers in each pixel, keeping the glyphs it drew. On a Pixel 8, the fonts app's
     first four lines of samples draw in about a millisecond, glyphs filled for the first time
     included.
+  - `capk_font_system_style(family, bold, italic)` opens the family's bold or italic file, or
+    thickens and slants the outlines where the phone has only one variable font.
+    `capk_font_advance` is a character's width in 1/64 pixel, for laying out lines yourself, on
+    any thread.
   - Not done: hinting, kerning, the other weights of a variable font (its default instance
     draws), CFF outlines (so no CJK, whose system fonts are CFF), shaping (Arabic, the Indic
     scripts) and color emoji. A character the font lacks draws its `.notdef` glyph.
@@ -397,6 +424,16 @@ What the runtime offers, and an app that shows each:
     its browser's previews that way, handing them to the main thread through a pipe. It shows
     it all, and `apps/fetch` shows an image response. An app that never decodes does not link
     `libjnigraphics`.
+- **PDF** (`runtime/pdf.c`): `capk_pdf_open(a, fd, fn, user)` opens one, and `fn` is called on the
+  main thread with what comes: the pages' sizes, each view drawn, what a search found.
+  `PdfRenderer` draws on a thread of its own, since a page can take seconds.
+  - `capk_pdf_want` says which views to draw now, the most important first: a whole page, or a
+    part of one at any scale. What was asked before and is no longer wanted is dropped.
+  - `capk_pdf_find` searches the text, on Android 15 and later.
+- **Books and files from elsewhere**: `capk_all_files(a, ask)` says whether the app may read all of
+  shared storage (`MANAGE_EXTERNAL_STORAGE` in the manifest), and opens the Settings page for
+  it. `capk_opened_file` gives the file of an "Open with" as a descriptor, if the manifest has an
+  intent filter for `VIEW`. `apps/read` shows both, and `capk_pdf_*`.
 - **The camera**: `capk_camera_count` and `capk_camera_facing` list the cameras.
   `capk_camera_start(a, i, max_w, max_h)` opens camera `i`, asking for the `CAMERA` permission
   first if the app does not hold it, as `capk_audio_record` does.

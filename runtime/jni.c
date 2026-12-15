@@ -5,6 +5,7 @@
  * killing the app. */
 #include "capk.h"
 #include <android/asset_manager_jni.h>
+#include <android/bitmap.h>
 #include <android/choreographer.h>
 #include <jni.h>
 #include <stdarg.h>
@@ -12,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #define J(f, ...) (*env)->f(env, __VA_ARGS__)
 
@@ -948,7 +950,7 @@ struct capk__tls {
 };
 #define TLS_BUF 16384
 
-int capk__tls_ready(capk_app *a)
+int capk__java_ready(capk_app *a)
 {
     JNIEnv *env = begin(a);                          /* keeps the JavaVM for the worker */
     if (env) end(env);
@@ -1106,4 +1108,243 @@ void capk__tls_close(capk__tls *t)
     J(DeleteGlobalRef, t->buf);
     free(t);
     (*vm)->DetachCurrentThread(vm);
+}
+
+/* ------------------------------------------------------------------ PDF */
+
+/* android.graphics.pdf.PdfRenderer for pdf.c, all on its worker thread. A page that is damaged
+   throws: that page fails, and the rest go on. */
+struct capk__pdf {
+    JNIEnv *env;
+    jobject renderer, file;                     /* global references */
+    jobject bitmap;                             /* kept for the next draw of the same size */
+    int w, h;
+};
+
+int capk__pdf_finds(void) { return sdk >= 35; }
+
+capk__pdf *capk__pdf_open(int fd, int *pages, char *err, size_t n)
+{
+    JNIEnv *env = NULL;
+    snprintf(err, n, "no Java VM");
+    if (!vm || (*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK || !env) { close(fd); return NULL; }
+    capk__pdf *p = calloc(1, sizeof *p);
+    if (!p || J(PushLocalFrame, 32) < 0) {
+        (*env)->ExceptionClear(env);
+        snprintf(err, n, "out of memory");
+        free(p);
+        close(fd);
+        (*vm)->DetachCurrentThread(vm);
+        return NULL;
+    }
+    p->env = env;
+    jrun r = run(env);
+    r.quiet = 1;
+    jobject file = jstatic(&r, "android/os/ParcelFileDescriptor", "adoptFd",
+                           "(I)Landroid/os/ParcelFileDescriptor;", (jint)fd).l;
+    if (!file) close(fd);
+    jobject o = jnew(&r, "android/graphics/pdf/PdfRenderer", "(Landroid/os/ParcelFileDescriptor;)V", file);
+    *pages = jcall(&r, o, "getPageCount", "()I").i;
+    if (r.ok) {
+        p->renderer = J(NewGlobalRef, o);
+        p->file = J(NewGlobalRef, file);
+        J(PopLocalFrame, NULL);
+        return p;
+    }
+    jclass locked = J(FindClass, "java/lang/SecurityException");
+    int password = locked && r.thrown && J(IsInstanceOf, r.thrown, locked);
+    (*env)->ExceptionClear(env);
+    snprintf(err, n, "%s", password ? "it needs a password" : "not a PDF, or a damaged one");
+    jrun q = run(env);
+    q.quiet = 1;
+    if (file) jcall(&q, file, "close", "()V");
+    J(PopLocalFrame, NULL);
+    free(p);
+    (*vm)->DetachCurrentThread(vm);
+    return NULL;
+}
+
+static jobject pdf_page(capk__pdf *p, jrun *r, int page)
+{
+    return jcall(r, p->renderer, "openPage", "(I)Landroid/graphics/pdf/PdfRenderer$Page;", (jint)page).l;
+}
+/* only one page can be open: close it, also after a call that threw */
+static void pdf_page_done(capk__pdf *p, jobject page)
+{
+    jrun q = run(p->env);
+    if (page) jcall(&q, page, "close", "()V");
+}
+
+int capk__pdf_size(capk__pdf *p, int page, float *w, float *h)
+{
+    JNIEnv *env = p->env;
+    if (J(PushLocalFrame, 16) < 0) { (*env)->ExceptionClear(env); return -1; }
+    jrun r = run(env);
+    jobject o = pdf_page(p, &r, page);
+    *w = (float)jcall(&r, o, "getWidth", "()I").i;
+    *h = (float)jcall(&r, o, "getHeight", "()I").i;
+    pdf_page_done(p, o);
+    J(PopLocalFrame, NULL);
+    return r.ok ? 0 : -1;
+}
+
+static jobject pdf_bitmap(capk__pdf *p, jrun *r, int w, int h)
+{
+    JNIEnv *env = p->env;
+    if (p->bitmap && p->w == w && p->h == h) return p->bitmap;
+    if (p->bitmap) {
+        jcall(r, p->bitmap, "recycle", "()V");          /* its pixels now, not at some later GC */
+        J(DeleteGlobalRef, p->bitmap);
+        p->bitmap = NULL;
+    }
+    jobject argb = jstatic_field(r, "android/graphics/Bitmap$Config", "ARGB_8888",
+                                 "Landroid/graphics/Bitmap$Config;").l;
+    jobject b = jstatic(r, "android/graphics/Bitmap", "createBitmap",
+                        "(IILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;", (jint)w, (jint)h, argb).l;
+    if (!r->ok || !b) return NULL;
+    p->bitmap = J(NewGlobalRef, b);
+    p->w = w;
+    p->h = h;
+    return p->bitmap;
+}
+
+int capk__pdf_draw(capk__pdf *p, const capk_pdf_view *v, uint32_t *px)
+{
+    enum { FOR_DISPLAY = 1 };                           /* PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY */
+    JNIEnv *env = p->env;
+    if (J(PushLocalFrame, 16) < 0) { (*env)->ExceptionClear(env); return -1; }
+    jrun r = run(env);
+    jobject b = pdf_bitmap(p, &r, v->w, v->h);
+    jcall(&r, b, "eraseColor", "(I)V", (jint)-1);       /* a page draws no paper of its own */
+    jobject o = pdf_page(p, &r, v->page);
+    jint w = jcall(&r, o, "getWidth", "()I").i, h = jcall(&r, o, "getHeight", "()I").i;
+    jobject m = jnew(&r, "android/graphics/Matrix", "()V");     /* from points to the bitmap */
+    jcall(&r, m, "setScale", "(FF)V", (double)v->pw / (w > 0 ? w : 1), (double)v->ph / (h > 0 ? h : 1));
+    jcall(&r, m, "postTranslate", "(FF)Z", -(double)v->x, -(double)v->y);
+    jcall(&r, o, "render", "(Landroid/graphics/Bitmap;Landroid/graphics/Rect;Landroid/graphics/Matrix;I)V",
+          b, (jobject)NULL, m, (jint)FOR_DISPLAY);
+    pdf_page_done(p, o);
+    AndroidBitmapInfo info;
+    void *from;
+    int ok = r.ok && AndroidBitmap_getInfo(env, b, &info) == 0 && info.format == ANDROID_BITMAP_FORMAT_RGBA_8888 &&
+             info.width == (uint32_t)v->w && info.height == (uint32_t)v->h && AndroidBitmap_lockPixels(env, b, &from) == 0;
+    if (ok) {
+        for (int y = 0; y < v->h; y++)
+            memcpy(px + (size_t)y * (size_t)v->w, (const char *)from + (size_t)y * info.stride, (size_t)v->w * 4);
+        AndroidBitmap_unlockPixels(env, b);
+    }
+    J(PopLocalFrame, NULL);
+    return ok ? 0 : -1;
+}
+
+int capk__pdf_find(capk__pdf *p, int page, const char *text, capk_pdf_box **box)
+{
+    JNIEnv *env = p->env;
+    int n = 0;
+    *box = NULL;
+    if (J(PushLocalFrame, 32) < 0) { (*env)->ExceptionClear(env); return 0; }
+    jrun r = run(env);
+    jobject o = pdf_page(p, &r, page);
+    jobject found = jcall(&r, o, "searchText", "(Ljava/lang/String;)Ljava/util/List;", jtext(&r, text)).l;
+    jint matches = jcall(&r, found, "size", "()I").i;
+    for (jint i = 0; i < matches && r.ok; i++) {
+        jobject match = jcall(&r, found, "get", "(I)Ljava/lang/Object;", i).l;
+        jobject bounds = jcall(&r, match, "getBounds", "()Ljava/util/List;").l;
+        jint rects = jcall(&r, bounds, "size", "()I").i;
+        for (jint k = 0; k < rects && r.ok; k++) {
+            jobject rect = jcall(&r, bounds, "get", "(I)Ljava/lang/Object;", k).l;
+            capk_pdf_box *more = r.ok ? realloc(*box, (size_t)(n + 1) * sizeof *more) : NULL;
+            if (more) {
+                *box = more;
+                static const char *const side[4] = { "left", "top", "right", "bottom" };
+                float f[4];
+                jclass c = J(GetObjectClass, rect);
+                for (int s = 0; s < 4; s++) {
+                    jfieldID id = J(GetFieldID, c, side[s], "F");
+                    f[s] = failed(&r, side[s]) ? 0 : J(GetFloatField, rect, id);
+                }
+                J(DeleteLocalRef, c);
+                more[n++] = (capk_pdf_box){ f[0], f[1], f[2], f[3] };
+            }
+            J(DeleteLocalRef, rect);
+        }
+        J(DeleteLocalRef, bounds);
+        J(DeleteLocalRef, match);
+    }
+    pdf_page_done(p, o);
+    J(PopLocalFrame, NULL);
+    return n;
+}
+
+void capk__pdf_close(capk__pdf *p)
+{
+    JNIEnv *env = p->env;
+    jrun q = run(env);
+    if (p->bitmap) {
+        jcall(&q, p->bitmap, "recycle", "()V");
+        J(DeleteGlobalRef, p->bitmap);
+    }
+    q = run(env);
+    jcall(&q, p->renderer, "close", "()V");             /* and the file with it */
+    J(DeleteGlobalRef, p->renderer);
+    J(DeleteGlobalRef, p->file);
+    free(p);
+    (*vm)->DetachCurrentThread(vm);
+}
+
+/* ------------------------------------------------------------------ the user's files */
+
+int capk_all_files(capk_app *a, int ask)
+{
+    JNIEnv *env = begin(a);
+    if (!env) return 0;
+    jrun r = run(env);
+    int yes = jstatic(&r, "android/os/Environment", "isExternalStorageManager", "()Z").z;
+    if (r.ok && !yes && ask) {
+        jobject act = a->activity->clazz;
+        jstring name = jcall(&r, act, "getPackageName", "()Ljava/lang/String;").l;
+        jobject uri = jstatic(&r, "android/net/Uri", "fromParts",
+                              "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Landroid/net/Uri;",
+                              jtext(&r, "package"), name, (jobject)NULL).l;
+        jobject intent = jnew(&r, "android/content/Intent", "(Ljava/lang/String;Landroid/net/Uri;)V",
+                              jtext(&r, "android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION"), uri);
+        jcall(&r, act, "startActivity", "(Landroid/content/Intent;)V", intent);
+    }
+    end(env);
+    return yes;
+}
+
+int capk_opened_file(capk_app *a, char *name, size_t size)
+{
+    JNIEnv *env = begin(a);
+    if (!env) return -1;
+    snprintf(name, size, "file");
+    jrun r = run(env);
+    jobject act = a->activity->clazz;
+    jobject intent = jcall(&r, act, "getIntent", "()Landroid/content/Intent;").l;
+    jobject uri = intent ? jcall(&r, intent, "getData", "()Landroid/net/Uri;").l : NULL;
+    if (!r.ok || !uri) { end(env); return -1; }
+    jobject cr = jcall(&r, act, "getContentResolver", "()Landroid/content/ContentResolver;").l;
+    jobject file = jcall(&r, cr, "openFileDescriptor",
+                         "(Landroid/net/Uri;Ljava/lang/String;)Landroid/os/ParcelFileDescriptor;", uri, jtext(&r, "r")).l;
+    int fd = jcall(&r, file, "detachFd", "()I").i;
+    if (!r.ok) { end(env); return -2; }
+    /* its name: what the other app calls it, or the end of the address */
+    jrun q = run(env);
+    q.quiet = 1;
+    jobject rows = jcall(&q, cr, "query",
+        "(Landroid/net/Uri;[Ljava/lang/String;Landroid/os/Bundle;Landroid/os/CancellationSignal;)Landroid/database/Cursor;",
+        uri, jstrings(&q, jtext(&q, "_display_name")), (jobject)NULL, (jobject)NULL).l;
+    jstring s = NULL;
+    if (q.ok && rows && jcall(&q, rows, "moveToFirst", "()Z").z)
+        s = jcall(&q, rows, "getString", "(I)Ljava/lang/String;", (jint)0).l;
+    jrun q2 = run(env);
+    q2.quiet = 1;
+    if (rows) jcall(&q2, rows, "close", "()V");
+    if (!s) s = jcall(&q2, uri, "getLastPathSegment", "()Ljava/lang/String;").l;
+    char *text = s ? cstr(env, s) : NULL;
+    if (text && *text) snprintf(name, size, "%s", text);
+    free(text);
+    end(env);
+    return fd;
 }

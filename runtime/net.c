@@ -314,7 +314,7 @@ int capk_http_get(capk_app *a, const char *url, capk_http_fn *fn, void *user)
     j->user = user;
     j->start_ns = now_ns();
     pthread_t t;
-    if (!parse_url(j) && j->https && capk__tls_ready(a))
+    if (!parse_url(j) && j->https && capk__java_ready(a))
         fail(j, "https needs Java, and there is none");
     if (j->error[0]) {                                  /* answer through the pipe all the same */
         if (write(done_pipe[1], &j, sizeof j) == (ssize_t)sizeof j) return 0;

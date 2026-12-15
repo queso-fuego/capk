@@ -4,6 +4,10 @@
 #   gfx       runtime/gfx.c on the host under ASan + UBSan
 #   net       runtime/net.c on the host against a server on 127.0.0.1
 #   files     runtime/files.c on the host under ASan + UBSan (assets faked from a directory)
+#   epub      apps/read's zip, XHTML, EPUB and page layout under ASan + UBSan, on books made here
+#             and on damaged copies of them (needs the DejaVu fonts, as read does)
+#   read      all of apps/read on a screen in memory, Android faked: ASan + UBSan, then TSan.
+#             Its screens are left in tests/build/read/*.png
 #   platform  for both toolchains and each ABI they build: each platform/include header
 #             compiles on its own (C99, -Wpedantic -Werror), its limits and types match the target
 #             (platform_abi.c), and every function the headers declare links against the stubs;
@@ -32,7 +36,7 @@ CHECK := $(B)/checkapk
 HAVE_CLANG := $(shell command -v clang)
 HAVE_GCC   := $(shell command -v gcc)
 
-check: kat gfx font files net png tuner platform $(APPS:%=app-%) tamper keygen
+check: kat gfx font files net png tuner epub read platform $(APPS:%=app-%) tamper keygen
 	@echo "all tests passed"
 
 keygen: $(CHECK) $(TOP)/bin/mkkey
@@ -74,6 +78,37 @@ $(B)/font_test: font_test.c $(TOP)/runtime/font.c $(TOP)/runtime/gfx.c $(TOP)/ru
 	    -idirafter $(PLATFORM)/include -o $@ $(filter %.c,$^) -lm
 font: $(B)/font_test
 	@$<
+
+# ---- apps/read. Fonts: serif, then sans (plain, bold, italic, both), then monospace
+FONTS ?= /usr/share/fonts/dejavu
+DEJAVU := DejaVuSerif DejaVuSerif-Bold DejaVuSerif-Italic DejaVuSerif-BoldItalic DejaVuSans DejaVuSans-Bold \
+          DejaVuSans-Oblique DejaVuSans-BoldOblique DejaVuSansMono
+FACES := $(DEJAVU:%=$(FONTS)/%.ttf)
+HAVE_FACES := $(filter $(words $(FACES)),$(words $(wildcard $(FACES))))
+READ  := $(TOP)/apps/read
+READ_FLAGS := -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -D_GNU_SOURCE -I$(TOP)/runtime -I$(READ) \
+              -idirafter $(PLATFORM)/include
+READ_DEPS  := books.h $(wildcard $(READ)/*.[ch]) $(wildcard $(TOP)/runtime/*.[ch]) $(TOP)/tools/png.c $(TOP)/tools/png.h
+EPUB_SRCS  := $(addprefix $(READ)/,layout.c epub.c html.c zip.c) $(addprefix $(TOP)/runtime/,font.c gfx.c) $(TOP)/tools/png.c
+READ_SRCS  := $(EPUB_SRCS) $(addprefix $(READ)/,library.c pdfview.c epubview.c) $(addprefix $(TOP)/runtime/,pdf.c ui.c)
+
+$(B)/epub_test: epub_test.c $(READ_DEPS) | $(B)
+	$(HOSTCC) $(READ_FLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ $< $(EPUB_SRCS) -lz -lm -lpthread
+$(B)/read_test: read_test.c $(READ_DEPS) | $(B)
+	$(HOSTCC) $(READ_FLAGS) -DSTORAGE='"$(B)/read/storage"' -fsanitize=address,undefined -fno-sanitize-recover=all \
+	    -o $@ $< $(READ_SRCS) -lz -lm -lpthread
+$(B)/read_threads: read_test.c $(READ_DEPS) | $(B)
+	$(HOSTCC) $(READ_FLAGS) -DSTORAGE='"$(B)/read/storage"' -fsanitize=thread -o $@ $< $(READ_SRCS) -lz -lm -lpthread
+ifneq ($(HAVE_FACES),)
+epub: $(B)/epub_test
+	@mkdir -p $(B)/epub
+	@$< $(B)/epub $(wordlist 1,4,$(FACES)) $(lastword $(FACES))
+read: $(B)/read_test $(B)/read_threads
+	@for t in $^; do rm -rf $(B)/read && mkdir -p $(B)/read && $$t $(B)/read $(FACES) || exit 1; done
+else
+epub read:
+	@echo "skip $@: no DejaVu fonts in $(FONTS) (FONTS=DIR names another place)"
+endif
 
 $(B)/files_test: files_test.c $(TOP)/runtime/files.c $(TOP)/runtime/capk.h | $(B)
 	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
@@ -155,7 +190,7 @@ endif
 # ---- needs the phone on adb
 DEVLIBS := /apex/com.android.runtime/lib64/bionic/libc.so /apex/com.android.runtime/lib64/bionic/libm.so \
            /apex/com.android.runtime/lib64/bionic/libdl.so /system/lib64/liblog.so /system/lib64/libandroid.so \
-           /system/lib64/libaaudio.so /system/lib64/libjnigraphics.so /system/lib64/libcamera2ndk.so \
+           /system/lib64/libaaudio.so /system/lib64/libjnigraphics.so /system/lib64/libz.so /system/lib64/libcamera2ndk.so \
            /system/lib64/libmediandk.so /system/lib64/libEGL.so /system/lib64/libGLESv3.so
 device-syms: $(CHECK)
 	@mkdir -p $(B)/device
@@ -163,8 +198,8 @@ device-syms: $(CHECK)
 	@for l in $(STUBLIBS); do $(CHECK) -l $(B)/device/$$l.so $(PLATFORM)/lib/$$l.syms || exit 1; done
 
 DEVICE_APPS := hello bounce paint tilt keys pad fetch devinfo timer calc snake tuner view camera fonts \
-               gltests notes
-$(B)/device_test: device_test.c | $(B)
+               gltests notes read
+$(B)/device_test: device_test.c books.h | $(B)
 	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -D_GNU_SOURCE -o $@ $< -lpthread -lm
 device: $(B)/device_test
 	@for a in $(DEVICE_APPS); do $(MAKE) -s -C $(TOP)/apps/$$a >$(B)/$$a.log 2>&1 || { cat $(B)/$$a.log; exit 1; }; done
@@ -194,4 +229,4 @@ tamper: app-hello
 clean:
 	rm -rf $(B)
 
-.PHONY: check kat gfx font files net png tuner platform platform-tc platform-abi khronos device-syms device tamper keygen clean
+.PHONY: check kat gfx font files net png tuner epub read platform platform-tc platform-abi khronos device-syms device tamper keygen clean

@@ -33,3 +33,6 @@ AImageDecoder_setDataSpace
 AImageDecoder_setInternallyHandleDisposePrevious
 AImageDecoder_setTargetSize
 AImageDecoder_setUnpremultipliedRequired
+AndroidBitmap_getInfo
+AndroidBitmap_lockPixels
+AndroidBitmap_unlockPixels

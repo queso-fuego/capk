@@ -47,7 +47,7 @@ ifneq ($(filter-out $(ALL_ABIS),$(ABIS)),)
 $(error unknown ABI $(filter-out $(ALL_ABIS),$(ABIS)); known: $(ALL_ABIS))
 endif
 
-STUBLIBS := libandroid liblog libc libm libdl libaaudio libjnigraphics libcamera2ndk libmediandk \
+STUBLIBS := libandroid liblog libc libm libdl libaaudio libjnigraphics libz libcamera2ndk libmediandk \
             libEGL libGLESv3
 stubs     = $(STUBLIBS:%=$(STUBROOT)/$(1)/%.so)
 libs      = $(LIBS) -L$(STUBROOT)/$(1) $(STUBLIBS:lib%=-l%)

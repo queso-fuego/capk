@@ -25,6 +25,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include "books.h"
 
 static const char *adb = "adb", *top, *shots_dir;  /* every screenshot, a quarter size */
 static int failures, checks;
@@ -715,7 +716,8 @@ static void test_rotation(void)
 {
     static const char *const apps[] = { "hello", "bounce", "paint", "tilt", "keys", "pad",
                                          "fetch", "devinfo", "timer", "calc", "snake", "tuner",
-                                         "view", "camera", "fonts", "gltests", "notes" };
+                                         "view", "camera", "fonts", "gltests", "notes",
+                                         "read" };
     char *was = out(NULL, "shell wm user-rotation");               /* "lock 0" or "free" */
     was[strcspn(was, "\r\n")] = 0;
     sh("shell wm user-rotation lock 0");
@@ -1382,6 +1384,177 @@ static int colors(const shot *s, box r)
     return n;
 }
 
+/* tap the first button whose label starts so (a row cut short in the log) */
+static int press_row(const char *start_of)
+{
+    screen s;
+    if (list(&s)) return 0;
+    for (int i = 0; i < s.n; i++)
+        if (!strncmp(s.label[i], start_of, strlen(start_of))) { tap_box(s.b[i]); msleep(800); return 1; }
+    return 0;
+}
+#define BOOKS "/storage/emulated/0/Download/capk-test"
+/* a book opened as "Open with" does. With access to all files it is the file itself */
+static int open_test_book(const char *name, const char *type)
+{
+    char want[200];
+    sh("logcat -c");
+    sh("shell am start -W -a android.intent.action.VIEW -d file://" BOOKS "/%s -t %s "
+       "-n org.capk.read/android.app.NativeActivity", name, type);
+    snprintf(want, sizeof want, "read: opening " BOOKS "/%s", name);
+    int ok = wait_log(want, 5000);
+    msleep(1000);
+    return ok;
+}
+static void tap_middle(const screen *s) { tap(s->w / 2, s->h / 2); msleep(800); }
+
+/* Its books go in a folder of their own in Download, which is removed at the end, and are opened by
+   name: the phone's owner may have books too, which are not touched. Nor are the settings, but
+   for the text's size, one step and back. */
+static void test_read(void)
+{
+    screen s;
+    box b;
+    char *sdk = out(NULL, "shell getprop ro.build.version.sdk");
+    int finds = atoi(sdk) >= 35;                /* text can be searched in a PDF */
+    free(sdk);
+    if (start("read", &s)) return;
+    char *mode = out(NULL, "shell appops get org.capk.read MANAGE_EXTERNAL_STORAGE");
+    int had = strstr(mode, "allow") != NULL;
+    free(mode);
+    if (!had) {
+        CHECK(button(&s, "ALLOW FILES", &b), "nothing asks for access to files");
+        sh("shell appops set org.capk.read MANAGE_EXTERNAL_STORAGE allow");
+        sh("shell am force-stop org.capk.read");
+    }
+    sh("shell mkdir -p " BOOKS);
+    bytes e = make_epub(1), p = make_pdf(40);
+    CHECK(!put(BOOKS "/capk-test.epub", e.d, e.n) && !put(BOOKS "/capk-test.pdf", p.d, p.n), "the books do not copy");
+    free(e.d);
+    free(p.d);
+
+    /* the EPUB */
+    CHECK(open_test_book("capk-test.epub", "application/epub+zip") && wait_log("has 3 chapters, 4 contents", 2000),
+          "the EPUB does not open");
+    if (list(&s)) { CHECK(0, "no screen"); finish(); return; }
+    tap_middle(&s);                                 /* an earlier run may have left it elsewhere */
+    CHECK(press("CONTENTS") && press_row("One"), "the contents do not open");
+    shot a = take();
+    CHECK(colors(&a, (box){ 0, s.top, s.w, s.h / 4 }) > 20, "its text is not drawn");
+    free(a.px);
+    tap_middle(&s);
+    CHECK(button_now("CONTENTS") && button_now("SEARCH"), "a tap in the middle shows no bars");
+    sh("logcat -c");
+    CHECK(press("CONTENTS") && press_row("Two") && wait_log("read: at chapter 2, 0,", 3000), "the contents do not open a chapter");
+    sh("logcat -c");
+    tap(s.w * 9 / 10, s.h - s.bottom - dp(&s, 60));
+    CHECK(wait_log("read: at chapter 2, ", 3000) && !log_has("chapter 2, 0,"), "a tap does not turn the page");
+    sh("logcat -c");
+    sh("shell input swipe %d %d %d %d 150", s.w / 5, s.h / 2, s.w * 4 / 5, s.h / 2);
+    CHECK(wait_log("read: at chapter 2, 0,", 3000), "a swipe does not turn it back");
+    tap_middle(&s);
+    if (button_now("MARKED")) press("MARKED");      /* by a run that failed */
+    sh("logcat -c");
+    CHECK(press("MARK") && wait_log(" marks", 2000) && button_now("MARKED"), "MARK does not mark");
+    CHECK(press("SEARCH"), "no SEARCH");
+    msleep(1000);
+    sh("shell input text xylophone");
+    msleep(500);
+    sh("logcat -c");
+    sh("shell input keyevent ENTER");
+    CHECK(wait_log("read: found 2", 5000), "the word is not found twice");
+    msleep(1000);
+    sh("logcat -c");
+    CHECK(press_row("noticed. Here hides") && wait_log("read: at chapter 2, ", 3000), "a result does not open");
+    tap_middle(&s);
+    sh("logcat -c");
+    CHECK(press("SETTINGS") && press("+") && wait_log("laid out", 3000), "the text's size does not change");
+    CHECK(wait_log("read: at chapter 2, ", 1000) || !log_has("read: at"), "the place is lost with it");
+    CHECK(press("-"), "no -");
+    /* from the launcher, as restart does: after a link, the icon would show the library again */
+    CHECK(press("LIBRARY"), "no LIBRARY");
+    msleep(1500);                                   /* until it is saved */
+    sh("shell am force-stop org.capk.read");
+    sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
+       "-n org.capk.read/android.app.NativeActivity");
+    msleep(1000);
+    CHECK(press_row("The capk Reader"), "the library does not list it first");
+    restart(&s);
+    tap_middle(&s);
+    CHECK(wait_log("read: opening " BOOKS "/capk-test.epub", 3000) && button_now("CONTENTS") && !log_has("at chapter 1"),
+          "a restart loses the book or its place");
+    CHECK(press("CONTENTS") && press("BOOKMARKS"), "no BOOKMARKS");
+    sh("logcat -c");
+    CHECK(press_row("Two") && wait_log("read: at chapter 2, 0,", 3000), "the bookmark is gone");
+    tap_middle(&s);
+    CHECK(press("MARKED") && press("LIBRARY") && button_now("FOLDERS"), "LIBRARY does not show the books");
+
+    /* the PDF, while the app runs */
+    CHECK(open_test_book("capk-test.pdf", "application/pdf") && wait_log("pdf: 40 pages", 3000) &&
+          wait_log(" drawn ", 3000), "the PDF does not open");
+    msleep(500);
+    tap_middle(&s);
+    CHECK(press("SETTINGS") && press("SCROLL"), "no SCROLL");
+    tap_middle(&s);
+    tap_middle(&s);
+    if (list(&s) || !button(&s, "BOOKMARKS", &b)) { CHECK(0, "no bars"); finish(); return; }
+    sh("logcat -c");                                /* the slider, to its start */
+    sh("shell input swipe %d %d %d %d 500", s.w / 2, b.y - dp(&s, 32), s.left + dp(&s, 8), b.y - dp(&s, 32));
+    CHECK(wait_log("read: the slider went to 1", 3000), "the slider does not go to page 1");
+    tap_middle(&s);
+    a = take();
+    uint32_t band = at(&a, s.w / 2, s.top + dp(&s, 4));
+    int lo = (int)(band & 255), hi = (int)(band >> 16 & 255);       /* its blue may come first or last */
+    CHECK(abs(lo - hi) > 60 && colors(&a, (box){ 0, s.h / 4, s.w, s.h / 3 }) > 5, "its first page is not drawn (%06x)",
+          band & 0xffffff);
+    free(a.px);
+    sh("logcat -c");
+    sh("shell input swipe %d %d %d %d 800", s.w / 2, s.h * 3 / 4, s.w / 2, s.h / 5);
+    sh("shell input swipe %d %d %d %d 800", s.w / 2, s.h * 3 / 4, s.w / 2, s.h / 5);
+    CHECK(wait_log("read: at page 2,", 3000), "it does not scroll");
+    msleep(1500);
+    char want[64];
+    snprintf(want, sizeof want, " of %dx", (s.w - s.left - s.right) * 5 / 2);
+    sh("logcat -c");
+    sh("shell 'input tap %d %d; input tap %d %d'", s.w / 2, s.h / 2, s.w / 2, s.h / 2);
+    CHECK(wait_log(want, 4000), "a double tap does not zoom");
+    sh("shell 'input tap %d %d; input tap %d %d'", s.w / 2, s.h / 2, s.w / 2, s.h / 2);
+    msleep(1000);
+    tap_middle(&s);
+    CHECK(button_now("BOOKMARKS") && button_now("SEARCH") == finds, "SEARCH is %s on this Android", finds ? "missing" : "there");
+    CHECK(!list(&s) && button(&s, "BOOKMARKS", &b), "no BOOKMARKS");
+    sh("logcat -c");                                /* the slider, to its end */
+    sh("shell input swipe %d %d %d %d 500", s.left + dp(&s, 60), b.y - dp(&s, 32), s.w - s.right - dp(&s, 100), b.y - dp(&s, 32));
+    CHECK(wait_log("read: the slider went to 40", 3000) && wait_log("pdf: page 40 drawn", 3000), "the slider does not go to the last page");
+    if (finds) {
+        CHECK(press("SEARCH"), "no SEARCH");
+        msleep(1000);
+        sh("shell input text needle");
+        sh("shell input keyevent ENTER");
+        msleep(2000);
+        sh("logcat -c");
+        CHECK(button_now("Page 2") && press("Page 5") && wait_log("read: at page ", 3000), "the word is not found on pages 2 and 5");
+        tap_middle(&s);
+    }
+    CHECK(press("SETTINGS") && press("SINGLE"), "no SINGLE");
+    tap_middle(&s);
+    sh("logcat -c");
+    tap(s.w / 10, s.h / 2);
+    CHECK(wait_log("read: at page ", 3000), "a tap does not turn a single page");
+    sh("shell 'input tap %d %d; input tap %d %d'", s.w / 2, s.h / 2, s.w / 2, s.h / 2);
+    msleep(1500);
+    sh("logcat -c");
+    tap(s.w / 10, s.h / 2);
+    CHECK(wait_log("read: at page ", 3000) && wait_log(want, 3000), "nor a zoomed one, or it loses the zoom");
+    sh("shell 'input tap %d %d; input tap %d %d'", s.w / 2, s.h / 2, s.w / 2, s.h / 2);
+    msleep(1000);
+    tap_middle(&s);
+    CHECK(press("SETTINGS") && press("SCROLL") && press("LIBRARY"), "no SCROLL or LIBRARY");
+    sh("shell rm -r " BOOKS);
+    finish();
+    if (!had) sh("shell appops set org.capk.read MANAGE_EXTERNAL_STORAGE default");
+}
+
 static void test_fonts(void)
 {
     screen s;
@@ -1805,7 +1978,7 @@ int main(int argc, char **argv)
         { "devinfo", test_devinfo }, { "timer", test_timer }, { "calc", test_calc },
         { "snake", test_snake }, { "tuner", test_tuner }, { "view", test_view },
         { "camera", test_camera }, { "fonts", test_fonts }, { "gltests", test_gltests },
-        { "notes", test_notes },
+        { "notes", test_notes }, { "read", test_read },
         { "sound", test_sound }, { "rotation", test_rotation },
     };
     asked = argv + 2;

@@ -7,6 +7,8 @@
 #include <sys/timerfd.h>
 #include <sys/types.h>
 #include <sys/utsname.h>
+#include <zlib.h>
+#include <android/bitmap.h>
 #include <android/native_activity.h>
 #include <android/sensor.h>
 #include <jni.h>
@@ -24,6 +26,9 @@
 #define TYPE(t, want) want *CAT(capk_want_, __LINE__); \
     t **CAT(capk_type_, __LINE__) = &CAT(capk_want_, __LINE__)
 
+SAME(sizeof(z_stream), 112);
+SAME(offsetof(z_stream, adler), 96);
+SAME(sizeof(AndroidBitmapInfo), 20);
 SAME(CHAR_MIN, (char)-1 < 0 ? SCHAR_MIN : 0);
 SAME(CHAR_MAX, (char)-1 < 0 ? SCHAR_MAX : UCHAR_MAX);
 SAME(INT_MAX, __INT_MAX__);

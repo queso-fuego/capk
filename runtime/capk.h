@@ -137,9 +137,12 @@ const char *capk_text_wrap(capk_canvas *c, capk_box b, int scale, uint32_t color
    cannot be read. capk_font_file: a font file, mapped into memory (index: the font in a
    .ttc collection, else 0). capk_font_open: a font in memory, such as capk_asset's buffer,
    which the caller keeps until capk_font_free. All three return NULL for what is not a
-   TrueType font capk can read, and the other functions take NULL and do nothing. */
+   TrueType font capk can read, and the other functions take NULL and do nothing.
+   capk_font_system_style: the same in bold, italic or both. Where the phone has that style only
+   inside a variable font, capk thickens or slants the regular outlines instead. */
 typedef struct capk_font capk_font;
 capk_font *capk_font_system(const char *family);
+capk_font *capk_font_system_style(const char *family, int bold, int italic);
 capk_font *capk_font_file(const char *path, int index);
 capk_font *capk_font_open(const void *ttf, size_t size);
 void       capk_font_free(capk_font *f);
@@ -150,6 +153,9 @@ void       capk_font_free(capk_font *f);
 int  capk_font_text(capk_canvas *c, capk_font *f, int x, int y, int px, uint32_t color,
                     const char *s);
 int  capk_font_width(capk_font *f, int px, const char *s);
+/* how far one character moves the pen, in 1/64 pixel: capk_font_text draws a string's as their
+   sum, rounded to a pixel for each. It touches no cache, so any thread may call it. */
+int  capk_font_advance(const capk_font *f, int px, unsigned cp);
 int  capk_font_ascent(capk_font *f, int px);     /* top of the line to the baseline */
 int  capk_font_line(capk_font *f, int px);       /* from one line to the next */
 /* as capk_text_wrap, in a TrueType font: lines capk_font_line apart */
@@ -389,6 +395,54 @@ int      capk_gl(capk_app *a, void (*scene)(capk_app *a, int fresh));
    after logging why not */
 unsigned capk_gl_program(const char *vertex, const char *fragment);
 
+/* PDF (runtime/pdf.c), drawn by Android's PdfRenderer, through JNI, on a thread of its own:
+   pages take from a few milliseconds to seconds. capk_pdf_open takes over fd, an open PDF file,
+   and what happens comes to fn on the main thread:
+   - CAPK_PDF_READY: it is open, with capk_pdf_pages pages. CAPK_PDF_FAILED: it is not, and
+     error says why; only capk_pdf_close is left to do.
+   - CAPK_PDF_SIZES: more pages were measured, after which capk_pdf_size is right for them. The
+     others are taken to be like the first page.
+   - CAPK_PDF_DRAWN: a view asked for with capk_pdf_want, in *img, its alpha 255. fn may keep the
+     image by taking img->px and setting it to NULL; otherwise it is freed. An image with px NULL
+     is a page that does not draw.
+   - CAPK_PDF_FOUND: page has matches for what capk_pdf_find looks for, n boxes (a match over two
+     lines has two) in points, from the page's top left. CAPK_PDF_SEARCHED: that was the last.
+   capk_pdf_want says what to draw now, the most important first, and replaces what was asked before
+   and not started: call it from app_draw with what is missing. A view is the box x, y, w, h of
+   the page drawn pw x ph pixels big.
+   capk_pdf_find looks for text in every page from page first on and round again; NULL stops. It
+   returns -1 where Android cannot (before 15). */
+typedef struct capk_pdf capk_pdf;
+typedef struct { int page, pw, ph, x, y, w, h; } capk_pdf_view;
+typedef struct { float x0, y0, x1, y1; } capk_pdf_box;
+enum { CAPK_PDF_READY, CAPK_PDF_FAILED, CAPK_PDF_SIZES, CAPK_PDF_DRAWN, CAPK_PDF_FOUND, CAPK_PDF_SEARCHED };
+typedef struct {
+    int what;
+    const char *error;
+    capk_pdf_view view;      /* DRAWN */
+    capk_canvas *img;
+    int page, n;             /* FOUND */
+    const capk_pdf_box *box;
+} capk_pdf_event;
+typedef void capk_pdf_fn(capk_app *a, void *user, const capk_pdf_event *e);
+capk_pdf *capk_pdf_open(capk_app *a, int fd, capk_pdf_fn *fn, void *user);    /* NULL: no thread */
+int   capk_pdf_pages(const capk_pdf *p);
+void  capk_pdf_size(const capk_pdf *p, int page, float *w, float *h);          /* in points, 1/72 inch */
+void  capk_pdf_want(capk_pdf *p, const capk_pdf_view *v, int n);
+int   capk_pdf_find(capk_pdf *p, const char *text, int first);
+void  capk_pdf_close(capk_pdf *p);       /* fn is not called again; NULL is fine */
+
+/* 1 if the app may read all of shared storage ("All files access"). Android shows an app only the
+   pictures, sound and video there otherwise, not PDFs or other files. If not and ask is set, it opens the
+   page in Settings where the user allows it: check again at the next resume. It needs
+   <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>. */
+int   capk_all_files(capk_app *a, int ask);
+/* "Open with": a file another app asked this one to show, if that started the activity. The
+   manifest says which with an <intent-filter> for android.intent.action.VIEW. Returns it open
+   for reading and its name, -1 if there is none, or -2 if it does not open. The activity may be
+   a second one in a running process: app_init runs again in either case. */
+int   capk_opened_file(capk_app *a, char *name, size_t size);
+
 /* internal */
 const char *capk__data_dir(void);                         /* internalDataPath, kept */
 void capk__wake(void *env, void *context);                /* from wake.c: the alarm came */
@@ -400,12 +454,20 @@ int  capk__display_rotation(capk_app *a);     /* jni.c: degrees, 0 90 180 270; -
 /* jni.c: https for net.c, through Android's TLS, on its worker thread (attached from open to
    close); errors are put in err */
 typedef struct capk__tls capk__tls;
-int  capk__tls_ready(capk_app *a);       /* on the main thread first: 0, or -1 if no Java */
+int  capk__java_ready(capk_app *a);      /* on the main thread first: 0, or -1 if no Java */
 capk__tls *capk__tls_open(const char *host, int port, int timeout_ms, char *err, size_t n,
                           char *proto, size_t pn);
 int  capk__tls_write(capk__tls *t, const void *p, size_t n, const char *host, char *err, size_t en);
 long capk__tls_read(capk__tls *t, void *p, size_t n, const char *host, char *err, size_t en);
 void capk__tls_close(capk__tls *t);
+/* jni.c: PdfRenderer for pdf.c, on its worker thread (attached from open to close) */
+typedef struct capk__pdf capk__pdf;
+capk__pdf *capk__pdf_open(int fd, int *pages, char *err, size_t n);            /* takes fd over */
+int  capk__pdf_size(capk__pdf *p, int page, float *w, float *h);               /* 0 or -1 */
+int  capk__pdf_draw(capk__pdf *p, const capk_pdf_view *v, uint32_t *px);       /* v->w x v->h pixels */
+int  capk__pdf_find(capk__pdf *p, int page, const char *text, capk_pdf_box **box);  /* how many; malloc'd */
+int  capk__pdf_finds(void);              /* 1 if this Android can */
+void capk__pdf_close(capk__pdf *p);
 /* gfx.c: a YUV 4:2:0 frame (w and h even), turned clockwise by turn degrees, then mirrored
    left to right if mirror, into c->px (room for w * h pixels): sets c->w, h and stride */
 typedef struct {

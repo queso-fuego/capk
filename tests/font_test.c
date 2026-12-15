@@ -29,6 +29,13 @@ static struct AFont the_font;
 static char the_matcher;
 AFontMatcher *AFontMatcher_create(void) { return (AFontMatcher *)(void *)&the_matcher; }
 void AFontMatcher_destroy(AFontMatcher *m) { (void)m; }
+void AFontMatcher_setStyle(AFontMatcher *m, uint16_t weight, bool italic)
+{
+    (void)m; (void)weight; (void)italic;
+}
+uint16_t AFont_getWeight(const AFont *f) { (void)f; return 400; }
+bool AFont_isItalic(const AFont *f) { (void)f; return 0; }
+size_t AFont_getAxisCount(const AFont *f) { (void)f; return 0; }
 AFont *AFontMatcher_match(const AFontMatcher *m, const char *family, const uint16_t *text,
                           const uint32_t n, uint32_t *run)
 {

@@ -41,7 +41,7 @@ int __android_log_print(int prio, const char *tag, const char *fmt, ...)
    as from a server that closes without TLS's close_notify. */
 struct capk__tls { int fd; };
 static int tls_cut, tls_port;
-int capk__tls_ready(capk_app *a) { (void)a; return 0; }
+int capk__java_ready(capk_app *a) { (void)a; return 0; }
 capk__tls *capk__tls_open(const char *host, int port, int timeout_ms, char *err, size_t n,
                           char *proto, size_t pn)
 {

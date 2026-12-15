@@ -84,6 +84,7 @@ perror
 pipe
 pipe2
 poll
+pread
 printf
 pthread_attr_destroy
 pthread_attr_init
@@ -99,6 +100,7 @@ qsort
 rand
 read
 readdir
+readlink
 realloc
 recv
 recvfrom
@@ -153,6 +155,7 @@ timerfd_settime
 tolower
 toupper
 uname
+rmdir
 unlink
 usleep
 vfprintf

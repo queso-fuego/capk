@@ -16,6 +16,8 @@
 #define MAX_DEPTH 8                   /* composite glyphs inside composite glyphs */
 #define MAX_PARTS 1000                /* components in one glyph, all levels together */
 #define MAX_SEGS 200000               /* line segments in one glyph's outline */
+#define THICKER 30                    /* a thickened font's stems grow by its em over this */
+#define SLANT 0.2f                    /* and a slanted one leans this much right for 1 up */
 #define CACHE 1024                    /* hash slots; the cache empties at half full */
 #define CACHE_BYTES (4 << 20)         /* or when its masks pass 4 MiB */
 
@@ -33,6 +35,7 @@ struct capk_font {
     uint32_t glyf, glyf_n, loca, loca_n, hmtx, hmtx_n, cmap;
     int cmap_fmt;                     /* 4 or 12 */
     int upem, loca_long, nglyphs, nhm, ascender, descender, gap;
+    int bold, slant;                  /* styles made from the outlines, for want of a file */
     glyph *cache;                     /* CACHE slots, id 0xffff empty */
     int cached;
     size_t bytes;                     /* in the cache's masks */
@@ -144,17 +147,27 @@ capk_font *capk_font_file(const char *path, int index)
     return f;
 }
 
-capk_font *capk_font_system(const char *family)
+capk_font *capk_font_system(const char *family) { return capk_font_system_style(family, 0, 0); }
+
+capk_font *capk_font_system_style(const char *family, int bold, int italic)
 {
     AFontMatcher *m = AFontMatcher_create();
     if (!m) return NULL;
+    AFontMatcher_setStyle(m, bold ? 700 : 400, italic != 0);
     const uint16_t a[] = { 'a' };
     AFont *af = AFontMatcher_match(m, family, a, 1, NULL);
     capk_font *f = NULL;
     if (af) {
         const char *path = AFont_getFontFilePath(af);
         f = path ? capk_font_file(path, (int)AFont_getCollectionIndex(af)) : NULL;
-        if (f) LOGI("font: %s is %s", family, path);
+        if (f) {
+            /* capk draws a variable font's default, upright and regular: no use for the axes */
+            int variable = AFont_getAxisCount(af) > 0;
+            f->bold = bold && (variable || AFont_getWeight(af) < 600);
+            f->slant = italic && (variable || !AFont_isItalic(af));
+        }
+        if (f) LOGI("font: %s%s%s is %s%s%s", family, bold ? " bold" : "", italic ? " italic" : "", path,
+                    f->bold ? ", thickened" : "", f->slant ? ", slanted" : "");
         else LOGE("font: %s is %s, not a TrueType font capk reads", family, path ? path : "?");
         AFont_close(af);
     }
@@ -226,7 +239,8 @@ static int glyph_index(const capk_font *f, uint32_t cp)
 static int advance(const capk_font *f, int g)
 {
     int i = g < f->nhm ? g : f->nhm - 1;
-    return (int)u16(f, f->hmtx + 4 * (uint64_t)i);
+    int w = (int)u16(f, f->hmtx + 4 * (uint64_t)i);
+    return f->bold && w ? w + f->upem / THICKER : w;
 }
 
 /* glyph g's bytes in glyf: 0 if it has none (a space) or they are out of range */
@@ -469,6 +483,22 @@ static void fill_line(float *acc, int w, int h, seg l)
     }
 }
 
+/* each pixel of the row m becomes the darkest of itself and those up to by pixels left of it,
+   the last of them in part */
+static void thicken(uint8_t *m, int w, float by)
+{
+    int whole = (int)by;
+    float part = by - (float)whole;
+    for (int x = w - 1; x >= 0; x--) {
+        int v = m[x];
+        for (int k = 1; k <= whole + 1 && k <= x; k++) {
+            int u = k <= whole ? m[x - k] : (int)((float)m[x - k] * part);
+            if (u > v) v = u;
+        }
+        m[x] = (uint8_t)v;
+    }
+}
+
 /* glyph g at px, from the cache or rasterized into it; NULL if out of memory */
 static const glyph *get_glyph(capk_font *f, int g, int px)
 {
@@ -483,8 +513,9 @@ static const glyph *get_glyph(capk_font *f, int g, int px)
     }
     glyph gl = { (uint16_t)g, (uint16_t)px, 0, 0, 0, 0, NULL };
     outline o = { NULL, 0, 0, 0, (float)px / f->upem };
-    xform id = { 1, 0, 0, 1, 0, 0 };
+    xform id = { 1, 0, f->slant ? SLANT : 0, 1, 0, 0 };
     glyph_outline(f, g, &id, 0, &o);
+    float more = f->bold ? (float)px / THICKER : 0;    /* each pixel also covers this far right */
     if (o.n > 0) {
         float x0 = o.s[0].x0, x1 = x0, y0 = o.s[0].y0, y1 = y0;
         for (int i = 0; i < o.n; i++) {
@@ -495,7 +526,7 @@ static const glyph *get_glyph(capk_font *f, int g, int px)
         float lim = 4.0f * px + 64;                    /* a glyph far past its em: not drawn */
         if (x0 > -lim && x1 < lim && y0 > -lim && y1 < lim) {
             int l = (int)floorf(x0), t = (int)floorf(y0);
-            int w = (int)ceilf(x1) - l, hh = (int)ceilf(y1) - t;
+            int w = (int)ceilf(x1 + more) - l, hh = (int)ceilf(y1) - t;
             float *acc = w > 0 && hh > 0 ? calloc((size_t)(w + 2) * hh, sizeof *acc) : NULL;
             uint8_t *mask = acc ? malloc((size_t)w * hh) : NULL;
             if (mask) {
@@ -510,6 +541,7 @@ static const glyph *get_glyph(capk_font *f, int g, int px)
                         float v = fabsf(sum);
                         mask[(size_t)y * w + x] = (uint8_t)(v >= 1 ? 255 : v * 255 + 0.5f);
                     }
+                    if (f->bold) thicken(mask + (size_t)y * w, w, more);
                 }
                 gl.left = (int16_t)l; gl.top = (int16_t)t;
                 gl.w = (uint16_t)w; gl.h = (uint16_t)hh;
@@ -578,6 +610,12 @@ int capk_font_text(capk_canvas *c, capk_font *f, int x, int y, int px, uint32_t 
 int capk_font_width(capk_font *f, int px, const char *s)
 {
     return run(NULL, f, 0, 0, px, 0, s, NULL);
+}
+
+int capk_font_advance(const capk_font *f, int px, unsigned cp)
+{
+    if (!f || !(px = clamp_px(px)) || cp < 0x20 || cp == 0x7f) return 0;
+    return (int)(((int64_t)advance(f, glyph_index(f, cp)) * px * 64 + f->upem / 2) / f->upem);
 }
 
 const char *capk_font_wrap(capk_canvas *c, capk_font *f, capk_box b, int px, uint32_t color,
