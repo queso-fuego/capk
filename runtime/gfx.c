@@ -1,4 +1,5 @@
-/* capk software drawing: rectangles, circles, lines, 5x7 bitmap text, images. */
+/* capk software drawing: rectangles, circles, lines, 5x7 bitmap text, images, and the
+   masks of TrueType glyphs (runtime/font.c). */
 #include "capk.h"
 #include <stdlib.h>
 #include <string.h>
@@ -152,6 +153,23 @@ static uint32_t over(uint32_t s, uint32_t d)
     if (a == 255) return s;
     if (a == 0) return d;
     return s + scale255(d & LANES, 255 - a) + (scale255(d >> 8 & LANES, 255 - a) << 8);
+}
+
+void capk__alpha_draw(capk_canvas *c, const uint8_t *mask, int w, int h, int x, int y,
+                      uint32_t color)
+{
+    int x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y;
+    int x1 = (int64_t)x + w > c->w ? c->w : x + w, y1 = (int64_t)y + h > c->h ? c->h : y + h;
+    for (int py = y0; py < y1; py++) {
+        const uint8_t *m = mask + (size_t)(py - y) * w + (x0 - x);
+        uint32_t *dst = c->px + (size_t)py * c->stride;
+        for (int px = x0; px < x1; px++, m++) {
+            if (!*m) continue;
+            uint32_t s = *m == 255 ? color
+                       : scale255(color & LANES, *m) | scale255(color >> 8 & LANES, *m) << 8;
+            dst[px] = over(s, dst[px]);
+        }
+    }
 }
 
 /* Where destination pixel i of n falls in a source n_src wide, sampling at pixel centers:

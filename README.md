@@ -13,7 +13,7 @@ whose code is one C shared library. Every APK step is a small C program:
 | `tools/stubgen.c` | the NDK's link-time stub libraries (`libc.so`, `libandroid.so`, ...) |
 | `tools/mkkey.c` | keytool / `openssl req -x509` (RSA-2048 key + self-signed debug certificate) |
 | `platform/include/` | the NDK sysroot headers: a small subset of Bionic + the NDK API + `jni.h`, written for capk |
-| `runtime/` | android_native_app_glue + a software renderer and 5x7 font |
+| `runtime/` | android_native_app_glue + a software renderer, a 5x7 font and a TrueType rasterizer |
 
 Nothing is downloaded: no NDK, no SDK. `platform/lib/*.syms` lists the symbols each system
 library provides; `stubgen` turns each list into a stub `.so` that the linker resolves against,
@@ -124,6 +124,13 @@ refused, an ALLOW button. Waydroid passes a desktop webcam through, but its came
 fill the frames an app reads, so there the app says the camera failed. Here on a Pixel 8:
 
 ![camera](docs/camera.png)
+
+`apps/fonts` shows text in the phone's own fonts, drawn by capk's TrueType rasterizer: lower
+case, accents, Greek and Cyrillic. SANS, SERIF and MONO pick the font, - and + its size, and
+TYPE (or a tap on the page) brings up the keyboard, to see your own text in it. Its buttons
+stay in the 5x7 font, as in every capk app:
+
+![fonts](docs/fonts.png)
 
 Each app draws its own launcher icon in C (`icon.c`), at build time:
 
@@ -248,6 +255,10 @@ it, and delete the two overlay files.
 - clean rebuilds must be byte-identical; GCC also builds valid APKs when clang is the default
 - `tests/gfx_test.c` runs `runtime/gfx.c` and `runtime/ui.c` on the host under ASan/UBSan
   (off-canvas drawing, UTF-8, cells, text wrapping, images scaled, blended and clipped)
+- `tests/font_test.c` runs `runtime/font.c` on the host under ASan/UBSan, on a small TrueType
+  font the test writes itself: the area each glyph covers (squares, a hole, circles of curves,
+  composites), both cmap formats, metrics and wrapping; then the font cut short at every length
+  and changed at random, which must be refused or drawn without a bad read
 - `tests/net_test.c` runs `runtime/net.c` on the host against a server in the test, on
   127.0.0.1: headers, bodies with 0 bytes, 1 MiB in pieces, bad addresses, failures
 - `tests/png_test.c` decodes what `tools/png.c` writes, with its own inflate, and compares
@@ -297,6 +308,21 @@ What the runtime offers, and an app that shows each:
   box, which reports where a cursor goes). They keep no state: work out the boxes from the
   screen size when drawing, and again when a touch comes in. `capk_text` takes UTF-8 and draws
   a hollow box for what the 5x7 font lacks. `apps/pad` and `apps/keys` show the pattern.
+- **TrueType text** (`runtime/font.c`), for text to read rather than labels: the 5x7 font
+  stays the one for buttons. `capk_font_system("sans-serif")` (or `"serif"`, `"monospace"`)
+  opens the phone's font, as libandroid's font matcher picks it, and `capk_font_file` /
+  `capk_font_open` a font file or one in memory (from the APK's assets, say).
+  `capk_font_text(c, f, x, y, px, color, s)` draws UTF-8 at an em size in pixels,
+  anti-aliased; `capk_font_width`, `capk_font_line` and `capk_font_ascent` measure, and
+  `capk_font_wrap` wraps in a box as `capk_text_wrap` does.
+  - capk reads the font itself (`cmap`, `hmtx`, `loca`, `glyf`) and fills each outline by the
+    area it covers in each pixel, keeping the glyphs it drew. On a Pixel 8, the fonts app's
+    first four lines of samples draw in about a millisecond, glyphs filled for the first time
+    included.
+  - Not done: hinting, kerning, the other weights of a variable font (its default instance
+    draws), CFF outlines (so no CJK, whose system fonts are CFF), shaping (Arabic, the Indic
+    scripts) and color emoji. A character the font lacks draws its `.notdef` glyph.
+  - `apps/fonts` shows it.
 - **Assets and files**: files in the app's `assets/` directory go into the APK, and
   `capk_asset(a, "name", &size)` reads one. `capk_load` and `capk_save` read and write files
   in the app's private data directory (the save is atomic). `apps/paint` uses all three.

@@ -67,7 +67,11 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       share. `apps/camera` saves photos to DCIM/capk, and `capk_media_scan` puts them in the
       gallery. Waydroid's webcam HAL cannot fill an image reader's buffers (YUV fails to map,
       JPEG arrives cut off after 16 KiB), so there the app says the camera failed.
-- [ ] **TrueType text**, maybe, beside the 5x7 font.
+- [x] **TrueType text**, beside the 5x7 font, which stays the one for the UI: `capk_font_*`
+      reads TrueType outlines itself and fills them anti-aliased, from the phone's fonts
+      (libandroid's font matcher) or the app's own. `apps/fonts` shows it.
+      Could come later: kerning (GPOS), a variable font's other weights (gvar), CFF outlines
+      (CJK), shaping (Arabic, Indic) and color emoji.
 - [x] **Image decoding** with `AImageDecoder` (API 30): `capk_image_decode` from bytes (an
       asset, a file or an http body) into a canvas, and `capk_image_draw`, scaled (bilinear)
       and blended. `apps/view` shows four samples; fetch shows image responses.
@@ -80,6 +84,10 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       (`onActivityResult`), so view draws its own browser.
 
 ## Example apps
+- [x] **hello**: the screen size, the last touch and a tap counter kept across a restart; a
+      theme button for the system's mode, light or dark
+- [x] **bounce**: balls under gravity, driven by vsync (`capk_animate`); tap to add one, drag to
+      fling, and the frame rate and drawing time shown
 - [x] **paint**: finger painting with several fingers, smooth strokes from historical points,
       saved between runs, palette loaded from an asset
 - [x] **tilt**: marbles that roll toward the low side of the phone (accelerometer; drag to
@@ -97,5 +105,11 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       bonus, and the game and best score saved
 - [x] **calc**: DEC (floating point), HEX and BIN (8 to 64 bits) with bitwise operators;
       expressions, a history, conversions, a hardware keyboard
+- [x] **tuner**: the note the microphone hears and how many cents off it is, with the level
+      and the waveform (`capk_audio_record`, pitch by McLeod's method)
+- [x] **view**: an image viewer for JPEG, PNG, WebP and GIF, animations included; opens images
+      from shared storage, zooms with two fingers, a double tap, a wheel or the keys
 - [x] **camera**: the live picture and photos, saved to shared storage for the gallery; front
       and back cameras, the last photo shown small and whole
+- [x] **fonts**: text in the phone's own fonts, sans, serif and mono, from 8 to 72dp, with
+      samples in several scripts and the user's own text typed in

@@ -126,6 +126,36 @@ const char *capk_theme_name(const capk_app *a);       /* "AUTO", "LIGHT" or "DAR
 const char *capk_text_wrap(capk_canvas *c, capk_box b, int scale, uint32_t color, const char *s,
                            int *cx, int *cy);
 
+/* TrueType text (runtime/font.c), beside the 5x7 font, which stays the one for buttons and
+   labels: for text to read, in lower case and with accents. capk reads TrueType outlines
+   (glyf) itself and draws them anti-aliased, with no hinting and no kerning; a variable font
+   draws its default instance. A character the font lacks draws its .notdef glyph, often a box.
+   No shaping: scripts that need it (Arabic, the Indic scripts) and color emoji do not draw
+   right. A font keeps a cache of the glyphs it drew, at each size.
+   capk_font_system: the phone's font for a family ("sans-serif", "serif", "monospace"), as
+   libandroid's font matcher picks it; NULL if that is not TrueType (CFF, as for CJK) or
+   cannot be read. capk_font_file: a font file, mapped into memory (index: the font in a
+   .ttc collection, else 0). capk_font_open: a font in memory, such as capk_asset's buffer,
+   which the caller keeps until capk_font_free. All three return NULL for what is not a
+   TrueType font capk can read, and the other functions take NULL and do nothing. */
+typedef struct capk_font capk_font;
+capk_font *capk_font_system(const char *family);
+capk_font *capk_font_file(const char *path, int index);
+capk_font *capk_font_open(const void *ttf, size_t size);
+void       capk_font_free(capk_font *f);
+/* px is the em size in pixels (capk_dp(a, 16) for 16dp text). x, y is the top left of the
+   line, as for capk_text: the baseline is capk_font_ascent below y. color is drawn with
+   anti-aliased edges, and its alpha is honored (premultiplied, like an image's). Returns the
+   width drawn; c NULL measures only. Controls ('\n' included) draw nothing. */
+int  capk_font_text(capk_canvas *c, capk_font *f, int x, int y, int px, uint32_t color,
+                    const char *s);
+int  capk_font_width(capk_font *f, int px, const char *s);
+int  capk_font_ascent(capk_font *f, int px);     /* top of the line to the baseline */
+int  capk_font_line(capk_font *f, int px);       /* from one line to the next */
+/* as capk_text_wrap, in a TrueType font: lines capk_font_line apart */
+const char *capk_font_wrap(capk_canvas *c, capk_font *f, capk_box b, int px, uint32_t color,
+                           const char *s, int *cx, int *cy);
+
 /* files (runtime/files.c). capk_asset reads the APK's assets/NAME (NAME given without
    "assets/"); capk_load reads NAME from the app's private data directory, or from anywhere
    if NAME is a full path ("/storage/emulated/0/..." needs a storage permission). Both return a
@@ -347,6 +377,9 @@ typedef struct {
     const uint8_t *y, *u, *v;
     int w, h, y_stride, uv_stride, uv_step;      /* bytes; uv_step: 1 or 2 (interleaved) */
 } capk__yuv;
+/* an 8-bit coverage mask (w x h, rows w apart) at x, y in color: TrueType glyphs */
+void capk__alpha_draw(capk_canvas *c, const uint8_t *mask, int w, int h, int x, int y,
+                      uint32_t color);
 void capk__yuv_to_canvas(const capk__yuv *f, int turn, int mirror, capk_canvas *c);
 void capk__ui_frame(void);                                /* ui.c: a frame starts */
 int  capk__ui_drawn(int i, capk_box *b, const char **label);  /* its i-th button, if any */

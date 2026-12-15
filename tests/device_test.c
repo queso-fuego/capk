@@ -673,7 +673,7 @@ static void test_rotation(void)
 {
     static const char *const apps[] = { "hello", "bounce", "paint", "tilt", "keys", "pad",
                                          "fetch", "devinfo", "timer", "calc", "snake", "tuner",
-                                         "view", "camera" };
+                                         "view", "camera", "fonts" };
     char *was = out(NULL, "shell wm user-rotation");               /* "lock 0" or "free" */
     was[strcspn(was, "\r\n")] = 0;
     sh("shell wm user-rotation lock 0");
@@ -1239,6 +1239,71 @@ static void test_pad(void)
     finish();
 }
 
+/* how many different colors r has: anti-aliased text has many */
+static int colors(const shot *s, box r)
+{
+    static uint32_t seen[4096];
+    int n = 0;
+    for (int y = r.y; y < r.y + r.h; y++)
+        for (int x = r.x; x < r.x + r.w && n < 4096; x++) {
+            uint32_t c = at(s, x, y);
+            int i = 0;
+            while (i < n && seen[i] != c) i++;
+            if (i == n) seen[n++] = c;
+        }
+    return n;
+}
+
+static void test_fonts(void)
+{
+    screen s;
+    box plus;
+    sh("shell pm clear org.capk.fonts");          /* SANS at 18dp, no typed text */
+    if (start("fonts", &s)) return;
+    CHECK(wait_log("font: sans-serif is /", 3000) && wait_log("font: serif is /", 1000) &&
+          wait_log("font: monospace is /", 1000), "a family has no TrueType font");
+    CHECK(wait_log("fonts: sans-serif at 18dp", 2000), "no text drawn at 18dp");
+    if (!button(&s, "+", &plus)) { CHECK(0, "no + button"); finish(); return; }
+    box text = { 0, plus.y + plus.h + dp(&s, 40), s.w, dp(&s, 160) };
+    shot a = take();
+    CHECK(colors(&a, text) > 20, "the text has %d colors: not anti-aliased", colors(&a, text));
+    static const char *const fam[3][2] = { { "SERIF", "serif" }, { "MONO", "monospace" },
+                                           { "SANS", "sans-serif" } };
+    for (int i = 0; i < 3; i++) {
+        char want[64];
+        snprintf(want, sizeof want, "fonts: %s at 18dp", fam[i][1]);
+        sh("logcat -c");
+        CHECK(press(fam[i][0]) && (i == 2 || wait_log(want, 3000)), "%s: not drawn", fam[i][0]);
+        shot b = take();
+        long d = changed(&a, &b, text);
+        CHECK(i == 2 ? d == 0 : d > 0, "%s: %ld pixels changed", fam[i][0], d);
+        free(b.px);
+    }
+    sh("logcat -c");
+    CHECK(press("+") && wait_log("fonts: sans-serif at 20dp", 3000), "+ does not grow the text");
+    shot b = take();
+    CHECK(changed(&a, &b, text) > 0, "the text at 20dp is the same");
+    CHECK(press("-"), "no - button");
+    shot c = take();
+    CHECK(changed(&a, &c, text) == 0, "back at 18dp, %ld pixels differ", changed(&a, &c, text));
+    CHECK(press("TYPE"), "no TYPE button");                /* the keyboard: type into it */
+    msleep(1000);
+    sh("shell input text capk%%stest");
+    msleep(500);
+    CHECK(press("DONE"), "no DONE button while typing");
+    msleep(600);
+    shot d = take();
+    CHECK(changed(&a, &d, text) > 0, "typed text shows");
+    CHECK(button_now("CLEAR"), "no CLEAR button with text typed");
+    CHECK(press("MONO") && press("+"), "no MONO or + button");
+    restart(&s);
+    CHECK(wait_log("fonts: monospace at 20dp", 3000), "MONO at 20dp is not kept");
+    CHECK(press("CLEAR"), "the typed text is not kept");
+    CHECK(!button_now("CLEAR"), "CLEAR stays");
+    free(a.px); free(b.px); free(c.px); free(d.px);
+    finish();
+}
+
 /* fetch gets its pages from this server, on the host's 127.0.0.1, which adb reverse
    makes the device's 127.0.0.1 too */
 static int requests;
@@ -1404,7 +1469,8 @@ int main(int argc, char **argv)
         { "tilt", test_tilt }, { "keys", test_keys }, { "pad", test_pad }, { "fetch", test_fetch },
         { "devinfo", test_devinfo }, { "timer", test_timer }, { "calc", test_calc },
         { "snake", test_snake }, { "tuner", test_tuner }, { "view", test_view },
-        { "camera", test_camera }, { "sound", test_sound }, { "rotation", test_rotation },
+        { "camera", test_camera }, { "fonts", test_fonts }, { "sound", test_sound },
+        { "rotation", test_rotation },
     };
     for (size_t i = 0; i < sizeof tests / sizeof *tests; i++) {
         int wanted = argc == 2;

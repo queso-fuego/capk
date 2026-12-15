@@ -30,7 +30,7 @@ CHECK := $(B)/checkapk
 HAVE_CLANG := $(shell command -v clang)
 HAVE_GCC   := $(shell command -v gcc)
 
-check: kat gfx files net png tuner platform $(APPS:%=app-%) tamper keygen
+check: kat gfx font files net png tuner platform $(APPS:%=app-%) tamper keygen
 	@echo "all tests passed"
 
 keygen: $(CHECK) $(TOP)/bin/mkkey
@@ -64,6 +64,13 @@ $(B)/gfx_test: gfx_test.c $(TOP)/runtime/gfx.c $(TOP)/runtime/ui.c $(TOP)/runtim
 	    -fno-sanitize-recover=all -I$(TOP)/runtime -idirafter $(PLATFORM)/include \
 	    -o $@ $(filter %.c,$^)
 gfx: $(B)/gfx_test
+	@$<
+
+$(B)/font_test: font_test.c $(TOP)/runtime/font.c $(TOP)/runtime/gfx.c $(TOP)/runtime/capk.h | $(B)
+	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
+	    -fno-sanitize-recover=all -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -I$(TOP)/runtime \
+	    -idirafter $(PLATFORM)/include -o $@ $(filter %.c,$^) -lm
+font: $(B)/font_test
 	@$<
 
 $(B)/files_test: files_test.c $(TOP)/runtime/files.c $(TOP)/runtime/capk.h | $(B)
@@ -146,7 +153,7 @@ device-syms: $(CHECK)
 	@for p in $(DEVLIBS); do $(ADB) pull $$p $(B)/device/ >/dev/null || exit 1; done
 	@for l in $(STUBLIBS); do $(CHECK) -l $(B)/device/$$l.so $(PLATFORM)/lib/$$l.syms || exit 1; done
 
-DEVICE_APPS := hello bounce paint tilt keys pad fetch devinfo timer calc snake tuner view camera
+DEVICE_APPS := hello bounce paint tilt keys pad fetch devinfo timer calc snake tuner view camera fonts
 $(B)/device_test: device_test.c | $(B)
 	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -D_GNU_SOURCE -o $@ $< -lpthread -lm
 device: $(B)/device_test
@@ -177,4 +184,4 @@ tamper: app-hello
 clean:
 	rm -rf $(B)
 
-.PHONY: check kat gfx files net png tuner platform platform-tc platform-abi device-syms device tamper keygen clean
+.PHONY: check kat gfx font files net png tuner platform platform-tc platform-abi device-syms device tamper keygen clean
