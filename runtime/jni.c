@@ -517,6 +517,9 @@ static jobject make_edit(JNIEnv *env, capk_app *a)
     /* TYPE_CLASS_TEXT | TYPE_TEXT_FLAG_MULTI_LINE | TYPE_TEXT_FLAG_NO_SUGGESTIONS: enter types
        "\n", and keyboards commit each character rather than composing whole words */
     jcall(&r, e, "setInputType", "(I)V", (jint)(0x1 | 0x20000 | 0x80000));
+    /* IME_FLAG_NO_FULLSCREEN | IME_FLAG_NO_EXTRACT_UI: in landscape too, the keyboard leaves
+       the app in sight, rather than showing this field, always empty, over all of it */
+    jcall(&r, e, "setImeOptions", "(I)V", (jint)(0x02000000 | 0x10000000));
     jobject lp = jnew(&r, "android/view/ViewGroup$LayoutParams", "(II)V", (jint)1, (jint)1);
     jcall(&r, act, "addContentView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V",
           e, lp);
