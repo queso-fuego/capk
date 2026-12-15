@@ -1312,19 +1312,21 @@ static int noted(const char *text, int want)
 }
 
 /* Works on a list of its own, deleted at the end: the phone's owner may keep notes in the app,
-   so its data is not cleared. A new note is the first, so "To do" is the test's. */
+   so its data is not cleared. */
 static void test_notes(void)
 {
     screen s;
     if (start("notes", &s)) return;
     CHECK(press("+ TODO LIST"), "no + TODO LIST button");
     msleep(1000);
+    sh("shell input text capk%%slist");              /* its title, then on to the first todo */
+    sh("shell input keyevent ENTER");
     sh("shell input text capk%%sone");
     sh("shell input keyevent ENTER");
     sh("shell input text capk%%stwo");
     sh("shell input keyevent ENTER ENTER");          /* on an empty todo: the list ends */
     sh("shell input text after");
-    CHECK(noted("To do\n[ ] capk one\n[ ] capk two\nafter\n", 1), "the list typed is not saved");
+    CHECK(noted("\ncapk list\n[ ] capk one\n[ ] capk two\nafter\n", 1), "the list typed is not saved");
     sh("logcat -c");
     CHECK(press("TICK 1") && wait_log("notes: 1 of 2 done", 3000), "a tap does not tick a todo");
     CHECK(press("TODO") && noted("\n[ ] after\n", 1), "TODO does not give the line a box");
@@ -1337,12 +1339,24 @@ static void test_notes(void)
     msleep(800);
     sh("shell input text ZZ");
     CHECK(noted("[x] capk oneZZ\n[ ] capk two\n", 1), "a tap does not place the cursor");
+    tap(s.w - dp(&s, 40), b.y - dp(&s, 28));         /* and in the title, to change it */
+    msleep(500);
+    sh("shell input text 2");
+    CHECK(noted("\ncapk list2\n[x] capk oneZZ\n", 1), "the title does not change");
     restart(&s);
     CHECK(button(&s, "LIST", &b) && button(&s, "TICK 2", &b), "the open note is not kept");
     CHECK(press("DELETE") && noted("capk oneZZ", 0), "DELETE does not delete");
     CHECK(press("UNDO") && noted("capk oneZZ", 1), "UNDO does not bring it back");
-    CHECK(press("To do") && button_now("TICK 2"), "a tap in the list does not open the note");
+    CHECK(press("capk list2") && button_now("TICK 2"), "a tap in the list does not open the note");
     CHECK(press("DELETE") && noted("capk oneZZ", 0), "DELETE after UNDO does not delete");
+    /* without a title, the list says so */
+    CHECK(press("+ NOTE"), "no + NOTE button");
+    msleep(1000);
+    sh("shell input keyevent ENTER");
+    sh("shell input text capk%%stext");
+    CHECK(noted("\n\ncapk text\n", 1), "Enter in an empty title does not go on to the text");
+    CHECK(press("LIST") && press("Untitled note") && press("DELETE") && noted("capk text", 0),
+          "no untitled note to open and delete");
     /* a note with nothing written in it is not kept */
     char *before = out(NULL, "shell run-as org.capk.notes cat files/notes.txt");
     CHECK(press("+ NOTE") && press("LIST"), "no + NOTE or LIST button");
