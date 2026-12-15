@@ -115,8 +115,8 @@ draws them scaled and blended over a checkerboard that shows through where they 
 see-through. An image starts fitted to the screen. Two fingers, a double tap, a mouse wheel or
 + and - zoom it, and a drag moves it. PREV and NEXT, or a swipe while it fits, go to the
 others. OPEN browses the phone's shared storage (DCIM, Pictures, Download ...) for more,
-after asking for the photos permission: an image tapped there opens, and PREV and NEXT then
-go through its folder.
+after asking for the photos permission, with a small preview of each image: an image tapped
+there opens, and PREV and NEXT then go through its folder.
 
 ![view](docs/view.png)
 
@@ -383,8 +383,10 @@ What the runtime offers, and an app that shows each:
     decodes the next frame in place when its time comes, and a timer asks for a redraw just
     then, so the app keeps drawing on demand. In the background the animation waits.
     `capk_anim_close` frees it.
-  - Decoding runs on the main thread: a phone photo takes a moment. `apps/view` shows it
-    all, and `apps/fetch` shows an image response. An app that never decodes does not link
+  - Decoding runs on the thread that asks: on the main one, a phone photo holds the app up for
+    a moment. `capk_load` and `capk_image_decode` work on any thread, and `apps/view` decodes
+    its browser's previews that way, handing them to the main thread through a pipe. It shows
+    it all, and `apps/fetch` shows an image response. An app that never decodes does not link
     `libjnigraphics`.
 - **The camera**: `capk_camera_count` and `capk_camera_facing` list the cameras.
   `capk_camera_start(a, i, max_w, max_h)` opens camera `i`, asking for the `CAMERA` permission

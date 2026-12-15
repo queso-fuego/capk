@@ -1231,6 +1231,16 @@ static void test_view(void)
     CHECK(press("Pictures/") && press("capk-test/"), "no Pictures/capk-test/ to tap");
     CHECK(wait_log("view: browsing " VIEW_DIR ", 1 folders and 2 images", 3000),
           "the folder does not list its images (and only them)");
+    /* each with a small preview at the left of its row */
+    CHECK(wait_log("view: preview of a-pink.png 48x48", 3000) &&
+          wait_log("view: preview of b-anim.webp 48x48", 3000), "the images have no previews");
+    msleep(400);
+    box row;
+    CHECK(!list(&s) && button(&s, "a-pink.png", &row), "no row for a-pink.png");
+    shot listed = take();
+    CHECK(at(&listed, row.x + dp(&s, 16 + 24), row.y + row.h / 2) == 0xc81e96,
+          "the preview does not show, in its color");
+    free(listed.px);
     sh("logcat -c");
     CHECK(press("a-pink.png") && wait_log("view: a-pink.png PNG 48x48", 3000),
           "an image tapped does not open");

@@ -1,17 +1,22 @@
 /* view: an image viewer. It starts on four pictures in the APK's assets, one in each format
  * every Android decodes (JPEG, PNG, WebP, GIF), and OPEN browses the phone's shared storage for
  * more: an image tapped there opens, and PREV and NEXT then go through the images of its folder.
+ * Each image there has a small preview, decoded on a thread of its own once its row shows.
  * Images open with capk_anim_open, which plays an animated GIF or WebP, and capk_image_draw
  * draws them over a checkerboard that shows through where they are see-through. An image starts
  * fitted to the screen; two fingers, a double tap, a mouse wheel or + and - zoom it, and a drag
  * moves it. PREV and NEXT, a swipe while it fits, or the arrow keys go to another. */
 #include "capk.h"
+#include <android/looper.h>
 #include <dirent.h>
+#include <fcntl.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 static const char *const samples[] = { "mandelbrot.jpg", "bubbles.png", "aurora.webp", "tiles.gif" };
 #define N_SAMPLES (int)(sizeof samples / sizeof *samples)
@@ -45,7 +50,8 @@ static int allowed;                     /* holds the permission to read the user
 
 static int scale(capk_app *a) { return capk_dp(a, 2.0f); }
 static int bar_h(capk_app *a) { return capk_dp(a, 56); }
-static int row_h(capk_app *a) { return capk_dp(a, 52); }
+static int row_h(capk_app *a) { return capk_dp(a, 60); }
+static int thumb_side(capk_app *a) { return capk_dp(a, 48); }
 
 static capk_box top_bar(capk_app *a)            /* the name and the format, size and zoom */
 {
@@ -147,6 +153,112 @@ static int scan(const char *dir, int folders, list *out)
     return out->n;
 }
 
+/* ------------------------------------------------------------------ previews */
+
+/* The browser's small images, the latest N_THUMBS shown. Drawing a row without one starts a
+   job: a thread reads and decodes the file, and hands the job back through a pipe to the main
+   thread, the only one to touch thumbs. At most N_JOBS run, and a redraw after each starts the
+   next, so rows scrolled past quickly are never decoded. */
+#define N_THUMBS 96                     /* more than a screen has rows */
+#define N_JOBS 3
+enum { THUMB_NONE, THUMB_LOADING, THUMB_READY, THUMB_FAILED };
+typedef struct {
+    char path[PATH + 256];
+    int state;
+    unsigned used;                      /* when it was last drawn: the oldest makes room */
+    capk_canvas img;
+} thumb;
+static thumb thumbs[N_THUMBS];
+static unsigned thumb_clock;
+static int jobs, done_pipe[2] = { -1, -1 };
+
+typedef struct { char path[PATH + 256]; int side, ms; capk_canvas img; } job;
+
+static long ms_since(const struct timespec *t0)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (t.tv_sec - t0->tv_sec) * 1000 + (t.tv_nsec - t0->tv_nsec) / 1000000;
+}
+
+static thumb *find_thumb(const char *path)
+{
+    for (int i = 0; i < N_THUMBS; i++)
+        if (thumbs[i].state != THUMB_NONE && !strcmp(thumbs[i].path, path)) return &thumbs[i];
+    return NULL;
+}
+
+static void *thumb_worker(void *arg)            /* img.px stays NULL if it does not decode */
+{
+    job *j = arg;
+    struct timespec t0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    size_t size;
+    void *data = capk_load(app, j->path, &size);
+    if (data) capk_image_decode(data, size, j->side, j->side, &j->img);
+    free(data);
+    j->ms = (int)ms_since(&t0);
+    if (write(done_pipe[1], &j, sizeof j) != (ssize_t)sizeof j) LOGE("view: cannot hand back a preview");
+    return NULL;
+}
+
+static int on_thumb(int fd, int events, void *data)
+{
+    (void)events; (void)data;
+    job *j;
+    while (read(fd, &j, sizeof j) == (ssize_t)sizeof j) {
+        jobs--;
+        thumb *t = find_thumb(j->path);
+        if (t && t->state == THUMB_LOADING) {
+            t->state = j->img.px ? THUMB_READY : THUMB_FAILED;
+            t->img = j->img;
+            LOGI("view: preview of %s %dx%d in %d ms", strrchr(j->path, '/') + 1, t->img.w, t->img.h, j->ms);
+        } else {
+            capk_image_free(&j->img);           /* forgotten meanwhile */
+        }
+        free(j);
+        if (kept.browsing) capk_redraw(app);
+    }
+    return 1;
+}
+
+/* the preview of the image at path, started if it is new; NULL while too many are under way */
+static thumb *get_thumb(capk_app *a, const char *path)
+{
+    thumb *t = find_thumb(path);
+    if (!t) {
+        if (jobs >= N_JOBS || done_pipe[1] < 0) return NULL;
+        for (int i = 0; i < N_THUMBS; i++)      /* a free one (used 0), or the oldest */
+            if (thumbs[i].state != THUMB_LOADING && (!t || thumbs[i].used < t->used)) t = &thumbs[i];
+        job *j = calloc(1, sizeof *j);
+        if (!j) return NULL;
+        capk_image_free(&t->img);
+        snprintf(t->path, sizeof t->path, "%s", path);
+        snprintf(j->path, sizeof j->path, "%s", path);
+        j->side = thumb_side(a);
+        pthread_t id;
+        if (pthread_create(&id, NULL, thumb_worker, j) == 0) {
+            pthread_detach(id);
+            t->state = THUMB_LOADING;
+            jobs++;
+        } else {
+            t->state = THUMB_FAILED;
+            free(j);
+        }
+    }
+    t->used = ++thumb_clock;
+    return t;
+}
+
+static void forget_thumbs(void)
+{
+    for (int i = 0; i < N_THUMBS; i++) {
+        capk_image_free(&thumbs[i].img);
+        thumbs[i].state = THUMB_NONE;
+        thumbs[i].used = 0;
+    }
+}
+
 /* ------------------------------------------------------------------ the image and the view */
 
 static int count(void) { return kept.folder[0] ? pics.n : N_SAMPLES; }
@@ -168,12 +280,11 @@ static void load(capk_app *a)
     size_t size;
     void *data = kept.folder[0] ? capk_load(a, path, &size) : capk_asset(a, name, &size);
     if (!data) { LOGE("view: cannot read %s", path); return; }
-    struct timespec t0, t1;
+    struct timespec t0;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     anim = capk_anim_open(a, data, size, MAX_SIDE, MAX_SIDE);
-    clock_gettime(CLOCK_MONOTONIC, &t1);
+    long ms = ms_since(&t0);
     free(data);
-    long ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
     if (!anim) { LOGE("view: %s did not decode", name); return; }
     img = *capk_anim_frame(anim);
     LOGI("view: %s %s %dx%d decoded in %ld ms%s", name, format_of(name), img.w, img.h, ms,
@@ -266,7 +377,9 @@ static void pick(capk_app *a, int i)            /* a row tapped */
 
 static void on_lifecycle(int resumed)           /* back from the permission dialog, say */
 {
-    if (resumed && kept.browsing) browse(app, kept.dir);
+    if (!resumed) return;
+    forget_thumbs();                            /* another app may have changed the files */
+    if (kept.browsing) browse(app, kept.dir);
 }
 
 /* screen pixels per image pixel when the image fits the view */
@@ -329,6 +442,11 @@ static int fitted(void) { return kept.zoom < 1.001f; }
 void app_init(capk_app *a)
 {
     app = a;
+    if (done_pipe[0] < 0 && pipe2(done_pipe, O_CLOEXEC) == 0) {     /* once per process */
+        fcntl(done_pipe[0], F_SETFL, O_NONBLOCK);
+        ALooper_addFd(ALooper_forThread(), done_pipe[0], ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT,
+                      on_thumb, NULL);
+    }
     capk_keep(a, &kept, sizeof kept);
     kept.folder[sizeof kept.folder - 1] = kept.dir[sizeof kept.dir - 1] = 0;
     kept.file[sizeof kept.file - 1] = 0;
@@ -366,6 +484,30 @@ static void top(capk_app *a, capk_canvas *c, const palette *p, const char *name,
     capk_theme_button(c, a, theme_box(a), s, p->key, p->ink);
 }
 
+/* a row's picture, in the square b: a folder, or the image's preview, fitted */
+static void draw_thumb(capk_app *a, capk_canvas *c, const palette *p, capk_box b, const entry *e)
+{
+    if (e->folder) {
+        int w = b.w * 3 / 4, h = b.w / 2, x = b.x + (b.w - w) / 2, y = b.y + (b.h - h) / 2;
+        capk_rect(c, x, y - b.h / 12, w * 2 / 5, b.h / 12, p->dim);          /* its tab */
+        capk_rect(c, x, y, w, h, p->dim);
+        return;
+    }
+    char path[PATH + 256];
+    snprintf(path, sizeof path, "%s/%s", kept.dir, e->name);
+    const thumb *t = get_thumb(a, path);
+    capk_rect(c, b.x, b.y, b.w, b.h, p->check_b);
+    if (t && t->state == THUMB_READY) {
+        float fx = (float)b.w / t->img.w, fy = (float)b.h / t->img.h, f = fx < fy ? fx : fy;
+        int w = (int)lroundf(t->img.w * f), h = (int)lroundf(t->img.h * f);
+        if (w < 1) w = 1;
+        if (h < 1) h = 1;
+        capk_image_draw(c, &t->img, b.x + (b.w - w) / 2, b.y + (b.h - h) / 2, w, h);
+    } else if (t && t->state == THUMB_FAILED) {
+        capk_text_center(c, b, scale(a), p->dim, "?");
+    }
+}
+
 static void draw_browser(capk_app *a, capk_canvas *c, const palette *p)
 {
     int s = scale(a), rh = row_h(a), m = capk_dp(a, 16);
@@ -380,8 +522,11 @@ static void draw_browser(capk_app *a, capk_canvas *c, const palette *p)
         snprintf(label, sizeof label, "%s%s", rows.e[i].name, rows.e[i].folder ? "/" : "");
         capk_button(c, r, s, p->check_a, p->check_a, label);   /* a tap target, for tests too */
         capk_rect(c, r.x + m, y + rh - capk_dp(a, 1), r.w - 2 * m, capk_dp(a, 1), p->key);
-        int ts = capk_text_fit(s, 1, r.w - 2 * m, label);
-        capk_text(c, r.x + m, y + (rh - 7 * ts) / 2, ts, rows.e[i].folder ? p->ink : p->dim, label);
+        int side = thumb_side(a), tx = r.x + 2 * m + side;
+        capk_box pic = { r.x + m, y + (rh - side) / 2, side, side };
+        draw_thumb(a, c, p, pic, &rows.e[i]);
+        int ts = capk_text_fit(s, 1, r.x + r.w - m - tx, label);
+        capk_text(c, tx, y + (rh - 7 * ts) / 2, ts, rows.e[i].folder ? p->ink : p->dim, label);
     }
     if (!allowed) {
         capk_box msg = { safe.x + m, v.y + v.h / 2 - capk_dp(a, 96), safe.w - 2 * m, capk_dp(a, 80) };

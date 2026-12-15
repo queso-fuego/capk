@@ -119,7 +119,7 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
 - [x] **tuner**: the note the microphone hears and how many cents off it is, with the level
       and the waveform (`capk_audio_record`, pitch by McLeod's method)
 - [x] **view**: an image viewer for JPEG, PNG, WebP and GIF, animations included; opens images
-      from shared storage, zooms with two fingers, a double tap, a wheel or the keys
+      from shared storage, with previews in its browser, zooms with two fingers, a double tap, a wheel or the keys
 - [x] **camera**: the live picture and photos, saved to shared storage for the gallery; front
       and back cameras, the last photo shown small and whole
 - [x] **fonts**: text in the phone's own fonts, sans, serif and mono, from 8 to 72dp, with
