@@ -13,7 +13,6 @@
 #include <GLES3/gl3.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 static EGLDisplay dpy = EGL_NO_DISPLAY;
 static EGLConfig config;
@@ -30,13 +29,6 @@ static int ui_w, ui_h;              /* their size, and the texture's */
 static GLuint ui_tex, ui_prog, ui_vao;
 static int ui_redraws, ui_uploaded; /* for the log */
 static double ui_ms;
-
-static double ms_since(const struct timespec *t0)
-{
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (double)(t.tv_sec - t0->tv_sec) * 1e3 + (double)(t.tv_nsec - t0->tv_nsec) * 1e-6;
-}
 
 unsigned capk_gl_program(const char *vertex, const char *fragment)
 {
@@ -178,8 +170,7 @@ static void free_ui(void)
    frame, while a label that changed is a few rows. */
 static void draw_ui(capk_app *a)
 {
-    struct timespec t0;
-    clock_gettime(CLOCK_MONOTONIC, &t0);
+    int64_t t0 = capk_now_ns();
     int w = a->width, h = a->height, full = 0, rows = 0;
     if (w != ui_w || h != ui_h || !ui_px) {
         free_ui();
@@ -240,7 +231,7 @@ static void draw_ui(capk_app *a)
     ui_rows = ui_old_rows;
     ui_old_rows = r;
     /* what it costs: the first time at a size, and the average of the next 20 */
-    double ms = ms_since(&t0);
+    double ms = (double)(capk_now_ns() - t0) / 1e6;
     if (full) LOGI("gl: layer %dx%d drawn and uploaded in %.1f ms", w, h, ms);
     else if (ui_redraws < 20) {
         ui_ms += ms;

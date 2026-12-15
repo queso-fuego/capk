@@ -90,7 +90,7 @@ READ_FLAGS := -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -D_GNU_SOURCE -I$
               -idirafter $(PLATFORM)/include
 READ_DEPS  := books.h $(wildcard $(READ)/*.[ch]) $(wildcard $(TOP)/runtime/*.[ch]) $(TOP)/tools/png.c $(TOP)/tools/png.h
 EPUB_SRCS  := $(addprefix $(READ)/,layout.c epub.c html.c zip.c) $(addprefix $(TOP)/runtime/,font.c gfx.c) $(TOP)/tools/png.c
-READ_SRCS  := $(EPUB_SRCS) $(addprefix $(READ)/,library.c pdfview.c epubview.c) $(addprefix $(TOP)/runtime/,pdf.c ui.c)
+READ_SRCS  := $(EPUB_SRCS) $(addprefix $(READ)/,library.c pdfview.c epubview.c) $(addprefix $(TOP)/runtime/,pdf.c ui.c loop.c)
 
 $(B)/epub_test: epub_test.c $(READ_DEPS) | $(B)
 	$(HOSTCC) $(READ_FLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ $< $(EPUB_SRCS) -lz -lm -lpthread
@@ -118,7 +118,7 @@ files: $(B)/files_test
 	@rm -rf $(B)/files && mkdir -p $(B)/files
 	@$< $(B)/files
 
-$(B)/net_test: net_test.c $(TOP)/runtime/net.c $(TOP)/runtime/capk.h | $(B)
+$(B)/net_test: net_test.c $(TOP)/runtime/net.c $(TOP)/runtime/loop.c $(TOP)/runtime/capk.h | $(B)
 	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
 	    -fno-sanitize-recover=all -D_GNU_SOURCE -I$(TOP)/runtime -idirafter $(PLATFORM)/include \
 	    -o $@ $(filter %.c,$^) -lpthread

@@ -8,8 +8,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <time.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define PERM "android.permission.CAMERA"
@@ -30,13 +30,6 @@ static int reviewing;                 /* showing the last photo whole */
 static int busy;                      /* a photo is on its way */
 static int64_t flash_until;           /* CLOCK_MONOTONIC: the white flash after the shutter */
 static int saved;                     /* photos saved this run, for the log */
-
-static int64_t now_ns(void)
-{
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
-}
 
 static void start(capk_app *a)
 {
@@ -134,7 +127,7 @@ static void shoot(capk_app *a)
 {
     if (busy || capk_camera_photo(a, on_photo, NULL) != 0) return;
     busy = 1;
-    flash_until = now_ns() + FLASH_NS;
+    flash_until = capk_now_ns() + FLASH_NS;
     capk_animate(a, 1);                  /* until the flash is over */
 }
 
@@ -249,7 +242,7 @@ void app_draw(capk_app *a, capk_canvas *c)
     if (f && st == CAPK_CAMERA_ON) {
         capk_box v = fit(f, L.view);
         capk_image_draw(c, f, v.x, v.y, v.w, v.h);
-        if (now_ns() < flash_until) capk_rect(c, v.x, v.y, v.w, v.h, RGB(255, 255, 255));
+        if (capk_now_ns() < flash_until) capk_rect(c, v.x, v.y, v.w, v.h, RGB(255, 255, 255));
     } else if (st == CAPK_CAMERA_WAITING) {
         say(c, a, L.view, p->ink, "THE CAMERA IS OFF", -30 * s);
         say(c, a, L.view, p->dim, "ALLOW IT TO SEE", -18 * s);
@@ -260,7 +253,7 @@ void app_draw(capk_app *a, capk_canvas *c)
             : st == CAPK_CAMERA_FAILED ? (capk_camera_count(a) ? "THE CAMERA FAILED" : "NO CAMERA")
             : "STARTING", 0);
     }
-    if (now_ns() >= flash_until) capk_animate(a, 0);
+    if (capk_now_ns() >= flash_until) capk_animate(a, 0);
 
     capk_rect(c, L.controls.x, L.controls.y, L.controls.w, L.controls.h, p->bar);
     /* the shutter: a ring around a disc, gray while a photo is on its way. Drawn as buttons

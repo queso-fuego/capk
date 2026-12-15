@@ -257,6 +257,28 @@ static void draw(capk_font *f, int x, int y, int size, const char *s)
     capk_font_text(&canvas, f, x, y, size, 0xffffffffu, s);
 }
 
+/* text cut to a width: it fits, and is as long as it can be */
+static void cuts(capk_font *f, const char *how)
+{
+    static uint32_t whole[W * W];
+    int all = capk_font_width(f, 10, "ABAB"), dots = capk_font_width(f, 10, "...");
+    for (int w = 0; w <= all; w++) {
+        int got = capk_font_cut(NULL, f, 0, 0, w, 10, 0, "ABAB\nA"), most = dots;
+        for (int n = 1; n < 4 && w < all; n++) {
+            char s[8];
+            snprintf(s, sizeof s, "%.*s...", n, "ABAB");
+            if (capk_font_width(f, 10, s) <= w) most = capk_font_width(f, 10, s);
+        }
+        CHECK(got == (w == all ? all : most), "%s: cut to %d, text is %d wide", how, w, got);
+    }
+    clear();
+    capk_font_text(&canvas, f, 0, 0, 10, 0xffffffffu, "A...");
+    memcpy(whole, px, sizeof whole);
+    clear();
+    capk_font_cut(&canvas, f, 0, 0, capk_font_width(f, 10, "A..."), 10, 0xffffffffu, "AAAAAA");
+    CHECK(!memcmp(px, whole, sizeof whole), "%s: text that is cut is not drawn as \"A...\"", how);
+}
+
 static void checks(capk_font *f, const char *how)
 {
     CHECK(capk_font_ascent(f, 100) == 80 && capk_font_line(f, 100) == 100,
@@ -322,6 +344,7 @@ static void checks(capk_font *f, const char *how)
     b.h = 40;
     end = capk_font_wrap(NULL, f, b, 10, 0, "AAAA", &cx, &cy);
     CHECK(!*end && cy == 30 && cx == 10, "%s: a long word breaks, ending at %d,%d", how, cx, cy);
+    cuts(f, how);
 }
 
 int main(void)
@@ -367,8 +390,16 @@ int main(void)
 
     /* refusing what is not a font, and reading only inside what is given */
     CHECK(!capk_font_open(NULL, 0) && !capk_font_open("OTTO....", 8), "not fonts open");
-    CHECK(capk_font_width(NULL, 10, "A") == 0 && !*capk_font_wrap(NULL, NULL, (capk_box){ 0, 0, 9, 9 }, 9, 0, "", NULL, NULL),
-          "a NULL font does something");
+    CHECK(capk_font_width(NULL, 18, "AB\n") == 24 && capk_font_line(NULL, 18) == 20, "without a font, AB is %d wide, a line %d high",
+          capk_font_width(NULL, 18, "AB\n"), capk_font_line(NULL, 18));
+    static uint32_t other[W * W];
+    capk_canvas o = { other, W, W, W };
+    clear();
+    for (int i = 0; i < W * W; i++) other[i] = px[0];
+    capk_font_text(&canvas, NULL, 3, 4, 18, 0xffffffffu, "A\xc3\xa9");
+    capk_text(&o, 3, 6, 2, 0xffffffffu, "A\xc3\xa9");
+    CHECK(!memcmp(px, other, sizeof other), "without a font, text is not drawn in the 5x7 one");
+    cuts(NULL, "no font");
     int opened = 0;
     for (size_t len = 0; len < n; len++) {             /* cut short anywhere */
         uint8_t *cut = malloc(len ? len : 1);

@@ -10,7 +10,6 @@
 #include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
-#include <time.h>
 
 #define LOOPER_ID_INPUT 1
 #define LOOPER_ID_REDRAW 2
@@ -57,20 +56,13 @@ static void run_lifecycle_hooks(int resumed)
         if (lifecycle_hooks[i]) lifecycle_hooks[i](resumed);
 }
 
-static int64_t now_ns(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
-}
-
 /* ------------------------------------------------------------------ draw */
 
 static void draw_now(void)
 {
     if (!app.window) return;
     if (capk__gl) {                    /* GL mode: gl.c draws the scene and app_draw's layer */
-        if (!app.animating) app.frame_ns = now_ns();
+        if (!app.animating) app.frame_ns = capk_now_ns();
         int ui = ui_dirty;
         ui_dirty = 0;
         if (capk__gl->frame(&app, ui)) frames++;
@@ -87,7 +79,7 @@ static void draw_now(void)
         ANativeWindow_unlockAndPost(app.window);
         return;
     }
-    if (!app.animating) app.frame_ns = now_ns();
+    if (!app.animating) app.frame_ns = capk_now_ns();
     capk_canvas c = { b.bits, b.width, b.height, b.stride };
     app.width = b.width;
     app.height = b.height;

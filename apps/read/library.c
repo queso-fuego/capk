@@ -9,7 +9,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/timerfd.h>
-#include <time.h>
 #include <unistd.h>
 
 #define FILE_NAME "library.txt"
@@ -101,10 +100,7 @@ void library_mark(book *b, place at, const char *text)
     mark *m = &b->marks[i];
     m->at = at;
     size_t n = strcspn(text, "\n");
-    if (n >= sizeof m->text) {
-        n = sizeof m->text - 1;
-        while (n && ((unsigned char)text[n] & 0xc0) == 0x80) n--;       /* not inside a character */
-    }
+    if (n >= sizeof m->text) n = capk_utf8_start(text, sizeof m->text - 1);
     memcpy(m->text, text, n);
     m->text[n] = 0;
     library_changed();
@@ -304,8 +300,7 @@ static void look_in(search *s, char *path, size_t len, int depth)
 static void *scan_work(void *arg)
 {
     search *s = arg;
-    struct timespec t0, t1;
-    clock_gettime(CLOCK_MONOTONIC, &t0);
+    int64_t t0 = capk_now_ns();
     char path[PATH] = STORAGE, err[100];
     look_in(s, path, strlen(path), 0);
     for (int i = 0; i < s->n; i++) {            /* an EPUB's title and author; a PDF's are rarely right */
@@ -316,8 +311,7 @@ static void *scan_work(void *arg)
         s->f[i].author = strdup(e->author);
         epub_close(e);
     }
-    clock_gettime(CLOCK_MONOTONIC, &t1);
-    s->ms = (int)((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000);
+    s->ms = (int)((capk_now_ns() - t0) / 1000000);
     if (write(scan_pipe[1], &s, sizeof s) != (ssize_t)sizeof s) LOGE("read: cannot hand back the books found");
     return NULL;
 }

@@ -11,7 +11,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 #include <unistd.h>
 
 #define LOOPER_ID_PDF 7
@@ -119,13 +118,11 @@ static void draw(worker *w)
     memmove(w->now.want, w->now.want + 1, (size_t)--w->now.n * sizeof v);
     event *e = new_event(w, CAPK_PDF_DRAWN);
     if (!e) return;
-    struct timespec t0, t1;
-    clock_gettime(CLOCK_MONOTONIC, &t0);
+    int64_t t0 = capk_now_ns();
     e->view = v;
     e->img = (capk_canvas){ malloc((size_t)v.w * (size_t)v.h * 4), v.w, v.h, v.w };
     if (e->img.px && capk__pdf_draw(w->r, &v, e->img.px)) { free(e->img.px); e->img.px = NULL; }
-    clock_gettime(CLOCK_MONOTONIC, &t1);
-    e->ms = (int)((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000);
+    e->ms = (int)((capk_now_ns() - t0) / 1000000);
     w->last[w->drawn++ % MAX_WANT] = v;
     post(e);
 }

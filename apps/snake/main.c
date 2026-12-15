@@ -6,7 +6,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 #define N 17                        /* the board is N x N cells */
 #define CELLS (N * N)
@@ -39,13 +38,6 @@ static cell prev_tail;              /* where the tail was before the last step *
 static int64_t over_ns;             /* when the game ended */
 static int swiping, swiped;         /* a touch that may become a swipe, and if it did */
 static float sx, sy;                /* where the swipe started, or last turned */
-
-static int64_t now_ns(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
-}
 
 static unsigned rnd(unsigned n)
 {
@@ -125,13 +117,13 @@ static void game_over(int won)
     if (g.score > g.best) g.best = g.score;
     capk_animate(app, 0);
     capk_vibrate(app, won ? 40 : 120);
-    over_ns = now_ns();
+    over_ns = capk_now_ns();
     LOGI("snake: over, score %d, best %d", (int)g.score, (int)g.best);
     save();
 }
 
 /* over, and long enough ago for a new game */
-static int can_restart(void) { return now_ns() - over_ns >= GRACE_NS; }
+static int can_restart(void) { return capk_now_ns() - over_ns >= GRACE_NS; }
 
 /* a tap: pause, go on, or start */
 static void toggle(void)
@@ -523,7 +515,7 @@ void app_init(capk_app *a)
         memset(&g, 0, sizeof g);
         new_game();
     }
-    if (!g.rng) g.rng = (uint32_t)now_ns();
+    if (!g.rng) g.rng = (uint32_t)capk_now_ns();
     if (g.state == RUN) g.state = PAUSED;          /* it was killed while running */
     prev_tail = g.body[g.len - 1];
     LOGI("snake: %s, score %d, best %d", state_name[g.state], (int)g.score, (int)g.best);

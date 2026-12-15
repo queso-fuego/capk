@@ -5,7 +5,6 @@
 #include <GLES3/gl3.h>
 #include <stdio.h>
 #include <string.h>
-#include <time.h>
 
 static const gl_scene *const scenes[] = { &particles_scene, &shapes_scene };
 #define NSCENES (int)(sizeof scenes / sizeof *scenes)
@@ -121,9 +120,7 @@ void app_init(capk_app *a)
         memset(&kept, 0, sizeof kept);
         kept.magic = KEPT_MAGIC;
     }
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    start_ns = (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+    start_ns = capk_now_ns();
     fps_ns = 0;
     gl_fps = 0;
     logged[0] = 0;

@@ -16,7 +16,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
-#include <time.h>
 #include <unistd.h>
 
 #define LOOPER_ID_NET 5
@@ -39,13 +38,6 @@ typedef struct job {
 } job;
 
 static int done_pipe[2] = { -1, -1 };
-
-static int64_t now_ns(void)
-{
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
-}
 
 __attribute__((format(printf, 2, 3)))
 static void fail(job *j, const char *fmt, ...)
@@ -288,7 +280,7 @@ static int on_done(int fd, int events, void *data)
             LOGE("http: %s: %s", j->url, j->error);
         }
         j->r.url = j->url;
-        j->r.ms = (int)((now_ns() - j->start_ns) / 1000000);
+        j->r.ms = (int)((capk_now_ns() - j->start_ns) / 1000000);
         if (!j->error[0])
             LOGI("http: %s: %d, %zu bytes in %d ms%s%s", j->url, j->r.status, j->r.size, j->r.ms,
                  j->r.tls ? ", " : "", j->r.tls ? j->r.tls : "");
@@ -312,7 +304,7 @@ int capk_http_get(capk_app *a, const char *url, capk_http_fn *fn, void *user)
     j->app = a;
     j->fn = fn;
     j->user = user;
-    j->start_ns = now_ns();
+    j->start_ns = capk_now_ns();
     pthread_t t;
     if (!parse_url(j) && j->https && capk__java_ready(a))
         fail(j, "https needs Java, and there is none");

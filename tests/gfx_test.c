@@ -106,6 +106,16 @@ int main(void)
     const char *u = "\xc3\xa9\xed\xa0\x80\xc0\xaf!";       /* é, a surrogate, an overlong '/' */
     unsigned u1 = capk_utf8_next(&u), u2 = capk_utf8_next(&u), u3 = capk_utf8_next(&u);
     CHECK(u1 == 0xe9 && u2 == 0xfffd && u3 == 0xfffd, "decode %x %x %x", u1, u2, u3);
+    for (unsigned cp = 1; cp <= 0x10ffff; cp++) {
+        char d[5] = { 0 };
+        if (cp >= 0xd800 && cp < 0xe000) continue;
+        int n = capk_utf8_put(d, cp);
+        u = d;
+        if (capk_utf8_next(&u) != cp || u != d + n || capk_utf8_start(d, (size_t)n - 1) != 0)
+            CHECK(0, "U+%04X does not come back from UTF-8", cp);
+    }
+    CHECK(capk_utf8_start("a\xc3\xa9" "b", 2) == 1 && capk_utf8_start("a\xc3\xa9" "b", 3) == 3 && capk_utf8_start("", 0) == 0,
+          "where a character starts");
     reset(); capk_text(&cv, 0, 0, 1, R, "\xc3\xa9"); int box = count(R);
     CHECK(box == 20, "a character outside the font draws a hollow box (%d px)", box);
     reset(); capk_text(&cv, W - 3, H - 3, 2, R, "\xf0\x9f\x98\x80\xc3");

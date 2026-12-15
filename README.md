@@ -355,19 +355,22 @@ What the runtime offers, and an app that shows each:
 
 - **UI helpers** (`runtime/ui.c`): `capk_dp` (dp to pixels), a `capk_box` type with
   `capk_inside` for hit-testing, `capk_safe` (the screen inside the system bars and the camera
-  cutout) and `capk_inset` (a box with a margin taken off), `capk_cell` (the i-th of n cells
+  cutout), `capk_bottom` (where that ends, or the on-screen keyboard starts) and `capk_inset`
+  (a box with a margin taken off), `capk_cell` (the i-th of n cells
   across a row), `capk_button`, `capk_text_center` and `capk_text_right`, `capk_text_fit`
   (the largest scale at which text fits a width), and `capk_text_wrap` (word-wrapped text in a
   box, which reports where a cursor goes). They keep no state: work out the boxes from the
   screen size when drawing, and again when a touch comes in. `capk_text` takes UTF-8 and draws
-  a hollow box for what the 5x7 font lacks. `apps/pad` and `apps/keys` show the pattern.
+  a hollow box for what the 5x7 font lacks; `capk_utf8_next`, `capk_utf8_put` and
+  `capk_utf8_start` read, write and find the start of a character. `apps/pad` and `apps/keys` show the pattern.
 - **TrueType text** (`runtime/font.c`), for text to read rather than labels: the 5x7 font
   stays the one for buttons. `capk_font_system("sans-serif")` (or `"serif"`, `"monospace"`)
   opens the phone's font, as libandroid's font matcher picks it, and `capk_font_file` /
   `capk_font_open` a font file or one in memory (from the APK's assets, say).
   `capk_font_text(c, f, x, y, px, color, s)` draws UTF-8 at an em size in pixels,
   anti-aliased; `capk_font_width`, `capk_font_line` and `capk_font_ascent` measure, and
-  `capk_font_wrap` wraps in a box as `capk_text_wrap` does.
+  `capk_font_wrap` wraps in a box as `capk_text_wrap` does, and `capk_font_cut` ends text too
+  wide with "...". Without a font (NULL) they draw in the 5x7 one.
   - capk reads the font itself (`cmap`, `hmtx`, `loca`, `glyf`) and fills each outline by the
     area it covers in each pixel, keeping the glyphs it drew. On a Pixel 8, the fonts app's
     first four lines of samples draw in about a millisecond, glyphs filled for the first time

@@ -3,6 +3,7 @@
  * knows what tells a reader something (bold, italic, centered, indented, hidden, a new page), for
  * selectors of an element, a class, or both; sizes, fonts and colors are the reader's choice. */
 #include "epub.h"
+#include "capk.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -28,19 +29,6 @@ static char *copy(const char *s, size_t n)
 }
 
 /* ------------------------------------------------------------------ XML */
-
-static int put_utf8(char *d, unsigned c)
-{
-    if (c < 0x80) { d[0] = (char)c; return 1; }
-    if (c < 0x800) { d[0] = (char)(0xc0 | c >> 6); d[1] = (char)(0x80 | (c & 63)); return 2; }
-    if (c < 0x10000) {
-        d[0] = (char)(0xe0 | c >> 12); d[1] = (char)(0x80 | (c >> 6 & 63)); d[2] = (char)(0x80 | (c & 63));
-        return 3;
-    }
-    d[0] = (char)(0xf0 | c >> 18); d[1] = (char)(0x80 | (c >> 12 & 63));
-    d[2] = (char)(0x80 | (c >> 6 & 63)); d[3] = (char)(0x80 | (c & 63));
-    return 4;
-}
 
 static const char latin1[] =            /* U+00A0 to U+00FF */
     "nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn "
@@ -113,7 +101,7 @@ static int unescape(const char *s, int len, int raw, char *out)
     int k = 0, n;
     while (s < end) {
         unsigned c = !raw && *s == '&' ? reference(s, end, &n) : 0;
-        if (c) { k += put_utf8(out + k, c); s += n; }   /* never longer than the reference */
+        if (c) { k += capk_utf8_put(out + k, c); s += n; }   /* never longer than the reference */
         else out[k++] = *s++;
     }
     return k;
@@ -232,10 +220,10 @@ char *xml_utf8(char *d, size_t *size)
                 c2 = (unsigned)(s[i + 2 + (size_t)!big] << 8 | s[i + 2 + (size_t)big]);
                 if (c2 >= 0xdc00 && c2 < 0xe000) { c = 0x10000 + ((c - 0xd800) << 10 | (c2 - 0xdc00)); i += 2; }
             }
-            k += (size_t)put_utf8(o + k, c >= 0xd800 && c < 0xe000 ? 0xfffd : c);
+            k += (size_t)capk_utf8_put(o + k, c >= 0xd800 && c < 0xe000 ? 0xfffd : c);
         }
     } else {                                            /* taken as Windows-1252 */
-        for (size_t i = 0; i < n; i++) k += (size_t)put_utf8(o + k, cp1252(s[i]));
+        for (size_t i = 0; i < n; i++) k += (size_t)capk_utf8_put(o + k, cp1252(s[i]));
     }
     o[k] = 0;
     *size = k;

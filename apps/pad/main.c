@@ -41,22 +41,14 @@ static void insert(capk_app *a, const char *s)
 static void insert_char(capk_app *a, unsigned cp)
 {
     char u[5] = { 0 };
-    if (cp < 0x80) u[0] = (char)cp;
-    else if (cp < 0x800) { u[0] = (char)(0xc0 | cp >> 6); u[1] = (char)(0x80 | (cp & 0x3f)); }
-    else if (cp < 0x10000) {
-        u[0] = (char)(0xe0 | cp >> 12); u[1] = (char)(0x80 | (cp >> 6 & 0x3f));
-        u[2] = (char)(0x80 | (cp & 0x3f));
-    } else {
-        u[0] = (char)(0xf0 | cp >> 18); u[1] = (char)(0x80 | (cp >> 12 & 0x3f));
-        u[2] = (char)(0x80 | (cp >> 6 & 0x3f)); u[3] = (char)(0x80 | (cp & 0x3f));
-    }
+    capk_utf8_put(u, cp);
     insert(a, u);
 }
 
 static void delete_char(capk_app *a)
 {
     if (!len) return;
-    do len--; while (len && ((unsigned char)text[len] & 0xc0) == 0x80);
+    len = capk_utf8_start(text, len - 1);
     changed(a);
 }
 

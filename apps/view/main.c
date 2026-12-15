@@ -15,7 +15,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 #include <unistd.h>
 
 static const char *const samples[] = { "mandelbrot.jpg", "bubbles.png", "aurora.webp", "tiles.gif" };
@@ -174,13 +173,6 @@ static int jobs, done_pipe[2] = { -1, -1 };
 
 typedef struct { char path[PATH + 256]; int side, ms; capk_canvas img; } job;
 
-static long ms_since(const struct timespec *t0)
-{
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (t.tv_sec - t0->tv_sec) * 1000 + (t.tv_nsec - t0->tv_nsec) / 1000000;
-}
-
 static thumb *find_thumb(const char *path)
 {
     for (int i = 0; i < N_THUMBS; i++)
@@ -191,13 +183,12 @@ static thumb *find_thumb(const char *path)
 static void *thumb_worker(void *arg)            /* img.px stays NULL if it does not decode */
 {
     job *j = arg;
-    struct timespec t0;
-    clock_gettime(CLOCK_MONOTONIC, &t0);
+    int64_t t0 = capk_now_ns();
     size_t size;
     void *data = capk_load(app, j->path, &size);
     if (data) capk_image_decode(data, size, j->side, j->side, &j->img);
     free(data);
-    j->ms = (int)ms_since(&t0);
+    j->ms = (int)((capk_now_ns() - t0) / 1000000);
     if (write(done_pipe[1], &j, sizeof j) != (ssize_t)sizeof j) LOGE("view: cannot hand back a preview");
     return NULL;
 }
@@ -280,14 +271,13 @@ static void load(capk_app *a)
     size_t size;
     void *data = kept.folder[0] ? capk_load(a, path, &size) : capk_asset(a, name, &size);
     if (!data) { LOGE("view: cannot read %s", path); return; }
-    struct timespec t0;
-    clock_gettime(CLOCK_MONOTONIC, &t0);
+    int64_t t0 = capk_now_ns();
     anim = capk_anim_open(a, data, size, MAX_SIDE, MAX_SIDE);
-    long ms = ms_since(&t0);
+    int ms = (int)((capk_now_ns() - t0) / 1000000);
     free(data);
     if (!anim) { LOGE("view: %s did not decode", name); return; }
     img = *capk_anim_frame(anim);
-    LOGI("view: %s %s %dx%d decoded in %ld ms%s", name, format_of(name), img.w, img.h, ms,
+    LOGI("view: %s %s %dx%d decoded in %d ms%s", name, format_of(name), img.w, img.h, ms,
          capk_anim_animated(anim) ? ", animated" : "");
 }
 

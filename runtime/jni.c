@@ -82,26 +82,14 @@ static jstring jstr(JNIEnv *env, const char *s)
     size_t n = strlen(s), k = 0;
     jchar *u = malloc((n + 1) * sizeof *u);
     if (!u) return NULL;
-    for (size_t i = 0; i < n;) {
-        unsigned c = (unsigned char)s[i], len = c < 0x80 ? 1 : c >> 5 == 6 ? 2 : c >> 4 == 14 ? 3
-                                                       : c >> 3 == 30 ? 4 : 0;
-        unsigned cp = len == 1 ? c : len == 2 ? c & 0x1f : len == 3 ? c & 0x0f : c & 0x07;
-        unsigned j = 1;
-        for (; len && j < len && i + j < n && ((unsigned char)s[i + j] & 0xc0) == 0x80; j++)
-            cp = cp << 6 | ((unsigned char)s[i + j] & 0x3f);
-        static const unsigned min[5] = { 0, 0, 0x80, 0x800, 0x10000 };
-        if (!len || j < len || cp < min[len] || cp > 0x10ffff || (cp >= 0xd800 && cp < 0xe000)) {
-            u[k++] = 0xfffd;
-            i += j > 1 ? j : 1;
-            continue;
-        }
+    while (*s) {
+        unsigned cp = capk_utf8_next(&s);
         if (cp >= 0x10000) {
             u[k++] = (jchar)(0xd800 | (cp - 0x10000) >> 10);
             u[k++] = (jchar)(0xdc00 | (cp & 0x3ff));
         } else {
             u[k++] = (jchar)cp;
         }
-        i += len;
     }
     jstring r = J(NewString, u, (jsize)k);
     free(u);
@@ -123,15 +111,7 @@ static char *cstr(JNIEnv *env, jstring js)
             cp = 0x10000 + ((cp - 0xd800) << 10 | (u[++i] - 0xdc00u));
         else if (cp >= 0xd800 && cp < 0xe000)
             cp = 0xfffd;
-        if (cp < 0x80) s[k++] = (char)cp;
-        else if (cp < 0x800) { s[k++] = (char)(0xc0 | cp >> 6); s[k++] = (char)(0x80 | (cp & 0x3f)); }
-        else if (cp < 0x10000) {
-            s[k++] = (char)(0xe0 | cp >> 12); s[k++] = (char)(0x80 | (cp >> 6 & 0x3f));
-            s[k++] = (char)(0x80 | (cp & 0x3f));
-        } else {                                   /* 2 UTF-16 units -> 4 bytes: fits */
-            s[k++] = (char)(0xf0 | cp >> 18); s[k++] = (char)(0x80 | (cp >> 12 & 0x3f));
-            s[k++] = (char)(0x80 | (cp >> 6 & 0x3f)); s[k++] = (char)(0x80 | (cp & 0x3f));
-        }
+        k += (size_t)capk_utf8_put(s + k, cp);     /* 4 bytes only for 2 UTF-16 units: fits */
     }
     s[k] = 0;
     free(u);

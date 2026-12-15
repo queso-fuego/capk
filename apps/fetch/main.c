@@ -179,7 +179,7 @@ static void on_text(capk_app *a, const char *utf8) { insert(a, utf8); }
 static void delete_char(capk_app *a)
 {
     if (!url_len) return;
-    do url_len--; while (url_len && ((unsigned char)kept.url[url_len] & 0xc0) == 0x80);
+    url_len = capk_utf8_start(kept.url, url_len - 1);
     kept.url[url_len] = 0;
     capk_redraw(a);
 }

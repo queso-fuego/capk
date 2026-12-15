@@ -78,6 +78,7 @@ void        capk_set_theme(capk_app *a, int theme);   /* past DARK: AUTO again *
 /* on=1: call app_draw once per vsync (via AChoreographer) while resumed with a window.
    on=0: back to on-demand drawing. Safe to call from app_draw. */
 void capk_animate(capk_app *a, int on);
+int64_t capk_now_ns(void);      /* CLOCK_MONOTONIC in nanoseconds, as frame_ns; from any thread (runtime/loop.c) */
 
 /* drawing helpers */
 void capk_clear(capk_canvas *c, uint32_t color);
@@ -91,6 +92,11 @@ int  capk_text(capk_canvas *c, int x, int y, int scale, uint32_t color, const ch
 int  capk_text_width(int scale, const char *s);     /* without the last cell's empty column */
 /* the code point at *s, moving *s past it; a malformed sequence is U+FFFD */
 unsigned capk_utf8_next(const char **s);
+/* cp as UTF-8 into d, with no 0 after it; returns how many bytes: at most 4 */
+int      capk_utf8_put(char *d, unsigned cp);
+/* where the character starts that byte at of s is in. To cut s at n bytes at most:
+   s[capk_utf8_start(s, n)] = 0. The character before at: capk_utf8_start(s, at - 1). */
+size_t   capk_utf8_start(const char *s, size_t at);
 
 /* UI helpers (runtime/ui.c): work out boxes from the screen size when drawing, and again to
    hit-test a touch with capk_inside; nothing is kept between calls. */
@@ -103,6 +109,7 @@ capk_box capk_inset(capk_box b, int d);         /* d pixels smaller on every sid
 /* the screen inside the system bars and the camera cutout (a->safe_*): where buttons and text
    can go. capk_inset(capk_safe(a), m) adds a margin. */
 capk_box capk_safe(const capk_app *a);
+int      capk_bottom(const capk_app *a);        /* the y where that ends, or the on-screen keyboard starts */
 void     capk_text_center(capk_canvas *c, capk_box b, int scale, uint32_t color, const char *s);
 /* text at the top right of b */
 void     capk_text_right(capk_canvas *c, capk_box b, int scale, uint32_t color, const char *s);
@@ -137,7 +144,8 @@ const char *capk_text_wrap(capk_canvas *c, capk_box b, int scale, uint32_t color
    cannot be read. capk_font_file: a font file, mapped into memory (index: the font in a
    .ttc collection, else 0). capk_font_open: a font in memory, such as capk_asset's buffer,
    which the caller keeps until capk_font_free. All three return NULL for what is not a
-   TrueType font capk can read, and the other functions take NULL and do nothing.
+   TrueType font capk can read. The other functions take NULL for the 5x7 font, at a scale that
+   fits px.
    capk_font_system_style: the same in bold, italic or both. Where the phone has that style only
    inside a variable font, capk thickens or slants the regular outlines instead. */
 typedef struct capk_font capk_font;
@@ -153,6 +161,9 @@ void       capk_font_free(capk_font *f);
 int  capk_font_text(capk_canvas *c, capk_font *f, int x, int y, int px, uint32_t color,
                     const char *s);
 int  capk_font_width(capk_font *f, int px, const char *s);
+/* s up to its first newline, with "..." for the end of it if it is wider than w pixels */
+int  capk_font_cut(capk_canvas *c, capk_font *f, int x, int y, int w, int px, uint32_t color,
+                   const char *s);
 /* how far one character moves the pen, in 1/64 pixel: capk_font_text draws a string's as their
    sum, rounded to a pixel for each. It touches no cache, so any thread may call it. */
 int  capk_font_advance(const capk_font *f, int px, unsigned cp);

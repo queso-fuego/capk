@@ -31,6 +31,12 @@ capk_box capk_safe(const capk_app *a)
     return b;
 }
 
+int capk_bottom(const capk_app *a)
+{
+    int up = a->keyboard_up ? a->keyboard_height : 0;
+    return a->height - (up > a->safe_bottom ? up : a->safe_bottom);
+}
+
 capk_box capk_inset(capk_box b, int d)
 {
     capk_box r = { b.x + d, b.y + d, b.w - 2 * d, b.h - 2 * d };

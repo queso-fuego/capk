@@ -566,37 +566,50 @@ static int units(const capk_font *f, int v, int px)
     return (int)((t >= 0 ? t + f->upem / 2 : t - f->upem / 2) / f->upem);
 }
 
+/* without a font, the 5x7 one at this scale, a font pixel below the top of the line */
+static int old_scale(int px) { return px / 9 > 1 ? px / 9 : 1; }
+
 int capk_font_ascent(capk_font *f, int px)
 {
-    return f ? units(f, f->ascender, clamp_px(px)) : 0;
+    return f ? units(f, f->ascender, clamp_px(px)) : 8 * old_scale(px);
 }
 
 int capk_font_line(capk_font *f, int px)
 {
-    if (!f) return 0;
+    if (!f) return CAPK_LINE * old_scale(px);
     px = clamp_px(px);
     int gap = f->gap > 0 ? f->gap : 0;
     return units(f, f->ascender, px) + units(f, -f->descender, px) + units(f, gap, px);
+}
+
+int capk_font_advance(const capk_font *f, int px, unsigned cp)
+{
+    if (cp < 0x20 || cp == 0x7f) return 0;             /* controls draw nothing */
+    if (!f) return 6 * 64 * old_scale(px);
+    px = clamp_px(px);
+    return (int)(((int64_t)advance(f, glyph_index(f, cp)) * px * 64 + f->upem / 2) / f->upem);
 }
 
 /* the bytes from s to e (e NULL: to the end) at x, y; the advance in pixels */
 static int run(capk_canvas *c, capk_font *f, int x, int y, int px, uint32_t color,
                const char *s, const char *e)
 {
-    if (!f || !(px = clamp_px(px))) return 0;
-    int base = y + capk_font_ascent(f, px);
+    if (f && !(px = clamp_px(px))) return 0;
+    int base = y + capk_font_ascent(f, px), old = old_scale(px);
     int64_t pen = 0;                                   /* in 1/64 pixel */
     while (*s && (!e || s < e)) {
         unsigned cp = capk_utf8_next(&s);
-        if (cp < 0x20 || cp == 0x7f) continue;         /* controls draw nothing */
-        int g = glyph_index(f, cp);
-        if (c) {
-            const glyph *gl = get_glyph(f, g, px);
+        int adv = capk_font_advance(f, px, cp), at = x + (int)((pen + 32) >> 6);
+        if (c && adv && !f) {
+            char one[5] = { 0 };
+            capk_utf8_put(one, cp);
+            capk_text(c, at, base - 7 * old, old, color, one);
+        } else if (c && f && cp >= 0x20 && cp != 0x7f) {
+            const glyph *gl = get_glyph(f, glyph_index(f, cp), px);
             if (gl && gl->mask)
-                capk__alpha_draw(c, gl->mask, gl->w, gl->h, x + (int)((pen + 32) >> 6) + gl->left,
-                                 base + gl->top, color);
+                capk__alpha_draw(c, gl->mask, gl->w, gl->h, at + gl->left, base + gl->top, color);
         }
-        pen += ((int64_t)advance(f, g) * px * 64 + f->upem / 2) / f->upem;
+        pen += adv;
     }
     return (int)((pen + 32) >> 6);
 }
@@ -612,10 +625,21 @@ int capk_font_width(capk_font *f, int px, const char *s)
     return run(NULL, f, 0, 0, px, 0, s, NULL);
 }
 
-int capk_font_advance(const capk_font *f, int px, unsigned cp)
+int capk_font_cut(capk_canvas *c, capk_font *f, int x, int y, int w, int px, uint32_t color,
+                  const char *s)
 {
-    if (!f || !(px = clamp_px(px)) || cp < 0x20 || cp == 0x7f) return 0;
-    return (int)(((int64_t)advance(f, glyph_index(f, cp)) * px * 64 + f->upem / 2) / f->upem);
+    int dots = capk_font_width(f, px, "...");
+    const char *end = s, *fits = s;                    /* fits: so much does, with the dots */
+    for (int64_t pen = 0; *end && *end != '\n'; ) {
+        pen += capk_font_advance(f, px, capk_utf8_next(&end));
+        int so_far = (int)((pen + 32) >> 6);
+        if (so_far > w) {
+            int k = run(c, f, x, y, px, color, s, fits);
+            return k + run(c, f, x + k, y, px, color, "...", NULL);
+        }
+        if (so_far + dots <= w) fits = end;
+    }
+    return run(c, f, x, y, px, color, s, end);
 }
 
 const char *capk_font_wrap(capk_canvas *c, capk_font *f, capk_box b, int px, uint32_t color,

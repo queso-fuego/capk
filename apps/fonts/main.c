@@ -6,7 +6,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 #define MAX_TEXT 2000
 #define MIN_DP 8
@@ -56,22 +55,14 @@ static void insert(capk_app *a, const char *s)
 static void insert_char(capk_app *a, unsigned cp)
 {
     char u[5] = { 0 };
-    if (cp < 0x80) u[0] = (char)cp;
-    else if (cp < 0x800) { u[0] = (char)(0xc0 | cp >> 6); u[1] = (char)(0x80 | (cp & 0x3f)); }
-    else if (cp < 0x10000) {
-        u[0] = (char)(0xe0 | cp >> 12); u[1] = (char)(0x80 | (cp >> 6 & 0x3f));
-        u[2] = (char)(0x80 | (cp & 0x3f));
-    } else {
-        u[0] = (char)(0xf0 | cp >> 18); u[1] = (char)(0x80 | (cp >> 12 & 0x3f));
-        u[2] = (char)(0x80 | (cp >> 6 & 0x3f)); u[3] = (char)(0x80 | (cp & 0x3f));
-    }
+    capk_utf8_put(u, cp);
     insert(a, u);
 }
 
 static void delete_char(capk_app *a)
 {
     if (!len) return;
-    do len--; while (len && ((unsigned char)text[len] & 0xc0) == 0x80);
+    len = capk_utf8_start(text, len - 1);
     changed(a);
 }
 
@@ -99,9 +90,7 @@ static capk_box button(capk_app *a, int i)
 static capk_box page(capk_app *a)                /* under the buttons, above the keyboard */
 {
     capk_box s = capk_safe(a), last = button(a, B_CLEAR);
-    int m = capk_dp(a, 12), y = last.y + last.h + m, bottom = s.y + s.h - m;
-    if (a->keyboard_up && a->height - a->keyboard_height - m < bottom)
-        bottom = a->height - a->keyboard_height - m;
+    int m = capk_dp(a, 12), y = last.y + last.h + m, bottom = capk_bottom(a) - m;
     capk_box b = { s.x + m, y, s.w - 2 * m, bottom - y };
     return b;
 }
@@ -133,13 +122,6 @@ static const palette dark = {
     RGB(26, 20, 22), RGB(110, 30, 46), RGB(136, 50, 66), RGB(56, 44, 48),
     RGB(170, 60, 80), RGB(236, 226, 228), RGB(40, 32, 34), RGB(240, 232, 226), RGB(150, 136, 140),
 };
-
-static int64_t now_ns(void)
-{
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
-}
 
 void app_draw(capk_app *a, capk_canvas *c)
 {
@@ -180,7 +162,7 @@ void app_draw(capk_app *a, capk_canvas *c)
         return;
     }
     int px = capk_dp(a, (float)kept.dp), cx, cy;
-    int64_t t0 = now_ns();
+    int64_t t0 = capk_now_ns();
     capk_font_wrap(c, f, in, px, p->ink, len ? text : sample, &cx, &cy);
     if (len || a->keyboard_up)                 /* the cursor after the typed text */
         capk_rect(c, len ? cx : in.x, cy, capk_dp(a, 2), capk_font_line(f, px), p->key_on);
@@ -198,7 +180,7 @@ void app_draw(capk_app *a, capk_canvas *c)
     if (logged != kept.font * 1000 + kept.dp) {
         logged = kept.font * 1000 + kept.dp;
         LOGI("fonts: %s at %ddp (%d px), %d px a line, drawn in %.1f ms", family[kept.font],
-             kept.dp, px, capk_font_line(f, px), (now_ns() - t0) / 1e6);
+             kept.dp, px, capk_font_line(f, px), (capk_now_ns() - t0) / 1e6);
     }
 }
 

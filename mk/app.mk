@@ -6,7 +6,7 @@ ADB      ?= adb
 OUT      ?= build
 include $(TOP)/mk/toolchain.mk
 
-RUNTIME  := $(addprefix $(TOP)/runtime/,capk.c gfx.c ui.c font.c gl.c files.c audio.c sensor.c jni.c net.c \
+RUNTIME  := $(addprefix $(TOP)/runtime/,capk.c loop.c gfx.c ui.c font.c gl.c files.c audio.c sensor.c jni.c net.c \
                                         image.c camera.c pdf.c)
 # WAKE := 1: an alarm can start the app again after Android killed it (capk_wake_at in capk.h).
 # The APK then has a classes.dex, with the one class that loads libmain.so for the broadcast.

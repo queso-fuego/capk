@@ -102,6 +102,21 @@ unsigned capk_utf8_next(const char **s)
     return cp < min[n] || cp > 0x10ffff || (cp >= 0xd800 && cp < 0xe000) ? 0xfffd : cp;
 }
 
+int capk_utf8_put(char *d, unsigned cp)
+{
+    int n = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+    static const unsigned char lead[5] = { 0, 0, 0xc0, 0xe0, 0xf0 };
+    for (int i = n - 1; i > 0; i--, cp >>= 6) d[i] = (char)(0x80 | (cp & 0x3f));
+    d[0] = (char)(lead[n] | cp);
+    return n;
+}
+
+size_t capk_utf8_start(const char *s, size_t at)
+{
+    while (at && ((unsigned char)s[at] & 0xc0) == 0x80) at--;
+    return at;
+}
+
 int capk_text_width(int scale, const char *s)
 {
     int n = 0;

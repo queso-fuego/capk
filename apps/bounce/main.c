@@ -5,7 +5,6 @@
 #include "capk.h"
 #include <math.h>
 #include <stdio.h>
-#include <time.h>
 
 #define MAX_BALLS 64
 
@@ -31,13 +30,6 @@ static capk_box theme_box(capk_app *a)
 }
 
 static unsigned rnd(void) { kept.rng = kept.rng * 1103515245u + 12345u; return kept.rng >> 16; }
-
-static int64_t now_ns(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
-}
 
 static void spawn(capk_app *a, float x, float y, float vx, float vy)
 {
@@ -82,7 +74,7 @@ static void step(capk_app *a, float dt, int w, int h)
 
 void app_draw(capk_app *a, capk_canvas *c)
 {
-    int64_t t0 = now_ns();
+    int64_t t0 = capk_now_ns();
     int s = c->w / 120; if (s < 2) s = 2;
     int bar = a->safe_top + 18 * s;
     char line[64];
@@ -116,7 +108,7 @@ void app_draw(capk_app *a, capk_canvas *c)
     capk_text(c, safe.x + 4 * s, safe.y + 5 * s, fs, RGB(255, 255, 255), line);
 
     /* stats: averaged over ~0.5 s */
-    float ms = (float)(now_ns() - t0) * 1e-6f;
+    float ms = (float)(capk_now_ns() - t0) * 1e-6f;
     draw_ms = draw_ms ? draw_ms * 0.9f + ms * 0.1f : ms;
     fps_frames++;
     if (!fps_t0) fps_t0 = a->frame_ns;

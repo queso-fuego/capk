@@ -7,7 +7,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/timerfd.h>
-#include <time.h>
 #include <unistd.h>
 
 #define MAX_SIDE 16384               /* larger sides are refused: 1 GiB of pixels at most */
@@ -102,13 +101,6 @@ struct capk_anim {
     int timer;                      /* a timerfd for due, on the main looper; -1 */
 };
 
-static int64_t now_ns(void)
-{
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
-}
-
 /* how long the current frame shows. As browsers do, a GIF's 0 or 10 ms means 100 ms. */
 static int64_t duration(capk_anim *m)
 {
@@ -168,7 +160,7 @@ capk_anim *capk_anim_open(capk_app *a, const void *data, size_t size, int max_w,
     if (!m->info || m->timer < 0) { LOGE("image: cannot animate"); stop(m); return m; }
     ALooper_addFd(ALooper_forThread(), m->timer, ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT,
                   on_timer, m);
-    m->due = now_ns() + duration(m);
+    m->due = capk_now_ns() + duration(m);
     arm(m);
     return m;
 }
@@ -177,7 +169,7 @@ int capk_anim_animated(const capk_anim *m) { return m->d != NULL || m->plays > 0
 
 const capk_canvas *capk_anim_frame(capk_anim *m)
 {
-    int64_t now = now_ns();
+    int64_t now = capk_now_ns();
     if (!m->d || now < m->due) return &m->img;
     int r = AImageDecoder_advanceFrame(m->d);
     if (r == ANDROID_IMAGE_DECODER_FINISHED) {

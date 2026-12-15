@@ -207,14 +207,9 @@ static capk_box top_bar(capk_app *a)
     capk_box b = { 0, 0, a->width, a->safe_top + bar_h(a) };
     return b;
 }
-static int lowest(capk_app *a)                  /* above the keyboard, or the system's bar */
-{
-    int up = a->keyboard_up ? a->keyboard_height : 0;
-    return a->height - (up > a->safe_bottom ? up : a->safe_bottom);
-}
 static capk_box bottom_bar(capk_app *a)         /* the buttons; none on a low screen, typing */
 {
-    int low = lowest(a), top = low - bar_h(a);
+    int low = capk_bottom(a), top = low - bar_h(a);
     if (a->keyboard_up && top - top_bar(a).h < capk_dp(a, 72)) top = low;
     capk_box b = { 0, top, a->width, a->height - top };
     return b;
@@ -234,7 +229,7 @@ static capk_box view(capk_app *a)
 static capk_box button(capk_app *a, int i, int n)
 {
     capk_box s = capk_safe(a), b = bottom_bar(a);
-    int m = capk_dp(a, 8), h = lowest(a) - b.y;
+    int m = capk_dp(a, 8), h = capk_bottom(a) - b.y;
     capk_box row = { s.x + m, b.y + m, s.w - 2 * m, h > 2 * m ? h - 2 * m : 0 };
     return capk_cell(row, i, n, m);
 }
@@ -284,20 +279,16 @@ static const char *piece(const char *s, int n)
     return buf;
 }
 
-static int old_scale(int px) { return px / 9 > 1 ? px / 9 : 1; }       /* the 5x7 font's */
-static int text_w(int px, const char *s, int n)
-{
-    const char *p = piece(s, n);
-    if (font) return capk_font_width(font, px, p);
-    for (n = 0; *p; n++) capk_utf8_next(&p);
-    return n * 6 * old_scale(px);
-}
+static int text_w(int px, const char *s, int n) { return capk_font_width(font, px, piece(s, n)); }
 static void text_at(capk_canvas *c, int px, int x, int y, uint32_t color, const char *s, int n)
 {
-    if (font) capk_font_text(c, font, x, y, px, color, piece(s, n));
-    else capk_text(c, x, y + old_scale(px), old_scale(px), color, piece(s, n));
+    capk_font_text(c, font, x, y, px, color, piece(s, n));
 }
-static int line_h(int px) { return font ? capk_font_line(font, px) : 10 * old_scale(px); }
+static void text_cut(capk_canvas *c, int px, int x, int y, int w, uint32_t color, const char *s)
+{
+    capk_font_cut(c, font, x, y, w, px, color, s);
+}
+static int line_h(int px) { return capk_font_line(font, px); }
 
 static int next_char(const char *s, int at)
 {
@@ -305,23 +296,7 @@ static int next_char(const char *s, int at)
     capk_utf8_next(&p);
     return (int)(p - s);
 }
-static int prev_char(const char *s, int at)
-{
-    do at--; while (at > 0 && ((unsigned char)s[at] & 0xc0) == 0x80);
-    return at;
-}
-
-/* s up to its newline, cut to w pixels with "..." if it is wider */
-static void text_cut(capk_canvas *c, int px, int x, int y, int w, uint32_t color, const char *s)
-{
-    int n = (int)strcspn(s, "\n"), dots = text_w(px, "...", 3), k = 0;
-    if (n > 400) n = 400;                       /* wider than any screen */
-    while (n && ((unsigned char)s[n] & 0xc0) == 0x80) n--;
-    if (text_w(px, s, n) <= w) { text_at(c, px, x, y, color, s, n); return; }
-    for (int q = 0; q < n && text_w(px, s, q = next_char(s, q)) + dots <= w; ) k = q;
-    text_at(c, px, x, y, color, s, k);
-    text_at(c, px, x + text_w(px, s, k), y, color, "...", 3);
-}
+static int prev_char(const char *s, int at) { return (int)capk_utf8_start(s, (size_t)at - 1); }
 
 /* The open note's lines as they show, wrapped at spaces. A byte offset belongs to the last
    line that starts at or before it. */
@@ -425,7 +400,7 @@ static void fix_cursor(void)                    /* not inside a mark */
     const note *n = &notes[kept.open];
     if (kept.cur > n->len) kept.cur = n->len;
     if (kept.cur < 0) kept.cur = 0;
-    while (kept.cur && ((unsigned char)n->text[kept.cur] & 0xc0) == 0x80) kept.cur--;
+    kept.cur = (int)capk_utf8_start(n->text, (size_t)kept.cur);
     int start = line_start(n, kept.cur);
     if (mark_at(n, start) && kept.cur < start + MARK) kept.cur = start + MARK;
 }
@@ -669,7 +644,7 @@ static int summary(const note *n, char *title, char *under, size_t size)
         int m = mark_at(n, i), from = i + (m ? MARK : 0), end = line_end(n, i);
         if (end > from) {
             int k = end - from < (int)sizeof next - 1 ? end - from : (int)sizeof next - 1;
-            while (k < end - from && k && ((unsigned char)n->text[from + k] & 0xc0) == 0x80) k--;
+            k = (int)capk_utf8_start(n->text + from, (size_t)k);
             if (!i) named = snprintf(title, size, "%.*s", k, n->text) > 0;
             else if (!open && (m == 1 || !*next)) {
                 snprintf(next, sizeof next, "%.*s", k, n->text + from);
@@ -867,15 +842,7 @@ static int key(capk_app *a, const AInputEvent *e)
     int ch = capk_key_char(a, e);
     if (ch < 32) return 0;
     char u[5] = { 0 };
-    if (ch < 0x80) u[0] = (char)ch;
-    else if (ch < 0x800) { u[0] = (char)(0xc0 | ch >> 6); u[1] = (char)(0x80 | (ch & 0x3f)); }
-    else if (ch < 0x10000) {
-        u[0] = (char)(0xe0 | ch >> 12); u[1] = (char)(0x80 | (ch >> 6 & 0x3f));
-        u[2] = (char)(0x80 | (ch & 0x3f));
-    } else {
-        u[0] = (char)(0xf0 | ch >> 18); u[1] = (char)(0x80 | (ch >> 12 & 0x3f));
-        u[2] = (char)(0x80 | (ch >> 6 & 0x3f)); u[3] = (char)(0x80 | (ch & 0x3f));
-    }
+    capk_utf8_put(u, (unsigned)ch);
     type(a, u);
     return 1;
 }

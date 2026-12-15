@@ -86,11 +86,6 @@ static const char *broken(void)                 /* why the open book does not sh
 }
 static int reads_epub(void) { return in_book() && !now->pdf; }
 
-static int lowest(capk_app *a)                  /* above the keyboard, or the system's bar */
-{
-    int up = a->keyboard_up ? a->keyboard_height : 0;
-    return a->height - (up > a->safe_bottom ? up : a->safe_bottom);
-}
 static capk_box top_bar(capk_app *a)
 {
     int h = bar_h(a) + (listing() ? 0 : capk_dp(a, 30));        /* a book's has its title too */
@@ -100,7 +95,7 @@ static capk_box top_bar(capk_app *a)
 static int look_rows_h(capk_app *a);
 static capk_box bottom_bar(capk_app *a)
 {
-    int h = bar_h(a), low = lowest(a);
+    int h = bar_h(a), low = capk_bottom(a);
     if (!listing() && broken()) h = 0;
     else if (!listing()) h = panel == LOOK ? look_rows_h(a) : h + capk_dp(a, 48);    /* and the slider */
     else if (in_book() && (panel == FIND || now->pdf)) h = 0;
@@ -110,7 +105,7 @@ static capk_box bottom_bar(capk_app *a)
 static capk_box button(capk_app *a, int i, int n)
 {
     capk_box s = capk_safe(a);
-    int m = capk_dp(a, 8), y = lowest(a) - bar_h(a);
+    int m = capk_dp(a, 8), y = capk_bottom(a) - bar_h(a);
     capk_box row = { s.x + m, y + m, s.w - 2 * m, bar_h(a) - 2 * m };
     return capk_cell(row, i, n, m);
 }
@@ -157,31 +152,16 @@ static int track_w(capk_app *a) { return slider_box(a).w - capk_dp(a, 96); }
 
 /* ------------------------------------------------------------------ text */
 
-static int text_w(int px, const char *s) { return ui ? capk_font_width(ui, px, s) : capk_text_width(px / 9 > 1 ? px / 9 : 1, s); }
+static int text_w(int px, const char *s) { return capk_font_width(ui, px, s); }
 static void text_at(capk_canvas *c, int px, int x, int y, uint32_t color, const char *s)
 {
-    if (ui) capk_font_text(c, ui, x, y, px, color, s);
-    else capk_text(c, x, y + px / 9, px / 9 > 1 ? px / 9 : 1, color, s);
+    capk_font_text(c, ui, x, y, px, color, s);
 }
-static int line_h(int px) { return ui ? capk_font_line(ui, px) : px * 10 / 9; }
-
-/* s cut to w pixels, with "..." if it is wider */
 static void text_cut(capk_canvas *c, int px, int x, int y, int w, uint32_t color, const char *s)
 {
-    char d[300];
-    snprintf(d, sizeof d - 4, "%s", s);
-    if (text_w(px, d) > w) {
-        size_t fits = 0;
-        for (size_t over = strlen(d); over - fits > 1; ) {
-            size_t mid = (fits + over) / 2;
-            snprintf(d, sizeof d, "%.*s...", (int)mid, s);
-            if (text_w(px, d) > w) over = mid; else fits = mid;
-        }
-        while (fits && ((unsigned char)s[fits] & 0xc0) == 0x80) fits--;
-        snprintf(d, sizeof d, "%.*s...", (int)fits, s);
-    }
-    text_at(c, px, x, y, color, d);
+    capk_font_cut(c, ui, x, y, w, px, color, s);
 }
+static int line_h(int px) { return capk_font_line(ui, px); }
 
 /* ------------------------------------------------------------------ folders */
 
@@ -473,8 +453,7 @@ static void on_text(capk_app *a, const char *utf8)
 static void erase(capk_app *a)
 {
     size_t n = strlen(query);
-    while (n && ((unsigned char)query[n - 1] & 0xc0) == 0x80) n--;
-    if (n) query[n - 1] = 0;
+    if (n) query[capk_utf8_start(query, n - 1)] = 0;
     asked = 0;
     capk_redraw(a);
 }
@@ -710,8 +689,7 @@ static void draw_book(capk_app *a, capk_canvas *c, const palette *p)
         capk_box b = capk_inset(capk_safe(a), margin(a) * 2);
         snprintf(s, sizeof s, "This book does not open: %s.", why);
         b.y += b.h / 3;
-        if (ui) capk_font_wrap(c, ui, b, px_big(a), p->ink, s, NULL, NULL);
-        else capk_text_wrap(c, b, scale(a), p->ink, s, NULL, NULL);
+        capk_font_wrap(c, ui, b, px_big(a), p->ink, s, NULL, NULL);
         bars = 1;
         panel = NONE;
         return;
@@ -761,8 +739,7 @@ static void draw_lists(capk_app *a, capk_canvas *c, const palette *p)
                 : "To show the books on this phone, the reader needs access to all files: tap ALLOW FILES and turn it "
                   "on. Without it, open a book from another app, such as Files.";
             w.y += w.h / 4;
-            if (ui) capk_font_wrap(c, ui, w, px, p->dim, say, NULL, NULL);
-            else capk_text_wrap(c, w, s, p->dim, say, NULL, NULL);
+            capk_font_wrap(c, ui, w, px, p->dim, say, NULL, NULL);
         }
         return;
     }
