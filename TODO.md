@@ -135,3 +135,27 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       in C), with a library, contents, bookmarks, search, and "Open with".
       Not done: a PDF's outline and passwords, selecting text, covers, an EPUB's own fonts, SVG
       and tables
+
+Not made yet, the first ones first:
+- [ ] **share**: serves a page on the Wi-Fi while it is open, so that a browser on a PC can
+      download files from the phone and upload to it, with a code shown on the phone to get in.
+      Shows a server: listening sockets and several clients at once
+- [ ] **scan**: reads QR codes and barcodes live, and opens or copies what they say; draws QR
+      codes too, which share can use for its address. Shows work on the camera's frames
+- [ ] **music**: plays MP3, FLAC and Ogg files, with a seek bar and a spectrum. Shows compressed
+      audio decoded by Android's codecs (`AMediaExtractor` and `AMediaCodec` in `libmediandk`).
+      At first only while it is open: playing on with the screen off takes a foreground service,
+      which is one more class for `tools/mkdex.c`
+- [ ] **recorder**: voice memos, with a waveform to scrub and trim. Shows the microphone to a
+      file and back
+- [ ] **compass**: a compass and a spirit level, and the air pressure where there is a sensor for
+      it. Shows several sensors at once
+- [ ] **a 3D game**, such as a marble maze that the phone's tilt rolls a lit marble through, with
+      sound effects. Shows GL, sensors, sound and vibration together
+
+Harder:
+- [ ] **A home screen widget**: more generated classes and resource types than `tools/mkdex.c`
+      and `tools/arsc.c` make now
+- [ ] **A video player**: after music, on the same codec work
+- [ ] **A GPS track recorder**: Android's location API is Java only, and reports through
+      callbacks, which are awkward without Java code
