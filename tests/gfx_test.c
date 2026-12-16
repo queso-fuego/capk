@@ -114,6 +114,12 @@ int main(void)
     }
     CHECK(capk_utf8_start("a\xc3\xa9" "b", 2) == 1 && capk_utf8_start("a\xc3\xa9" "b", 3) == 3 && capk_utf8_start("", 0) == 0,
           "where a character starts");
+    char sp[8] = "wrld";
+    CHECK(capk_splice(sp, sizeof sp, 1, 1, "o") == 5 && !strcmp(sp, "world"), "splice: insert");
+    CHECK(capk_splice(sp, sizeof sp, 0, 3, "bo") == 4 && !strcmp(sp, "bold"), "splice: replace");
+    CHECK(capk_splice(sp, sizeof sp, 4, 4, "est") == 7 && !strcmp(sp, "boldest"), "splice: to the last byte");
+    CHECK(capk_splice(sp, sizeof sp, 7, 7, "!") == -1 && !strcmp(sp, "boldest"), "splice: too long");
+    CHECK(capk_splice(sp, sizeof sp, 0, 7, "") == 0 && !*sp, "splice: all of it deleted");
     reset(); capk_text(&cv, 0, 0, 1, R, "\xc3\xa9"); int box = count(R);
     CHECK(box == 20, "a character outside the font draws a hollow box (%d px)", box);
     reset(); capk_text(&cv, W - 3, H - 3, 2, R, "\xf0\x9f\x98\x80\xc3");

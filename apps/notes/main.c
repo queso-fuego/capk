@@ -506,7 +506,32 @@ static void paste(capk_app *a)
 
 /* ------------------------------------------------------------------ open and close */
 
-static void on_text(capk_app *a, const char *utf8) { type(a, utf8); }
+/* the keyboard sees the line that the cursor is in, without its mark */
+static int typed_from(const note *n)
+{
+    int start = line_start(n, kept.cur);
+    return start + (mark_at(n, start) ? MARK : 0);
+}
+static const char *typed_text(capk_app *a, int *len, int *cur)
+{
+    (void)a;
+    if (kept.open < 0) { *len = *cur = 0; return ""; }
+    const note *n = &notes[kept.open];
+    int start = typed_from(n);
+    *len = line_end(n, start) - start;
+    *cur = kept.cur - start;
+    return n->text + start;
+}
+static void on_edit(capk_app *a, int from, int to, const char *utf8, int cur)
+{
+    if (kept.open < 0) return;
+    int start = typed_from(&notes[kept.open]);
+    if (to > from) splice(a, start + from, start + to, "", 0);
+    kept.cur = start + from;
+    type(a, utf8);
+    if (!strchr(utf8, '\n')) move_to(a, start + cur);       /* after enter, where that put it */
+}
+static const capk_typing typing = { typed_text, on_edit, 0 };
 
 static void forget_gone(void) { free(gone.text); gone.text = NULL; }
 
@@ -527,7 +552,7 @@ static void new_note(capk_app *a, const char *text)
     open_note(a, 0);
     kept.cur = 0;                               /* in the title */
     follow = 1;
-    capk_keyboard(a, 1, on_text);
+    capk_keyboard(a, 1, &typing);
 }
 
 static void close_note(capk_app *a)     /* back to the list; a note with nothing in it goes */
@@ -853,7 +878,7 @@ static void tap_page(capk_app *a, float x, float y)     /* ticks a box, or place
     int i = nrows - 1;
     while (i > 0 && py < rows[i].y - (rows[i].mark && rows[i].first ? capk_dp(a, 7) : 0)) i--;
     move_to(a, py >= rows_h ? notes[kept.open].len : at_x(&rows[i], x - g.x));    /* below: the end */
-    if (!a->keyboard_up) capk_keyboard(a, 1, on_text);
+    if (!a->keyboard_up) capk_keyboard(a, 1, &typing);
 }
 
 static void press_list(capk_app *a, float x, float y)

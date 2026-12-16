@@ -175,7 +175,9 @@ static int on_input_fd(int fd, int events, void *data)
             AInputQueue_finishEvent(q, ev, 1);
             continue;
         }
+        capk__typed(&app);          /* what was typed before the event comes before it, */
         int handled = app_input(&app, ev);
+        capk__typed(&app);          /* and what is typed after it goes where it put the cursor */
         AInputQueue_finishEvent(q, ev, handled);
     }
     return 1;

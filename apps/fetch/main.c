@@ -164,17 +164,31 @@ static void go(capk_app *a)
 
 /* ------------------------------------------------------------------ editing the address */
 
-static void insert(capk_app *a, const char *s)
+static void replace(capk_app *a, int from, int to, const char *s)
 {
-    for (; *s; s++) {
-        if (*s == '\n') { go(a); return; }          /* enter on the keyboard */
-        if (url_len + 1 < MAX_URL && (unsigned char)*s >= 32) kept.url[url_len++] = *s;
-    }
-    kept.url[url_len] = 0;
+    char part[MAX_URL];
+    int k = (int)strcspn(s, "\r\n");
+    snprintf(part, sizeof part, "%.*s", k, s);
+    int n = capk_splice(kept.url, sizeof kept.url, from, to, part);
+    if (n >= 0) url_len = (size_t)n;
+    if (s[k]) go(a);                                /* enter on the keyboard */
     capk_redraw(a);
 }
+static void insert(capk_app *a, const char *s) { replace(a, (int)url_len, (int)url_len, s); }
 
-static void on_text(capk_app *a, const char *utf8) { insert(a, utf8); }
+/* the on-screen keyboard types into the address, with the cursor always at its end */
+static const char *typed_text(capk_app *a, int *len, int *cur)
+{
+    (void)a;
+    *len = *cur = (int)url_len;
+    return kept.url;
+}
+static void on_edit(capk_app *a, int from, int to, const char *utf8, int cur)
+{
+    (void)cur;
+    replace(a, from, to, utf8);
+}
+static const capk_typing typing = { typed_text, on_edit, 1 };
 
 static void delete_char(capk_app *a)
 {
@@ -331,7 +345,7 @@ int app_input(capk_app *a, const AInputEvent *e)
         dragging = 0;
         if (capk_inside(theme_box(a), x, y)) { capk_set_theme(a, a->theme + 1); return 1; }
         if (capk_inside(url_box(a), x, y)) {
-            capk_keyboard(a, !a->keyboard_up, on_text);
+            capk_keyboard(a, !a->keyboard_up, &typing);
             capk_redraw(a);
             return 1;
         }

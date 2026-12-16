@@ -43,14 +43,14 @@ static void changed(capk_app *a)
     capk_redraw(a);
 }
 
-static void insert(capk_app *a, const char *s)
+static void replace(capk_app *a, int from, int to, const char *s)
 {
-    size_t n = strlen(s);
-    if (len + n > MAX_TEXT) n = 0;
-    memcpy(text + len, s, n);
-    len += n;
+    int n = capk_splice(text, sizeof text, from, to, s);
+    if (n < 0) return;                /* it is full */
+    len = (size_t)n;
     changed(a);
 }
+static void insert(capk_app *a, const char *s) { replace(a, (int)len, (int)len, s); }
 
 static void insert_char(capk_app *a, unsigned cp)
 {
@@ -66,7 +66,14 @@ static void delete_char(capk_app *a)
     changed(a);
 }
 
-static void on_text(capk_app *a, const char *utf8) { insert(a, utf8); }
+/* the on-screen keyboard types into the text, with the cursor always at its end */
+static const char *typed_text(capk_app *a, int *n, int *cur) { (void)a; *n = *cur = (int)len; return text; }
+static void on_edit(capk_app *a, int from, int to, const char *utf8, int cur)
+{
+    (void)cur;
+    if (from < to || *utf8) replace(a, from, to, utf8);         /* not only the cursor was moved */
+}
+static const capk_typing typing = { typed_text, on_edit, 0 };
 
 /* ------------------------------------------------------------------ layout */
 
@@ -199,7 +206,7 @@ static void press(capk_app *a, int i)
         if (kept.dp > MAX_DP) kept.dp = MAX_DP;
         break;
     case B_TYPE:
-        capk_keyboard(a, !a->keyboard_up, on_text);
+        capk_keyboard(a, !a->keyboard_up, &typing);
         break;
     case B_CLEAR:
         len = 0;

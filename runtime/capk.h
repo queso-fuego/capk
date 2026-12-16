@@ -329,12 +329,26 @@ int   capk_open_url(capk_app *a, const char *url);
 int   capk_media_scan(capk_app *a, const char *path);
 /* the Unicode character a key event types (shift and the keyboard's layout applied), or 0 */
 int   capk_key_char(capk_app *a, const AInputEvent *e);
-/* show or hide the on-screen keyboard. What it types comes to fn as UTF-8 (accented letters
-   and emoji too), on the main thread, at most once a frame; backspace on an empty field, and
-   a hardware keyboard's keys, come to app_input as key events. With fn NULL every key comes
-   as a key event, but keyboards then type only what has a key code (no é, no emoji). */
-typedef void capk_text_fn(capk_app *a, const char *utf8);
-void  capk_keyboard(capk_app *a, int show, capk_text_fn *fn);
+/* The text that the on-screen keyboard types into. The keyboard sees it, so it can suggest and
+   correct words, and changes it anywhere, not only at the cursor. It can be a part of a longer
+   text, such as the line that the cursor is in. All positions are in bytes of UTF-8. */
+typedef struct {
+    /* the text as it is now (it need not end in a 0): *len its length, *cur the cursor */
+    const char *(*text)(capk_app *a, int *len, int *cur);
+    /* the keyboard replaced the bytes from..to of it by utf8 (accented letters and emoji too,
+       "\n" for enter), or only moved the cursor; cur is where that is now. The app is free to
+       make something else of it: the keyboard goes by what text returns next. */
+    void (*edit)(capk_app *a, int from, int to, const char *utf8, int cur);
+    int address;                /* it is a web address: no words to correct, and keys for one */
+} capk_typing;
+/* show or hide the on-screen keyboard. It types into *t, which must stay valid, on the main
+   thread, at most once a frame; backspace at the start of the text, and a hardware keyboard's
+   keys, come to app_input as key events. With t NULL every key comes as a key event, but
+   keyboards then type only what has a key code (no é, no emoji). */
+void  capk_keyboard(capk_app *a, int show, const capk_typing *t);
+/* replace the bytes from..to of text, a string in an array of size bytes, by utf8: the new
+   length, or -1 if it does not fit */
+int   capk_splice(char *text, size_t size, int from, int to, const char *utf8);
 
 /* 1 if the app holds permission `name` ("android.permission.POST_NOTIFICATIONS"). If not and
    ask is set, Android asks the user; the answer is not reported, so check again later (at the
@@ -478,6 +492,7 @@ int   capk_opened_file(capk_app *a, char *name, size_t size);
 const char *capk__data_dir(void);                         /* internalDataPath, kept */
 void capk__wake(void *env, void *context);                /* from wake.c: the alarm came */
 int  capk__adopt(void *env, void *context, char *dir, size_t size);   /* jni.c: no activity yet */
+void capk__typed(capk_app *a);                /* jni.c: what the on-screen keyboard typed */
 int  capk__read_insets(capk_app *a);
 int  capk__light_bars(capk_app *a, int light);           /* jni.c: dark icons on the bars */
 int  capk__read_config(capk_app *a, AConfiguration *cfg);  /* jni.c: the current one; 0 or -1 */

@@ -437,18 +437,26 @@ static void find(capk_app *a)
 static int can_find(capk_app *a) { return !now->pdf || capk_pdf_finds(a); }
 static int hits(const hit **h) { return now->pdf ? pdfview_hits(h) : epubview_hits(h); }
 
-static void on_text(capk_app *a, const char *utf8)
+/* the on-screen keyboard types into the query, with the cursor always at its end */
+static const char *typed_text(capk_app *a, int *len, int *cur)
 {
-    if (panel != FIND) return;
-    size_t n = strlen(query);
-    for (const char *s = utf8; *s; s++) {
-        if (*s == '\n') { query[n] = 0; find(a); return; }
-        if ((unsigned char)*s >= ' ' && n < sizeof query - 5) query[n++] = *s;
-    }
-    query[n] = 0;
+    (void)a;
+    *len = *cur = (int)strlen(query);
+    return query;
+}
+static void on_edit(capk_app *a, int from, int to, const char *utf8, int cur)
+{
+    (void)cur;
+    if (panel != FIND || (from == to && !*utf8)) return;        /* only the cursor was moved */
+    char part[sizeof query];
+    int k = (int)strcspn(utf8, "\n");
+    snprintf(part, sizeof part, "%.*s", k, utf8);
+    capk_splice(query, sizeof query, from, to, part);
+    if (utf8[k]) { find(a); return; }
     asked = 0;
     capk_redraw(a);
 }
+static const capk_typing typing = { typed_text, on_edit, 0 };
 static void erase(capk_app *a)
 {
     size_t n = strlen(query);
@@ -871,7 +879,7 @@ static void press_panel(capk_app *a, float x, float y)
 {
     if (capk_inside(top_button(a, 0, 0, 72), x, y)) { set_panel(a, NONE); bars = 1; }
     else if (panel == FIND && capk_inside(top_button(a, 1, 0, 60), x, y)) find(a);
-    else if (panel == FIND && y < (float)top_bar(a).h) capk_keyboard(a, 1, on_text);
+    else if (panel == FIND && y < (float)top_bar(a).h) capk_keyboard(a, 1, &typing);
     else if (panel != FIND && !now->pdf && capk_inside(button(a, 0, 2), x, y)) set_panel(a, CONTENTS);
     else if (panel != FIND && !now->pdf && capk_inside(button(a, 1, 2), x, y)) set_panel(a, MARKS);
 }
@@ -885,7 +893,7 @@ static int press_bars(capk_app *a, float x, float y)
         else if (capk_inside(top_button(a, 1, 0, 84), x, y)) toggle_mark(a);
         else if (can_find(a) && capk_inside(top_button(a, 1, 1, 84), x, y)) {
             set_panel(a, FIND);
-            if (!asked) capk_keyboard(a, 1, on_text);
+            if (!asked) capk_keyboard(a, 1, &typing);
         }
         return 0;
     }
@@ -1091,8 +1099,9 @@ static int key(capk_app *a, const AInputEvent *e)
         if (code == AKEYCODE_ENTER || code == AKEYCODE_NUMPAD_ENTER) { find(a); return 1; }
         int ch = capk_key_char(a, e);
         char u[2] = { (char)ch, 0 };
+        int n = (int)strlen(query);
         if (ch < 32 || ch > 126) return 0;
-        on_text(a, u);
+        on_edit(a, n, n, u, n + 1);
         return 1;
     }
     if (listing()) return 0;

@@ -117,6 +117,15 @@ size_t capk_utf8_start(const char *s, size_t at)
     return at;
 }
 
+int capk_splice(char *text, size_t size, int from, int to, const char *utf8)
+{
+    size_t len = strlen(text), k = strlen(utf8), rest = len - (size_t)to;
+    if ((size_t)from + k + rest + 1 > size) return -1;
+    memmove(text + from + k, text + to, rest + 1);
+    memcpy(text + from, utf8, k);
+    return (int)((size_t)from + k + rest);
+}
+
 int capk_text_width(int scale, const char *s)
 {
     int n = 0;

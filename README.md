@@ -549,8 +549,10 @@ What the runtime offers, and an app that shows each:
   - `capk_toast`, `capk_vibrate` (needs the `VIBRATE` permission), `capk_clipboard_set` /
     `capk_clipboard_get`, `capk_open_url`, `capk_media_scan` (a new file in shared storage, into
     the media store), and `capk_key_char` (the character a key event types).
-  - `capk_keyboard` opens the on-screen keyboard, whose text arrives as UTF-8;
-    `a->keyboard_up` and `a->keyboard_height` follow it, also when the user closes it.
+  - `capk_keyboard` opens the on-screen keyboard, which types into the app's own text, in
+    UTF-8: it sees what is there, so its suggestions and corrections work as in any other app
+    (`capk_splice` applies what it changes to a string). `a->keyboard_up` and
+    `a->keyboard_height` follow it, also when the user closes it.
   - The runtime asks the window for its real insets, so `a->safe_top`, `safe_bottom`,
     `safe_left` and `safe_right` fit the status bar, navigation bar and camera cutout;
     `capk_safe(a)` is the box inside them.

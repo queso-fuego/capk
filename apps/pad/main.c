@@ -1,6 +1,6 @@
 /* pad: a scratch pad for one piece of text, and a tour of the JNI helpers (runtime/jni.c).
- * Tap the text to bring up the on-screen keyboard (its text comes to on_text, accents and
- * emoji included), or type on a hardware one (key events, capk_key_char). COPY and PASTE
+ * Tap the text to bring up the on-screen keyboard (it types through typing below,
+ * accents and emoji included), or type on a hardware one (key events, capk_key_char). COPY and PASTE
  * use the clipboard, OPEN shows the text as a web address in the browser, BUZZ vibrates.
  * The text is saved after every change. The 5x7 font has no lowercase letters and nothing
  * beyond ASCII, so those show as capitals and as hollow boxes. */
@@ -29,14 +29,14 @@ static void changed(capk_app *a)
     capk_redraw(a);
 }
 
-static void insert(capk_app *a, const char *s)
+static void replace(capk_app *a, int from, int to, const char *s)
 {
-    size_t n = strlen(s);
-    if (len + n > MAX_TEXT) { snprintf(status, sizeof status, "FULL"); n = 0; }
-    memcpy(text + len, s, n);
-    len += n;
+    int n = capk_splice(text, sizeof text, from, to, s);
+    if (n < 0) snprintf(status, sizeof status, "FULL");
+    else len = (size_t)n;
     changed(a);
 }
+static void insert(capk_app *a, const char *s) { replace(a, (int)len, (int)len, s); }
 
 static void insert_char(capk_app *a, unsigned cp)
 {
@@ -141,19 +141,23 @@ void app_draw(capk_app *a, capk_canvas *c)
     capk_text(c, t.x, ly + 3 * lh, s, p->info, line);
 }
 
-/* text from the on-screen keyboard */
-static void on_text(capk_app *a, const char *utf8)
+/* the on-screen keyboard types into the text, with the cursor always at its end */
+static const char *typed_text(capk_app *a, int *n, int *cur) { (void)a; *n = *cur = (int)len; return text; }
+static void on_edit(capk_app *a, int from, int to, const char *utf8, int cur)
 {
-    insert(a, utf8);
+    (void)cur;
     size_t n = strlen(utf8);
+    if (from == to && !n) return;               /* only the cursor was moved */
     snprintf(status, sizeof status, "TYPED %zu BYTE%s", n, n == 1 ? "" : "S");
+    replace(a, from, to, utf8);
 }
+static const capk_typing typing = { typed_text, on_edit, 0 };
 
 static void press(capk_app *a, int i)
 {
     switch (i) {
     case B_KEYS:
-        capk_keyboard(a, !a->keyboard_up, on_text);
+        capk_keyboard(a, !a->keyboard_up, &typing);
         break;
     case B_COPY:
         if (capk_clipboard_set(a, text)) { snprintf(status, sizeof status, "COPY FAILED"); break; }

@@ -486,18 +486,22 @@ int capk_key_char(capk_app *a, const AInputEvent *e)
 
 /* ------------------------------------------------------------------ the on-screen keyboard */
 
-/* A keyboard types into a text field. With none (NativeActivity has none) it falls back to a
-   basic mode that sends key events, and what has no key (an accented letter, an emoji) is
-   lost. So while the keyboard is up, a hidden EditText has the focus (it is never drawn:
-   NativeActivity draws the whole window itself). Every frame, whatever was typed into it is
-   taken out and given to the app; backspace on the empty field, and a hardware keyboard's keys,
-   still come as key events. */
+/* A keyboard types into a text field, and goes by what is in it: it suggests and corrects the
+   word at the cursor, and makes out from the word so far which key an inexact tap meant. So
+   while the keyboard is up, a hidden EditText has the focus (it is never drawn: NativeActivity
+   draws the whole window itself), and it holds the app's text. Every frame, and around every
+   input event, the two are brought together: first the app hears what was typed into the field,
+   then the field takes over what the app has made of its text. As long as they agree the field
+   is left alone: changing it under the keyboard makes that start over, its suggestions gone.
+   (NativeActivity has no text field of its own. Without one, keyboards fall back to key events,
+   and what has no key, an accented letter or an emoji, is lost.) */
 static jobject edit;                     /* global reference */
 static ANativeActivity *edit_owner;      /* the activity it was added to */
 static capk_app *text_app;
-static capk_text_fn *text_fn;
+static const capk_typing *typing;        /* NULL: the keyboard is hidden, or sends key events */
+static char *known;                      /* the field's text as the app knows it; NULL: not set yet */
+static int known_cur;                    /* and its cursor, a byte offset */
 static intptr_t text_gen;                /* bumped to cancel the per-frame check */
-static int text_on;
 static int kb_seen;                      /* the keyboard has been seen up since it was shown */
 
 static jobject make_edit(JNIEnv *env, capk_app *a)
@@ -505,11 +509,8 @@ static jobject make_edit(JNIEnv *env, capk_app *a)
     jrun r = run(env);
     jobject act = a->activity->clazz;
     jobject e = jnew(&r, "android/widget/EditText", "(Landroid/content/Context;)V", act);
-    /* TYPE_CLASS_TEXT | TYPE_TEXT_FLAG_MULTI_LINE | TYPE_TEXT_FLAG_NO_SUGGESTIONS: enter types
-       "\n", and keyboards commit each character rather than composing whole words */
-    jcall(&r, e, "setInputType", "(I)V", (jint)(0x1 | 0x20000 | 0x80000));
     /* IME_FLAG_NO_FULLSCREEN | IME_FLAG_NO_EXTRACT_UI: in landscape too, the keyboard leaves
-       the app in sight, rather than showing this field, always empty, over all of it */
+       the app in sight, rather than showing this field over all of it */
     jcall(&r, e, "setImeOptions", "(I)V", (jint)(0x02000000 | 0x10000000));
     jobject lp = jnew(&r, "android/view/ViewGroup$LayoutParams", "(II)V", (jint)1, (jint)1);
     jcall(&r, act, "addContentView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V",
@@ -517,22 +518,77 @@ static jobject make_edit(JNIEnv *env, capk_app *a)
     return r.ok ? J(NewGlobalRef, e) : NULL;
 }
 
-/* move what was typed into the field to the app, unless the keyboard is still composing */
+/* Java counts a string in UTF-16 units: how many the first n bytes of s are, and back */
+static int units(const char *s, int n)
+{
+    int u = 0;
+    for (const char *end = s + n; s < end && *s; ) u += capk_utf8_next(&s) >= 0x10000 ? 2 : 1;
+    return u;
+}
+static int bytes(const char *s, int u)
+{
+    const char *p = s;
+    while (u > 0 && *p) u -= capk_utf8_next(&p) >= 0x10000 ? 2 : 1;
+    return (int)(p - s);
+}
+
+/* the app hears what the keyboard has changed in the field */
 static void take_text(void)
 {
     JNIEnv *env = begin(text_app);
     if (!env) return;
     jrun r = run(env);
     jobject ed = jcall(&r, edit, "getText", "()Landroid/text/Editable;").l;
-    jint composing = jstatic(&r, "android/view/inputmethod/BaseInputConnection",
-                             "getComposingSpanStart", "(Landroid/text/Spannable;)I", ed).i;
-    jint n = composing < 0 ? jcall(&r, ed, "length", "()I").i : 0;
-    jstring str = n > 0 ? jcall(&r, ed, "toString", "()Ljava/lang/String;").l : NULL;
-    if (str) jcall(&r, ed, "clear", "()V");
-    char *s = str && r.ok ? cstr(env, str) : NULL;
+    jstring str = jcall(&r, ed, "toString", "()Ljava/lang/String;").l;
+    jint at = jstatic(&r, "android/text/Selection", "getSelectionEnd", "(Ljava/lang/CharSequence;)I", ed).i;
+    char *now = r.ok ? cstr(env, str) : NULL;
     end(env);
-    if (s && text_fn) text_fn(text_app, s);
-    free(s);
+    if (!now) return;
+    int cur = bytes(now, at), same = !strcmp(now, known);
+    if (same && cur == known_cur) { free(now); return; }
+
+    /* all but what they start and end with in common, in whole characters */
+    size_t from = 0, was = strlen(known), is = strlen(now);
+    while (known[from] && known[from] == now[from]) from++;
+    from = capk_utf8_start(now, from);
+    while (was > from && is > from && known[was - 1] == now[is - 1]) { was--; is--; }
+    while ((now[is] & 0xc0) == 0x80) { was++; is++; }
+    char *typed = strndup(now + from, is - from);
+    free(known);
+    known = now;
+    known_cur = cur;
+    if (typed) typing->edit(text_app, (int)from, (int)was, typed, cur);
+    free(typed);
+}
+
+/* the field takes over the app's text and cursor, where they are not what it holds */
+static void put_text(void)
+{
+    int len = 0, cur = 0;
+    const char *s = typing->text(text_app, &len, &cur);
+    int same = known && strlen(known) == (size_t)len && !memcmp(known, s, (size_t)len);
+    if (same && cur == known_cur) return;
+    char *text = strndup(s, (size_t)len);
+    JNIEnv *env = text ? begin(text_app) : NULL;
+    if (!env) { free(text); return; }
+    jrun r = run(env);
+    jobject ed = jcall(&r, edit, "getText", "()Landroid/text/Editable;").l;
+    if (!same)
+        jcall(&r, ed, "replace", "(IILjava/lang/CharSequence;)Landroid/text/Editable;", (jint)0,
+              jcall(&r, ed, "length", "()I").i, jstr(env, text));
+    jstatic(&r, "android/text/Selection", "setSelection", "(Landroid/text/Spannable;I)V", ed,
+            (jint)units(text, cur));
+    end(env);
+    free(known);
+    known = text;
+    known_cur = cur;
+}
+
+void capk__typed(capk_app *a)
+{
+    if (!typing || a->activity != edit_owner) return;
+    if (known) take_text();
+    if (typing) put_text();                         /* what was typed may have hidden the keyboard */
 }
 
 /* how far up from the window's bottom the on-screen keyboard reaches, in pixels: 0 while it
@@ -548,7 +604,7 @@ static int ime_height(JNIEnv *env, capk_app *a)
     return r.ok ? h : -1;
 }
 
-/* Every frame while the keyboard is up: hand over what was typed, and follow the keyboard's
+/* Every frame while the keyboard is up: see to what was typed, and follow the keyboard's
    height. The user can close the keyboard without the app hearing of it (BACK goes to the
    keyboard, and so does its own hide button), so once it has been up and is gone, it is down. */
 static void on_text_frame(int64_t t, void *gen)
@@ -556,8 +612,8 @@ static void on_text_frame(int64_t t, void *gen)
     (void)t;
     if ((intptr_t)gen != text_gen) return;          /* cancelled */
     capk_app *a = text_app;
-    if (edit && text_fn) take_text();
-    if ((intptr_t)gen != text_gen) return;          /* text_fn hid the keyboard */
+    capk__typed(a);
+    if ((intptr_t)gen != text_gen) return;          /* what was typed hid the keyboard */
     JNIEnv *env = begin(a);
     int h = env ? ime_height(env, a) : -1;
     if (env) end(env);
@@ -582,17 +638,16 @@ static void text_check(int on)
 
 static void on_lifecycle(int resumed) { text_check(resumed && text_app && text_app->keyboard_up); }
 
-void capk_keyboard(capk_app *a, int show, capk_text_fn *fn)
+void capk_keyboard(capk_app *a, int show, const capk_typing *t)
 {
     JNIEnv *env = begin(a);
     if (!env) return;
     int done = 0;
     capk_on_lifecycle(on_lifecycle);
     if (edit && edit_owner != a->activity) { J(DeleteGlobalRef, edit); edit = NULL; }
-    if (show && fn && !edit) { edit = make_edit(env, a); edit_owner = a->activity; }
+    if (show && t && !edit) { edit = make_edit(env, a); edit_owner = a->activity; }
     text_app = a;
-    text_fn = fn;
-    text_on = show && fn && edit;
+    typing = show && edit ? t : NULL;
     a->keyboard_up = show;
     if (!show) a->keyboard_height = 0;
     kb_seen = 0;
@@ -603,16 +658,24 @@ void capk_keyboard(capk_app *a, int show, capk_text_fn *fn)
     if (show) {
         /* the field takes the focus; without one, ask on the root view: newer Android (17 on a
            Pixel 8) serves input there and ignores ANativeActivity_showSoftInput's request */
-        if (text_on) {
+        if (typing) {
             jrun f = run(env);
+            /* TYPE_CLASS_TEXT | TYPE_TEXT_FLAG_MULTI_LINE: enter types "\n"; with
+               TYPE_TEXT_VARIATION_URI | TYPE_TEXT_FLAG_NO_SUGGESTIONS (Gboard corrects words in
+               spite of the flag alone), or TYPE_TEXT_FLAG_AUTO_CORRECT */
+            jcall(&f, edit, "setInputType", "(I)V",
+                  (jint)(0x1 | 0x20000 | (t->address ? 0x10 | 0x80000 : 0x8000)));
+            free(known);
+            known = NULL;
+            put_text();
             jcall(&f, edit, "requestFocus", "()Z");
         }
-        done = jcall(&r, imm, "showSoftInput", "(Landroid/view/View;I)Z", text_on ? edit : decor,
+        done = jcall(&r, imm, "showSoftInput", "(Landroid/view/View;I)Z", typing ? edit : decor,
                      (jint)0).z && r.ok;
     } else {
-        jobject t = jcall(&r, decor, "getWindowToken", "()Landroid/os/IBinder;").l;
-        if (t)
-            done = jcall(&r, imm, "hideSoftInputFromWindow", "(Landroid/os/IBinder;I)Z", t,
+        jobject token = jcall(&r, decor, "getWindowToken", "()Landroid/os/IBinder;").l;
+        if (token)
+            done = jcall(&r, imm, "hideSoftInputFromWindow", "(Landroid/os/IBinder;I)Z", token,
                          (jint)0).z && r.ok;
         if (edit) {
             jrun f = run(env);

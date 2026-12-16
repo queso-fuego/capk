@@ -79,7 +79,7 @@ static void *keep_at;
 static size_t keep_size;
 static char keep_copy[8192];
 static int restoring;
-static capk_text_fn *typing;
+static const capk_typing *keyboard_on;
 
 void capk_redraw(capk_app *a) { (void)a; want_redraw = 1; }
 void capk_animate(capk_app *a, int on) { a->animating = on; want_redraw |= on; }
@@ -89,11 +89,18 @@ int  capk_open_url(capk_app *a, const char *u) { (void)a; snprintf(opened_url, s
 int  capk_all_files(capk_app *a, int ask) { (void)a; if (ask) all_files = 1; return all_files; }
 int  capk_key_char(capk_app *a, const AInputEvent *e) { (void)a; (void)e; return 0; }
 void capk_on_lifecycle(void (*fn)(int)) { life = fn; }
-void capk_keyboard(capk_app *a, int show, capk_text_fn *fn)
+void capk_keyboard(capk_app *a, int show, const capk_typing *t)
 {
     a->keyboard_up = show;
     a->keyboard_height = show ? a->height * 2 / 5 : 0;
-    typing = show ? fn : NULL;
+    keyboard_on = show ? t : NULL;
+}
+static void type(const char *s)                 /* at the cursor */
+{
+    int len = 0, cur = 0;
+    if (!keyboard_on) return;
+    keyboard_on->text(&the_app, &len, &cur);
+    keyboard_on->edit(&the_app, cur, cur, s, cur + (int)strlen(s));
 }
 int capk_keep(capk_app *a, void *state, size_t size)
 {
@@ -381,8 +388,8 @@ static void check_epub(void)
     int word = doc_find(d, "xylophone", 0, &len);
     doc_free(d);
     middle();
-    CHECK(press("SEARCH") && the_app.keyboard_up && typing, "SEARCH brings no keyboard");
-    if (typing) typing(&the_app, "xylophones");
+    CHECK(press("SEARCH") && the_app.keyboard_up && keyboard_on, "SEARCH brings no keyboard");
+    type("xylophones");
     press_key(AKEYCODE_DEL);
     CHECK(!strcmp(query, "xylophone"), "it has \"%s\"", query);
     shot("epub-type");
@@ -542,7 +549,7 @@ static void check_pdf(void)
     middle();
     CHECK(press("MARK") && now->nmarks == 1, "MARK does not mark a PDF");
     CHECK(press("SEARCH"), "no SEARCH");
-    if (typing) typing(&the_app, "Needle\n");
+    type("Needle\n");
     pump(100);
     const hit *h;
     int n = pdfview_hits(&h);
