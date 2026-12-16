@@ -7,7 +7,8 @@
  * saved to a file after each change, so a running stopwatch, timer or alarm carries on when
  * the app is closed, or killed in the background, and started again. A reboot restarts the
  * clock: then the stopwatch and the timer are stopped where they were saved, and the alarm,
- * being for a time of day, still goes off at it.
+ * being for a time of day, still goes off at it: Android starts the app after a reboot,
+ * without its activity, and app_init sets the alarm again.
  *
  * Each countdown's end is a timerfd on the main thread's ALooper, armed at the end instant: it
  * fires whether or not anything is drawing. While one rings, another timerfd ticks once a

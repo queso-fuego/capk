@@ -393,7 +393,7 @@ void capk__wake(void *env, void *context)
 {
     if (data_dir[0]) return;      /* not a new process: app_init ran in it before */
     if (capk__adopt(env, context, data_dir, sizeof data_dir)) return;
-    LOGI("woken by the alarm, in a new process");
+    LOGI("started by a broadcast, in a new process");
     app.dpi = 160;
     app_init(&app);
 }

@@ -549,7 +549,7 @@ static void test_timer(void)
     CHECK(!pid[strspn(pid, " \r\n")], "am kill leaves it running");
     free(pid);
     CHECK(wait_log("timer: alert posted", 15000), "killed, no alert at the end");
-    CHECK(log_has("woken by the alarm"), "the alert is not from a new process");
+    CHECK(log_has("started by a broadcast"), "the alert is not from a new process");
     sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
        "-n org.capk.timer/android.app.NativeActivity");
     CHECK(wait_log("timer: ringing", 5000), "opened after the alert, it does not ring");
@@ -558,6 +558,7 @@ static void test_timer(void)
 
     /* the alarm: RESET makes it the next whole minute, when it rings; SNOOZE sets it 10
        minutes on, a restart keeps it, and CANCEL stops it */
+    msleep(5000);               /* the alert's banner stays over the tabs for a moment */
     sh("logcat -c");
     CHECK(press("ALARM") && press("RESET") && press("SET"), "the alarm's buttons");
     CHECK(wait_log("timer: alarm set for ", 3000), "the alarm is not set");

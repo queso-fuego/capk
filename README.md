@@ -488,7 +488,10 @@ What the runtime offers, and an app that shows each:
     `classes.dex` of 732 bytes, with no Java compiler.
   - To use it, put `WAKE := 1` in the app's Makefile, and in the manifest
     `android:hasCode="true"` and `<receiver android:name="capk.Wake" android:exported="false"/>`.
-  - A force stop and a reboot both cancel the alarm, until the app is next opened.
+  - A force stop cancels the alarm until the app is next opened. So does a reboot, unless the
+    receiver has an intent filter for `BOOT_COMPLETED` (and the app the permission
+    `RECEIVE_BOOT_COMPLETED`): then `app_init` runs once the phone is unlocked after a reboot,
+    again with `a->activity` NULL, and can set the alarm again, as `apps/timer` does.
   - An alarm cannot open the app's activity: Android 13+ blocks activity starts from the
     background, except a notification's full-screen intent, which the system sends.
 - **Light and dark**: `a->dark` says whether to draw dark. It follows the system's dark mode

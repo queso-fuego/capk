@@ -366,8 +366,9 @@ void  capk_notify_cancel(capk_app *a, int id);
    timerfd due then runs on time; 0 cancels. If Android killed the process meanwhile (the app
    swiped off the recents, say), the alarm starts a new one, and app_init runs in it with
    a->activity NULL: load the state, see what is due, capk_notify. Opened after that, the app
-   gets app_init again, now with its activity. Only a force stop cancels the alarm, and a
-   reboot: set it again when the app is next opened.
+   gets app_init again, now with its activity. A force stop cancels the alarm until the app is
+   next opened. So does a reboot, unless the receiver also gets BOOT_COMPLETED, as in
+   apps/timer's manifest: then app_init runs after the reboot, as above, and can set it again.
    Needs WAKE := 1 in the app's Makefile, which adds the class capk.Wake to the APK
    (tools/mkdex.c), and in the manifest
    <uses-permission android:name="android.permission.USE_EXACT_ALARM"/> (else the alarm can be

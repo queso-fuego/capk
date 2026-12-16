@@ -110,8 +110,8 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       Done since: notifications with a running clock (a status bar chip on Android 16+), and
       a ring in the background, by an alarm that thaws the frozen app and an alert
       notification; and once Android killed the app, or it was swiped off the recents, by a
-      receiver class that the alarm starts (`tools/mkdex.c`, `WAKE := 1`).
-      Not done: setting the alarm again after a reboot before the app is opened
+      receiver class that the alarm starts (`tools/mkdex.c`, `WAKE := 1`). A reboot starts it
+      too, to set the alarm again
 - [x] **snake**: a snake game with smooth movement, swipes, a pad and the keyboard, a timed
       bonus, and the game and best score saved
 - [x] **calc**: DEC (floating point), HEX and BIN (8 to 64 bits) with bitwise operators;
