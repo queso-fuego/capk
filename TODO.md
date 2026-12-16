@@ -130,10 +130,10 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       come as tabs
 - [x] **notes**: notes and todo lists in plain text, with boxes to tick, a cursor placed by a
       tap, undo for a deleted note, all in one file saved as it is typed.
-      Not done: selecting text, a search, emoji (the TrueType font has no color glyphs)
+      Not done: a search, emoji (the TrueType font has no color glyphs)
 - [x] **read**: a reader for PDF (Android's PdfRenderer) and EPUB (zip, XHTML, CSS and page layout
       in C), with a library, contents, bookmarks, search, and "Open with".
-      Not done: a PDF's outline and passwords, selecting text, covers, an EPUB's own fonts, SVG
+      Not done: a PDF's outline and passwords, selecting a book's text, covers, an EPUB's own fonts, SVG
       and tables
 
 Not made yet, the first ones first:

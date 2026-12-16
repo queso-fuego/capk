@@ -76,13 +76,17 @@ int capk__ui_drawn(int i, capk_box *b, const char **label)
     return 1;
 }
 
+void capk__ui_note(capk_box b, const char *label)
+{
+    if (ndrawn == MAX_DRAWN) return;
+    drawn[ndrawn].b = b;
+    snprintf(drawn[ndrawn].label, sizeof drawn[ndrawn].label, "%s", label);
+    ndrawn++;
+}
+
 void capk_button(capk_canvas *c, capk_box b, int scale, uint32_t bg, uint32_t fg, const char *label)
 {
-    if (ndrawn < MAX_DRAWN) {
-        drawn[ndrawn].b = b;
-        snprintf(drawn[ndrawn].label, sizeof drawn[ndrawn].label, "%s", label);
-        ndrawn++;
-    }
+    capk__ui_note(b, label);
     capk_rect(c, b.x, b.y, b.w, b.h, bg);
     capk_text_center(c, b, scale, fg, label);
 }

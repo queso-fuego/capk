@@ -22,6 +22,7 @@ static struct {                        /* survives a restart: see capk_keep */
     int scroll;                         /* lines scrolled past */
 } kept = { "https://example.com/", 0, 0, 0 };
 static size_t url_len;
+static capk_edit edit;                  /* the address, as it is typed */
 static unsigned gen;                    /* the request whose response is wanted */
 static int loading, redirects;
 static char status[200] = "TAP GO TO FETCH THE ADDRESS";
@@ -98,6 +99,7 @@ static void on_response(capk_app *a, void *user, const capk_http_response *r)
             && redirects++ < MAX_REDIRECTS) {
             snprintf(kept.url, sizeof kept.url, "%s", where);
             url_len = strlen(kept.url);
+            edit.cur = edit.sel = (int)url_len;
             fetch(a, kept.url);
             return;
         }
@@ -155,6 +157,7 @@ static void go(capk_app *a)
         memcpy(kept.url, "http://", 7);
         kept.url[MAX_URL - 1] = 0;
         url_len = strlen(kept.url);
+        capk_edit_select(a, &edit, (int)url_len, (int)url_len);
     }
     if (a->keyboard_up) capk_keyboard(a, 0, NULL);
     redirects = 0;
@@ -164,39 +167,10 @@ static void go(capk_app *a)
 
 /* ------------------------------------------------------------------ editing the address */
 
-static void replace(capk_app *a, int from, int to, const char *s)
-{
-    char part[MAX_URL];
-    int k = (int)strcspn(s, "\r\n");
-    snprintf(part, sizeof part, "%.*s", k, s);
-    int n = capk_splice(kept.url, sizeof kept.url, from, to, part);
-    if (n >= 0) url_len = (size_t)n;
-    if (s[k]) go(a);                                /* enter on the keyboard */
-    capk_redraw(a);
-}
-static void insert(capk_app *a, const char *s) { replace(a, (int)url_len, (int)url_len, s); }
-
-/* the on-screen keyboard types into the address, with the cursor always at its end */
-static const char *typed_text(capk_app *a, int *len, int *cur)
-{
-    (void)a;
-    *len = *cur = (int)url_len;
-    return kept.url;
-}
-static void on_edit(capk_app *a, int from, int to, const char *utf8, int cur)
-{
-    (void)cur;
-    replace(a, from, to, utf8);
-}
-static const capk_typing typing = { typed_text, on_edit, 1 };
-
-static void delete_char(capk_app *a)
-{
-    if (!url_len) return;
-    url_len = capk_utf8_start(kept.url, url_len - 1);
-    kept.url[url_len] = 0;
-    capk_redraw(a);
-}
+static capk_box address_box(capk_app *a) { return capk_inset(url_box(a), margin(a)); }
+static void changed(capk_app *a) { (void)a; url_len = strlen(kept.url); }
+static capk_edit edit = { .text = kept.url, .size = sizeof kept.url, .box = address_box, .changed = changed,
+                          .enter = go, .address = 1 };
 
 /* ------------------------------------------------------------------ draw */
 
@@ -211,6 +185,8 @@ void app_init(capk_app *a)
         }
     }
     url_len = strlen(kept.url);
+    edit.cur = edit.sel = (int)url_len;
+    edit.follow = 1;
 }
 
 /* the text after n wrapped lines */
@@ -246,7 +222,7 @@ static const palette dark = {
     RGB(150, 158, 175), RGB(28, 32, 40), RGB(110, 114, 124), RGB(90, 96, 110),
 };
 
-void app_draw(capk_app *a, capk_canvas *c)
+static void draw(capk_app *a, capk_canvas *c)
 {
     const palette *p = a->dark ? &dark : &light;
     int s = scale(a), m = margin(a);
@@ -257,19 +233,12 @@ void app_draw(capk_app *a, capk_canvas *c)
               loading ? "FETCH ..." : "FETCH");
     capk_theme_button(c, a, theme_box(a), s, p->bar_key, RGB(255, 255, 255));
 
-    /* the address, its end in view, with a cursor while the keyboard is up */
-    capk_box u = url_box(a), in = capk_inset(u, m);
+    capk_box u = url_box(a);
     capk_rect(c, u.x, u.y, u.w, u.h, a->keyboard_up ? p->field_on : p->field);
     capk_rect(c, u.x, u.y + u.h - capk_dp(a, 2), u.w, capk_dp(a, 2),
               a->keyboard_up ? light.bar : p->line);
-    int fit = in.w / (6 * s) - 1, n = capk_text_width(1, kept.url) / 6;
-    const char *shown = kept.url;
-    for (; n > fit; n--) capk_utf8_next(&shown);
-    int ty = u.y + (u.h - 7 * s) / 2;
-    capk_text(c, in.x, ty, s, p->ink, shown);
-    if (a->keyboard_up)
-        capk_rect(c, in.x + capk_text_width(s, shown) + s, ty - s, capk_dp(a, 2), 9 * s,
-                  RGB(220, 60, 60));
+    edit.px = 9 * s;                            /* the 5x7 font at scale s */
+    capk_edit_draw(a, c, &edit, p->ink, RGB(220, 60, 60), a->keyboard_up);
 
     capk_button(c, button(a, 0), s, light.bar, RGB(255, 255, 255), "GO");
     capk_button(c, button(a, 1), s, p->key, p->ink, kept.show_headers ? "BODY" : "HEADERS");
@@ -311,6 +280,12 @@ void app_draw(capk_app *a, capk_canvas *c)
     }
 }
 
+void app_draw(capk_app *a, capk_canvas *c)
+{
+    draw(a, c);
+    capk_edit_over(a, c, &edit, RGB(220, 60, 60));
+}
+
 /* ------------------------------------------------------------------ input */
 
 static void press(capk_app *a, int i)
@@ -323,6 +298,7 @@ static void press(capk_app *a, int i)
 
 int app_input(capk_app *a, const AInputEvent *e)
 {
+    if (capk_edit_input(a, &edit, e)) return 1;
     if (AInputEvent_getType(e) == AINPUT_EVENT_TYPE_KEY) {
         int code = AKeyEvent_getKeyCode(e), action = AKeyEvent_getAction(e);
         if (code == AKEYCODE_BACK) {               /* back hides the keyboard first */
@@ -330,13 +306,7 @@ int app_input(capk_app *a, const AInputEvent *e)
             if (action == AKEY_EVENT_ACTION_UP) { capk_keyboard(a, 0, NULL); capk_redraw(a); }
             return 1;
         }
-        if (action != AKEY_EVENT_ACTION_DOWN) return 0;
-        int ch = capk_key_char(a, e);
-        if (code == AKEYCODE_DEL) delete_char(a);
-        else if (code == AKEYCODE_ENTER) go(a);
-        else if (ch >= 32 && ch < 127) { char k[2] = { (char)ch, 0 }; insert(a, k); }
-        else return 0;
-        return 1;
+        return 0;
     }
     if (AInputEvent_getType(e) != AINPUT_EVENT_TYPE_MOTION) return 0;
     int action = AMotionEvent_getAction(e) & AMOTION_EVENT_ACTION_MASK;
@@ -344,11 +314,6 @@ int app_input(capk_app *a, const AInputEvent *e)
     if (action == AMOTION_EVENT_ACTION_DOWN) {
         dragging = 0;
         if (capk_inside(theme_box(a), x, y)) { capk_set_theme(a, a->theme + 1); return 1; }
-        if (capk_inside(url_box(a), x, y)) {
-            capk_keyboard(a, !a->keyboard_up, &typing);
-            capk_redraw(a);
-            return 1;
-        }
         for (int i = 0; i < 3; i++)
             if (capk_inside(button(a, i), x, y)) { press(a, i); return 1; }
         if (capk_inside(text_box(a), x, y) && (kept.show_headers || !picture.px)) { dragging = 1; drag_y = y; drag_lines = kept.scroll; }

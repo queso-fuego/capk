@@ -4,9 +4,9 @@
  * hold both. The list shows the notes, the last edited first, and how much of each is done.
  *
  * The text is drawn in the phone's own font (capk_font_system), wrapped and laid out here so
- * that a tap can place the cursor. It is typed on the on-screen keyboard (capk_keyboard) or a
- * hardware one. All the notes are in one file, notes.txt, saved a second after a change and
- * whenever a note or the app is left. */
+ * that todos have their boxes; the cursor, the selection and the keyboards are capk_edit's.
+ * All the notes are in one file, notes.txt, saved a second after a change and whenever a note
+ * or the app is left. */
 #include "capk.h"
 #include <math.h>
 #include <stdio.h>
@@ -39,7 +39,7 @@ static capk_app *app;
 static capk_font *font;                 /* NULL: no TrueType font, the 5x7 one instead */
 static int dirty;
 static capk_timer save_timer;
-static int follow;                      /* the next draw scrolls to the cursor */
+static capk_edit edit;                  /* the cursor and the selection in the open note */
 
 /* ------------------------------------------------------------------ the notes */
 
@@ -286,61 +286,40 @@ static int next_char(const char *s, int at)
 }
 static int prev_char(const char *s, int at) { return (int)capk_utf8_start(s, (size_t)at - 1); }
 
-/* The open note's lines as they show, wrapped at spaces. A byte offset belongs to the last
-   line that starts at or before it. */
-typedef struct {
-    int from, to;                       /* bytes of the text; a wrapped line's to is the next's from */
-    int x, y, px;                       /* in the page, and the size of the text */
-    int mark;                           /* of the note's line it is in */
-    int first, last;                    /* of that line */
-} row;
-static row *rows;
-static int nrows, rows_h;               /* rows_h: the height of it all */
+/* The open note's lines as they show, wrapped at spaces: capk_edit's rows, and here of each the
+   mark of the line it is in, and whether it is the first of that */
+static struct { int mark, first; } *of_row;
+static int rows_h;                      /* the height of it all */
 
-static void add_row(row r)
+static void add_row(capk_row r, int m, int first)
 {
     static int cap;
-    if (nrows == cap) {
-        row *more = realloc(rows, (size_t)(cap + 64) * sizeof *more);
+    if (edit.nrows == cap) {
+        void *more = realloc(of_row, (size_t)(cap + 64) * sizeof *of_row);
         if (!more) return;
-        rows = more;
+        of_row = more;
         cap += 64;
     }
-    rows[nrows++] = r;
-}
-
-static int wrap(const char *s, int from, int end, int px, int w)     /* where the next row starts */
-{
-    int fit = from;
-    while (fit < end) {                 /* a word more, and the spaces after it */
-        int e = fit;
-        while (e < end && s[e] != ' ') e++;
-        if (text_w(px, s + from, e - from) > w) break;
-        while (e < end && s[e] == ' ') e++;
-        fit = e;
-    }
-    if (fit > from) return fit;
-    while (fit < end) {                 /* a word wider than the page breaks anywhere */
-        int e = next_char(s, fit);
-        if (fit > from && text_w(px, s + from, e - from) > w) break;
-        fit = e;
-    }
-    return fit;
+    of_row[edit.nrows].mark = m;
+    of_row[edit.nrows].first = first;
+    capk_edit_row(&edit, r);
 }
 
 static void lay_out(capk_app *a)
 {
+    capk_box g = page(a);
+    int w = g.w, pad = capk_dp(a, 7), y = 0;
+    edit.nrows = 0;
+    if (kept.open < 0) return;
     const note *n = &notes[kept.open];
-    int w = page(a).w, pad = capk_dp(a, 7), y = 0;
-    nrows = 0;
     for (int at = 0; ; at++) {
         int m = mark_at(n, at), end = line_end(n, at), x = m ? indent(a) : 0;
         int px = at ? text_px(a) : title_px(a), lh = line_h(px);
         int from = at + (m ? MARK : 0), first = 1;
         if (m) y += pad;                /* todos further apart, to tap them */
         do {
-            int to = wrap(n->text, from, end, px, w - x);
-            add_row((row){ from, to, x, y, px, m, first, to >= end });
+            int to = capk_font_break(font, px, w - x, n->text, from, end);
+            add_row((capk_row){ from, to, x, y, px }, m, first);
             y += lh;
             first = 0;
             from = to;
@@ -351,55 +330,13 @@ static void lay_out(capk_app *a)
         if (at >= n->len) break;
     }
     rows_h = y;
-}
-
-static int row_of(int at)
-{
-    int i = nrows - 1;
-    while (i > 0 && rows[i].from > at) i--;
-    return i;
-}
-static int cursor_x(const row *r)
-{
-    return r->x + text_w(r->px, notes[kept.open].text + r->from, kept.cur - r->from);
-}
-
-/* the place in row r nearest to x */
-static int at_x(const row *r, float x)
-{
-    const char *s = notes[kept.open].text;
-    int best = r->from;
-    float near = fabsf(x - r->x);
-    for (int at = r->from; at < r->to; ) {
-        at = next_char(s, at);
-        if (at == r->to && !r->last) break;            /* that is the next row's start */
-        float d = fabsf(x - (r->x + text_w(r->px, s + r->from, at - r->from)));
-        if (d >= near) break;
-        near = d;
-        best = at;
-    }
-    return best;
+    edit.x = g.x;
+    edit.y = g.y - (int)lroundf(kept.edit_y);
 }
 
 /* ------------------------------------------------------------------ editing */
 
-static void fix_cursor(void)                    /* not inside a mark */
-{
-    const note *n = &notes[kept.open];
-    if (kept.cur > n->len) kept.cur = n->len;
-    if (kept.cur < 0) kept.cur = 0;
-    kept.cur = (int)capk_utf8_start(n->text, (size_t)kept.cur);
-    int start = line_start(n, kept.cur);
-    if (mark_at(n, start) && kept.cur < start + MARK) kept.cur = start + MARK;
-}
-
-static void move_to(capk_app *a, int at)
-{
-    kept.cur = at;
-    fix_cursor();
-    follow = 1;
-    capk_redraw(a);
-}
+static void move_to(capk_app *a, int at) { capk_edit_select(a, &edit, at, at); }
 
 /* the open note's bytes from..to replaced by k bytes of s; the cursor stays on its character */
 static int splice(capk_app *a, int from, int to, const char *s, int k)
@@ -407,18 +344,18 @@ static int splice(capk_app *a, int from, int to, const char *s, int k)
     note *n = &notes[kept.open];
     int len = n->len - (to - from) + k;
     if (len > MAX_TEXT) { capk_toast(a, "This note is full"); return -1; }
-    if (len > n->len) {
-        char *more = realloc(n->text, (size_t)len + 1);
+    if (len >= n->len) {
+        char *more = realloc(n->text, (size_t)len + 2);
         if (!more) return -1;
-        n->text = more;
+        n->text = edit.text = more;
     }
     memmove(n->text + from + k, n->text + to, (size_t)(n->len - to) + 1);
     memcpy(n->text + from, s, (size_t)k);
     n->len = len;
-    if (kept.cur >= to) kept.cur += k - (to - from);
-    else if (kept.cur > from) kept.cur = from;
-    fix_cursor();
-    follow = 1;
+    if (!strchr(n->text, '\n')) n->text[n->len++] = '\n';      /* the title's was deleted */
+    n->text[n->len] = 0;
+    int cur = edit.cur >= to ? edit.cur + k - (to - from) : edit.cur > from ? from : edit.cur;
+    move_to(a, cur);
     changed(a);
     return 0;
 }
@@ -427,18 +364,17 @@ static int splice(capk_app *a, int from, int to, const char *s, int k)
 static void enter(capk_app *a)
 {
     const note *n = &notes[kept.open];
-    if (in_title(n, kept.cur)) { move_to(a, line_end(n, 0) + 1); return; }
-    int start = line_start(n, kept.cur), m = mark_at(n, start);
+    if (in_title(n, edit.cur)) { move_to(a, line_end(n, 0) + 1); return; }
+    int start = line_start(n, edit.cur), m = mark_at(n, start);
     if (m && line_end(n, start) == start + MARK) splice(a, start, start + MARK, "", 0);
-    else splice(a, kept.cur, kept.cur, "\n[ ] ", m ? 1 + MARK : 1);
+    else splice(a, edit.cur, edit.cur, "\n[ ] ", m ? 1 + MARK : 1);
 }
 
 static void type(capk_app *a, const char *s)
 {
-    if (kept.open < 0) return;
     while (*s) {
         int k = (int)strcspn(s, "\r\n");
-        if (k && splice(a, kept.cur, kept.cur, s, k)) return;
+        if (k && splice(a, edit.cur, edit.cur, s, k)) return;
         s += k;
         if (*s == '\n') enter(a);
         if (*s) s++;
@@ -449,30 +385,30 @@ static void type(capk_app *a, const char *s)
 static void backspace(capk_app *a)
 {
     const note *n = &notes[kept.open];
-    int start = line_start(n, kept.cur);
-    if (mark_at(n, start) && kept.cur == start + MARK) splice(a, start, kept.cur, "", 0);
-    else if (kept.cur == line_end(n, 0) + 1) move_to(a, kept.cur - 1);
-    else if (kept.cur) splice(a, prev_char(n->text, kept.cur), kept.cur, "", 0);
+    int start = line_start(n, edit.cur);
+    if (mark_at(n, start) && edit.cur == start + MARK) splice(a, start, edit.cur, "", 0);
+    else if (edit.cur == line_end(n, 0) + 1) move_to(a, edit.cur - 1);
+    else if (edit.cur) splice(a, prev_char(n->text, edit.cur), edit.cur, "", 0);
 }
 
 static void delete_next(capk_app *a)
 {
     const note *n = &notes[kept.open];
-    if (kept.cur >= n->len || kept.cur == line_end(n, 0)) return;       /* the title stays apart */
-    int to = next_char(n->text, kept.cur);
-    if (n->text[kept.cur] == '\n' && mark(n->text + to)) to += MARK;     /* join: without its box */
-    splice(a, kept.cur, to, "", 0);
+    if (edit.cur >= n->len || edit.cur == line_end(n, 0)) return;       /* the title stays apart */
+    int to = next_char(n->text, edit.cur);
+    if (n->text[edit.cur] == '\n' && mark(n->text + to)) to += MARK;     /* join: without its box */
+    splice(a, edit.cur, to, "", 0);
 }
 
 /* the cursor's line, with a box or without; from the title, the first line of the text */
 static void toggle_todo(capk_app *a)
 {
     const note *n = &notes[kept.open];
-    if (in_title(n, kept.cur)) {
+    if (in_title(n, edit.cur)) {
         enter(a);
-        if (mark_at(n, line_start(n, kept.cur))) return;        /* it has one */
+        if (mark_at(n, line_start(n, edit.cur))) return;        /* it has one */
     }
-    int start = line_start(n, kept.cur);
+    int start = line_start(n, edit.cur);
     if (mark_at(n, start)) splice(a, start, start + MARK, "", 0);
     else splice(a, start, start, "[ ] ", MARK);
 }
@@ -488,58 +424,51 @@ static void tick(capk_app *a, int at)   /* the todo whose text starts at at */
     changed(a);
 }
 
-static void paste(capk_app *a)
+static void paste(capk_app *a, const char *text)
 {
-    char *s = capk_clipboard_get(a);
-    if (!s) { capk_toast(a, "Nothing to paste"); return; }
+    char *s = malloc(strlen(text) + 1);
+    if (!s) return;
     const note *n = &notes[kept.open];
-    int title = in_title(n, kept.cur), k = 0;
-    for (int i = 0; s[i]; i++) if (s[i] != '\r') s[k++] = s[i];
+    int title = in_title(n, edit.cur), k = 0;
+    for (int i = 0; text[i]; i++) if (text[i] != '\r') s[k++] = text[i];
     s[k] = 0;
     if (title && mark(s) && !line_end(n, 0)) splice(a, 0, 0, "\n", 1);        /* todos are no title */
     /* into the title, the first line is it and the rest goes before the text; a list keeps its
        own boxes; other lines, into a list, each get one */
-    if (title || strstr(s, "[ ] ") || strstr(s, "[x] ")) splice(a, kept.cur, kept.cur, s, k);
+    if (title || strstr(s, "[ ] ") || strstr(s, "[x] ")) splice(a, edit.cur, edit.cur, s, k);
     else type(a, s);
     free(s);
 }
 
-/* ------------------------------------------------------------------ open and close */
-
-/* the keyboard sees the line that the cursor is in, without its mark */
-static int typed_from(const note *n)
-{
-    int start = line_start(n, kept.cur);
-    return start + (mark_at(n, start) ? MARK : 0);
-}
-static const char *typed_text(capk_app *a, int *len, int *cur)
-{
-    (void)a;
-    if (kept.open < 0) { *len = *cur = 0; return ""; }
-    const note *n = &notes[kept.open];
-    int start = typed_from(n);
-    *len = line_end(n, start) - start;
-    *cur = kept.cur - start;
-    return n->text + start;
-}
-static void on_edit(capk_app *a, int from, int to, const char *utf8, int cur)
+/* for capk_edit: text typed or pasted over the bytes from..to */
+static void replace(capk_app *a, int from, int to, const char *s, int pasted)
 {
     if (kept.open < 0) return;
-    int start = typed_from(&notes[kept.open]);
-    if (to > from) splice(a, start + from, start + to, "", 0);
-    kept.cur = start + from;
-    type(a, utf8);
-    if (!strchr(utf8, '\n')) move_to(a, start + cur);       /* after enter, where that put it */
+    if (to > from) splice(a, from, to, "", 0);
+    move_to(a, from);
+    if (pasted) paste(a, s);
+    else type(a, s);
 }
-static const capk_typing typing = { typed_text, on_edit, 0 };
+static int mark_len(int at) { return kept.open >= 0 && mark_at(&notes[kept.open], at) ? MARK : 0; }
+static capk_edit edit = { .px = 1, .box = view, .layout = lay_out, .replace = replace, .mark = mark_len };
+
+static void edit_note(int i)                    /* -1: none */
+{
+    static char none[1];
+    kept.open = i;
+    edit.text = i < 0 ? none : notes[i].text;
+    edit.cur = edit.sel = edit.menu = 0;
+}
+
+/* ------------------------------------------------------------------ open and close */
 
 static void forget_gone(void) { free(gone.text); gone.text = NULL; }
 
 static void open_note(capk_app *a, int i)
 {
     forget_gone();
-    kept.open = i;
-    kept.cur = notes[i].len;
+    edit_note(i);
+    edit.cur = edit.sel = notes[i].len;
     kept.edit_y = 0;
     LOGI("notes: opened %d, %d bytes", i, notes[i].len);
     capk_redraw(a);
@@ -550,16 +479,15 @@ static void new_note(capk_app *a, const char *text)
     note n = { strdup(text), (int)strlen(text), time(NULL) };
     if (!n.text || add_note(0, n)) { free(n.text); return; }
     open_note(a, 0);
-    kept.cur = 0;                               /* in the title */
-    follow = 1;
-    capk_keyboard(a, 1, &typing);
+    move_to(a, 0);                              /* in the title */
+    capk_keyboard(a, 1, &edit);
 }
 
 static void close_note(capk_app *a)     /* back to the list; a note with nothing in it goes */
 {
     if (a->keyboard_up) capk_keyboard(a, 0, NULL);
     if (blank(&notes[kept.open])) { free(take_note(kept.open).text); dirty = 1; }
-    kept.open = -1;
+    edit_note(-1);
     sort_notes();
     save(a);
     capk_redraw(a);
@@ -571,7 +499,7 @@ static void delete_note(capk_app *a)
     if (a->keyboard_up) capk_keyboard(a, 0, NULL);
     forget_gone();
     gone = take_note(kept.open);
-    kept.open = -1;
+    edit_note(-1);
     dirty = 1;
     LOGI("notes: deleted one");
     save(a);
@@ -600,9 +528,11 @@ void app_init(capk_app *a)
         font = capk_font_system("sans-serif");
         load(a);
     }
-    if (kept.open >= nnotes) kept.open = -1;
+    edit.font = font;
+    edit_note(kept.open < nnotes ? kept.open : -1);
+    move_to(a, kept.cur);
+    edit.follow = 0;                            /* it stays scrolled as it was */
     if (kept.open < 0) sort_notes();
-    else fix_cursor();
     capk_on_lifecycle(on_life);
 }
 
@@ -722,7 +652,7 @@ static void draw_list(capk_app *a, capk_canvas *c, const palette *p)
     capk_button(c, button(a, 1, 2), s, p->key, p->ink, "+ TODO LIST");
 }
 
-static capk_box tick_box(capk_app *a, const row *r)       /* the whole of what a tap ticks */
+static capk_box tick_box(capk_app *a, const capk_row *r)       /* the whole of what a tap ticks */
 {
     capk_box g = page(a);
     int pad = capk_dp(a, 7);
@@ -739,24 +669,27 @@ static void draw_editor(capk_app *a, capk_canvas *c, const palette *p)
     lay_out(a);
 
     static int last_h;                          /* the keyboard came up: keep the cursor in sight */
-    if (v.h != last_h && a->keyboard_up) follow = 1;
+    if (v.h != last_h && a->keyboard_up) edit.follow = 1;
     last_h = v.h;
-    const row *cr = &rows[row_of(kept.cur)];
-    int m = margin(a), ch = line_h(cr->px), all = rows_h + m + line_h(text_px(a));
-    if (follow) {
-        if (cr->y + ch + m - kept.edit_y > v.h) kept.edit_y = (float)(cr->y + ch + m - v.h);
-        if (cr->y - kept.edit_y < 0) kept.edit_y = (float)cr->y;
-        follow = 0;
+    capk_box cur = capk_edit_place(&edit, edit.cur);
+    int m = margin(a), all = rows_h + m + line_h(text_px(a)), cy = cur.y - edit.y;
+    if (edit.follow) {
+        if (cy + cur.h + m - kept.edit_y > v.h) kept.edit_y = (float)(cy + cur.h + m - v.h);
+        if (cy - kept.edit_y < 0) kept.edit_y = (float)cy;
+        edit.follow = 0;
     }
     clamp_scroll(&kept.edit_y, all, v.h);
+    kept.cur = edit.cur;
 
-    int top = g.y - (int)lroundf(kept.edit_y), boxes = 0;
-    for (int i = 0; i < nrows; i++) {
-        const row *r = &rows[i];
-        int y = top + r->y, x = g.x + r->x, done = r->mark == 2, px = r->px, lh = line_h(px);
-        boxes += r->mark && r->first;
+    int top = edit.y = g.y - (int)lroundf(kept.edit_y), boxes = 0;
+    capk_edit_under(a, c, &edit, p->accent);
+    for (int i = 0; i < edit.nrows; i++) {
+        const capk_row *r = &edit.rows[i];
+        int mark = of_row[i].mark, first = of_row[i].first;
+        int y = top + r->y, x = g.x + r->x, done = mark == 2, px = r->px, lh = line_h(px);
+        boxes += mark && first;
         if (y + 2 * lh < v.y || y > v.y + v.h + lh) continue;
-        if (r->mark && r->first) {
+        if (mark && first) {
             capk_box seen = within(tick_box(a, r), v);
             char label[16];
             snprintf(label, sizeof label, "TICK %d", boxes);
@@ -778,10 +711,10 @@ static void draw_editor(capk_app *a, capk_canvas *c, const palette *p)
         text_at(c, px, x, y, done ? p->dim : p->ink, n->text + r->from, r->to - r->from);
         if (done) capk_rect(c, x, y + lh * 11 / 20, w, thin, p->dim);
         if (!r->to) text_at(c, px, x, y, p->dim, "Title", 5);           /* a hint, while it is empty */
-        if (r->last && r->to == line_end(n, 0))
+        if (r->to == line_end(n, 0))
             capk_rect(c, g.x, y + lh + capk_dp(a, 6), g.w, capk_dp(a, 1), p->line);
     }
-    capk_rect(c, g.x + cursor_x(cr) - thin / 2, top + cr->y, 2 * thin, ch, p->accent);
+    if (edit.cur == edit.sel) capk_rect(c, cur.x - thin / 2, top + cy, 2 * thin, cur.h, p->accent);
 
     char text[48], date[16];
     int d, total;
@@ -794,8 +727,8 @@ static void draw_editor(capk_app *a, capk_canvas *c, const palette *p)
     capk_button(c, l, s, p->key, p->ink, "LIST");
     capk_rect(c, b.x, b.y, b.w, b.h, p->bar);
     if (!button(a, 0, 4).h) return;
-    capk_button(c, button(a, 0, 4), s, cr->mark ? p->accent : p->key, cr->mark ? p->on_accent : p->ink,
-                "TODO");
+    int todo = mark_at(n, line_start(n, edit.cur));
+    capk_button(c, button(a, 0, 4), s, todo ? p->accent : p->key, todo ? p->on_accent : p->ink, "TODO");
     capk_button(c, button(a, 1, 4), s, p->key, p->ink, "COPY");
     capk_button(c, button(a, 2, 4), s, p->key, p->ink, "PASTE");
     capk_button(c, button(a, 3, 4), s, p->key, p->ink, "DELETE");
@@ -806,19 +739,10 @@ void app_draw(capk_app *a, capk_canvas *c)
     const palette *p = a->dark ? &dark : &light;
     capk_clear(c, p->bg);
     if (kept.open < 0) draw_list(a, c, p);
-    else draw_editor(a, c, p);
+    else { draw_editor(a, c, p); capk_edit_over(a, c, &edit, p->accent); }
 }
 
 /* ------------------------------------------------------------------ input */
-
-static void up_down(capk_app *a, int by)        /* the cursor to the row above or below */
-{
-    lay_out(a);
-    int i = row_of(kept.cur), k = i + by;
-    if (k < 0) move_to(a, 0);
-    else if (k >= nrows) move_to(a, notes[kept.open].len);
-    else move_to(a, at_x(&rows[k], (float)cursor_x(&rows[i])));
-}
 
 static int key(capk_app *a, const AInputEvent *e)
 {
@@ -833,30 +757,11 @@ static int key(capk_app *a, const AInputEvent *e)
         return 1;
     }
     if (!down || kept.open < 0) return 0;
-    const note *n = &notes[kept.open];
-    int start = line_start(n, kept.cur);
     switch (code) {
     case AKEYCODE_DEL: backspace(a); return 1;
     case AKEYCODE_FORWARD_DEL: delete_next(a); return 1;
-    case AKEYCODE_ENTER: case AKEYCODE_NUMPAD_ENTER: enter(a); return 1;
-    case AKEYCODE_DPAD_LEFT:                    /* from a todo's start, past its box */
-        if (mark_at(n, start) && kept.cur == start + MARK) move_to(a, start - 1);
-        else if (kept.cur) move_to(a, prev_char(n->text, kept.cur));
-        return 1;
-    case AKEYCODE_DPAD_RIGHT:
-        if (kept.cur < n->len) move_to(a, next_char(n->text, kept.cur));
-        return 1;
-    case AKEYCODE_DPAD_UP: up_down(a, -1); return 1;
-    case AKEYCODE_DPAD_DOWN: up_down(a, 1); return 1;
-    case AKEYCODE_MOVE_HOME: move_to(a, start); return 1;
-    case AKEYCODE_MOVE_END: move_to(a, line_end(n, kept.cur)); return 1;
     }
-    int ch = capk_key_char(a, e);
-    if (ch < 32) return 0;
-    char u[5] = { 0 };
-    capk_utf8_put(u, (unsigned)ch);
-    type(a, u);
-    return 1;
+    return 0;
 }
 
 static void tap_list(capk_app *a, float y)
@@ -868,17 +773,13 @@ static void tap_list(capk_app *a, float y)
 static void tap_page(capk_app *a, float x, float y)     /* ticks a box, or places the cursor */
 {
     lay_out(a);
-    for (int i = 0; i < nrows; i++)
-        if (rows[i].mark && rows[i].first && capk_inside(tick_box(a, &rows[i]), x, y)) {
-            tick(a, rows[i].from);
+    for (int i = 0; i < edit.nrows; i++)
+        if (of_row[i].mark && of_row[i].first && capk_inside(tick_box(a, &edit.rows[i]), x, y)) {
+            tick(a, edit.rows[i].from);
             return;
         }
-    capk_box g = page(a);
-    float py = y - g.y + kept.edit_y;
-    int i = nrows - 1;
-    while (i > 0 && py < rows[i].y - (rows[i].mark && rows[i].first ? capk_dp(a, 7) : 0)) i--;
-    move_to(a, py >= rows_h ? notes[kept.open].len : at_x(&rows[i], x - g.x));    /* below: the end */
-    if (!a->keyboard_up) capk_keyboard(a, 1, &typing);
+    move_to(a, capk_edit_at(a, &edit, x, y));
+    if (!a->keyboard_up) capk_keyboard(a, 1, &edit);
 }
 
 static void press_list(capk_app *a, float x, float y)
@@ -893,9 +794,11 @@ static void press_editor(capk_app *a, float x, float y)
     const char *copied = notes[kept.open].text;         /* with its title, if it has one */
     if (capk_inside(list_box(a), x, y)) close_note(a);
     else if (capk_inside(button(a, 0, 4), x, y)) toggle_todo(a);
+    else if (capk_inside(button(a, 1, 4), x, y) && edit.cur != edit.sel)
+        capk_edit_do(a, &edit, CAPK_COPY);              /* what is selected */
     else if (capk_inside(button(a, 1, 4), x, y))
         capk_toast(a, capk_clipboard_set(a, copied + (*copied == '\n')) ? "Copying failed" : "Note copied");
-    else if (capk_inside(button(a, 2, 4), x, y)) paste(a);
+    else if (capk_inside(button(a, 2, 4), x, y)) capk_edit_do(a, &edit, CAPK_PASTE);
     else if (capk_inside(button(a, 3, 4), x, y)) delete_note(a);
 }
 
@@ -904,6 +807,7 @@ int app_input(capk_app *a, const AInputEvent *e)
 {
     static int on, moved;
     static float start_y, last_y;
+    if (kept.open >= 0 && capk_edit_input(a, &edit, e)) return 1;
     if (AInputEvent_getType(e) == AINPUT_EVENT_TYPE_KEY) return key(a, e);
     if (AInputEvent_getType(e) != AINPUT_EVENT_TYPE_MOTION) return 0;
     int action = AMotionEvent_getAction(e) & AMOTION_EVENT_ACTION_MASK;

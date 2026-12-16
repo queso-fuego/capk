@@ -79,7 +79,8 @@ static void *keep_at;
 static size_t keep_size;
 static char keep_copy[8192];
 static int restoring;
-static const capk_typing *keyboard_on;
+static capk_edit *keyboard_on;
+static char clipboard[256];
 
 void capk_redraw(capk_app *a) { (void)a; want_redraw = 1; }
 void capk_animate(capk_app *a, int on) { a->animating = on; want_redraw |= on; }
@@ -89,19 +90,21 @@ int  capk_open_url(capk_app *a, const char *u) { (void)a; snprintf(opened_url, s
 int  capk_all_files(capk_app *a, int ask) { (void)a; if (ask) all_files = 1; return all_files; }
 int  capk_key_char(capk_app *a, const AInputEvent *e) { (void)a; (void)e; return 0; }
 void capk_on_lifecycle(void (*fn)(int)) { life = fn; }
-void capk_keyboard(capk_app *a, int show, const capk_typing *t)
+void capk_keyboard(capk_app *a, int show, capk_edit *e)
 {
     a->keyboard_up = show;
     a->keyboard_height = show ? a->height * 2 / 5 : 0;
-    keyboard_on = show ? t : NULL;
+    keyboard_on = show ? e : NULL;
 }
 static void type(const char *s)                 /* at the cursor */
 {
-    int len = 0, cur = 0;
+    int len, cur, sel, k = (int)strlen(s);
     if (!keyboard_on) return;
-    keyboard_on->text(&the_app, &len, &cur);
-    keyboard_on->edit(&the_app, cur, cur, s, cur + (int)strlen(s));
+    capk__edit_text(keyboard_on, &len, &cur, &sel);
+    capk__edit_typed(&the_app, keyboard_on, cur < sel ? cur : sel, cur > sel ? cur : sel, s, cur + k, cur + k);
 }
+int capk_clipboard_set(capk_app *a, const char *s) { (void)a; snprintf(clipboard, sizeof clipboard, "%s", s); return 0; }
+char *capk_clipboard_get(capk_app *a) { (void)a; return strdup(clipboard); }
 int capk_keep(capk_app *a, void *state, size_t size)
 {
     (void)a;
@@ -211,6 +214,7 @@ size_t AMotionEvent_getPointerCount(const AInputEvent *e) { return (size_t)e->n;
 float AMotionEvent_getX(const AInputEvent *e, size_t i) { return e->x[i]; }
 float AMotionEvent_getY(const AInputEvent *e, size_t i) { return e->y[i]; }
 float AMotionEvent_getAxisValue(const AInputEvent *e, int32_t axis, size_t i) { (void)e; (void)axis; (void)i; return 0; }
+int32_t AKeyEvent_getMetaState(const AInputEvent *e) { (void)e; return 0; }
 int32_t AKeyEvent_getKeyCode(const AInputEvent *e) { return e->key; }
 int32_t AKeyEvent_getAction(const AInputEvent *e) { return e->action; }
 

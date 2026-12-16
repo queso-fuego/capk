@@ -190,6 +190,60 @@ int  capk_font_line(capk_font *f, int px);       /* from one line to the next */
 /* as capk_text_wrap, in a TrueType font: lines capk_font_line apart */
 const char *capk_font_wrap(capk_canvas *c, capk_font *f, capk_box b, int px, uint32_t color,
                            const char *s, int *cx, int *cy);
+/* where a line of the bytes from..end of s, at most w pixels wide, has to end: after a space, or
+   anywhere in a word that is wider than that; end if all of it fits */
+int  capk_font_break(capk_font *f, int px, int w, const char *s, int from, int end);
+
+/* Text that the user edits (runtime/edit.c), on the on-screen keyboard or a hardware one: a tap
+   places the cursor; a long press selects a word, or several as the finger moves on; handles
+   then set both ends of the selection, and a menu by it cuts, copies, pastes and selects all.
+   An app has one of these for each such text, sets the first fields, and calls capk_edit_input
+   first in app_input, capk_edit_draw in app_draw and capk_edit_over at its end. Places in the
+   text are bytes of UTF-8. Main thread only. */
+typedef struct { int from, to, x, y, px; } capk_row;    /* bytes from..to of the text, at x, y, px high */
+typedef struct {
+    char *text;                         /* a string in an array of size bytes */
+    size_t size;
+    capk_font *font;                    /* what it is drawn in, as capk_font_text */
+    int px;
+    capk_box (*box)(capk_app *a);       /* where it is on the screen now; it scrolls in there */
+    void (*changed)(capk_app *a);       /* the user changed the text (NULL: never mind) */
+    void (*enter)(capk_app *a);         /* it is a single line, and enter calls this; NULL: lines, wrapped */
+    int address;                        /* a web address: the keyboard corrects no words in it */
+
+    /* the cursor, and the selection's other end: the same place if nothing is selected.
+       Set them with capk_edit_select, or at the start. */
+    int cur, sel;
+    int follow;                         /* the next draw scrolls to the cursor */
+    int menu;                           /* the menu is shown */
+
+    /* only for an app with a layout of its own (NULL otherwise). It draws its text itself, with
+       capk_edit_under before it, handles taps and backspace, and scrolls when follow is set. */
+    void (*layout)(capk_app *a);        /* sets nrows to 0, calls capk_edit_row for each, sets x and y */
+    /* the bytes from..to are to be replaced by s, typed ("\n" for enter) or pasted: the app does
+       so as it sees fit, and sets cur, sel, and text if that moved */
+    void (*replace)(capk_app *a, int from, int to, const char *s, int pasted);
+    int (*mark)(int at);                /* how many bytes the line that starts at at begins with that the
+                                           cursor is never in, as a todo's box */
+    int x, y;                           /* where the rows' 0, 0 is on the screen */
+    capk_row *rows;                     /* from top to bottom; a wrapped row's to is the next one's from */
+    int nrows;
+    /* edit.c's own */
+    int cap, scroll_x, scroll_y, seen_h;
+} capk_edit;
+int  capk_edit_input(capk_app *a, capk_edit *e, const AInputEvent *ev);     /* 1: the app is to ignore ev */
+/* the text in its box, with the cursor if that is not 0; accent is the cursor's color and the selection's */
+void capk_edit_draw(capk_app *a, capk_canvas *c, capk_edit *e, uint32_t ink, uint32_t accent, int cursor);
+/* the handles and the menu, over all else */
+void capk_edit_over(capk_app *a, capk_canvas *c, const capk_edit *e, uint32_t accent);
+void capk_edit_under(capk_app *a, capk_canvas *c, const capk_edit *e, uint32_t accent);   /* the selection */
+void capk_edit_row(capk_edit *e, capk_row r);
+void capk_edit_select(capk_app *a, capk_edit *e, int from, int to);         /* the cursor at to; from == to: just that */
+void capk_edit_insert(capk_app *a, capk_edit *e, const char *s);            /* as typed, over the selection */
+enum { CAPK_CUT, CAPK_COPY, CAPK_PASTE, CAPK_ALL };
+void capk_edit_do(capk_app *a, capk_edit *e, int what);                     /* what the menu does */
+int  capk_edit_at(capk_app *a, capk_edit *e, float x, float y);             /* the place in the text nearest to x, y */
+capk_box capk_edit_place(const capk_edit *e, int at);       /* where the cursor is drawn at at: its w is 0 */
 
 /* files (runtime/files.c). capk_asset reads the APK's assets/NAME (NAME given without
    "assets/"); capk_load reads NAME from the app's private data directory, or from anywhere
@@ -329,23 +383,12 @@ int   capk_open_url(capk_app *a, const char *url);
 int   capk_media_scan(capk_app *a, const char *path);
 /* the Unicode character a key event types (shift and the keyboard's layout applied), or 0 */
 int   capk_key_char(capk_app *a, const AInputEvent *e);
-/* The text that the on-screen keyboard types into. The keyboard sees it, so it can suggest and
-   correct words, and changes it anywhere, not only at the cursor. It can be a part of a longer
-   text, such as the line that the cursor is in. All positions are in bytes of UTF-8. */
-typedef struct {
-    /* the text as it is now (it need not end in a 0): *len its length, *cur the cursor */
-    const char *(*text)(capk_app *a, int *len, int *cur);
-    /* the keyboard replaced the bytes from..to of it by utf8 (accented letters and emoji too,
-       "\n" for enter), or only moved the cursor; cur is where that is now. The app is free to
-       make something else of it: the keyboard goes by what text returns next. */
-    void (*edit)(capk_app *a, int from, int to, const char *utf8, int cur);
-    int address;                /* it is a web address: no words to correct, and keys for one */
-} capk_typing;
-/* show or hide the on-screen keyboard. It types into *t, which must stay valid, on the main
-   thread, at most once a frame; backspace at the start of the text, and a hardware keyboard's
-   keys, come to app_input as key events. With t NULL every key comes as a key event, but
-   keyboards then type only what has a key code (no é, no emoji). */
-void  capk_keyboard(capk_app *a, int show, const capk_typing *t);
+/* Show or hide the on-screen keyboard. It types into the text of e (capk_edit, above), which must
+   stay where it is in memory: it sees the line that the cursor is in, so it can suggest and
+   correct words. Backspace at the start of a line, and a hardware keyboard's keys, come to
+   app_input as key events. With e NULL every key comes as a key event, but keyboards then type
+   only what has a key code (no é, no emoji). */
+void  capk_keyboard(capk_app *a, int show, capk_edit *e);
 /* replace the bytes from..to of text, a string in an array of size bytes, by utf8: the new
    length, or -1 if it does not fit */
 int   capk_splice(char *text, size_t size, int from, int to, const char *utf8);
@@ -493,6 +536,9 @@ const char *capk__data_dir(void);                         /* internalDataPath, k
 void capk__wake(void *env, void *context);                /* from wake.c: the alarm came */
 int  capk__adopt(void *env, void *context, char *dir, size_t size);   /* jni.c: no activity yet */
 void capk__typed(capk_app *a);                /* jni.c: what the on-screen keyboard typed */
+/* edit.c, for jni.c: what the keyboard sees of the text, and what it made of that */
+const char *capk__edit_text(capk_edit *e, int *len, int *cur, int *sel);
+void capk__edit_typed(capk_app *a, capk_edit *e, int from, int to, const char *s, int cur, int sel);
 int  capk__read_insets(capk_app *a);
 int  capk__light_bars(capk_app *a, int light);           /* jni.c: dark icons on the bars */
 int  capk__read_config(capk_app *a, AConfiguration *cfg);  /* jni.c: the current one; 0 or -1 */
@@ -523,6 +569,7 @@ typedef struct {
 void capk__alpha_draw(capk_canvas *c, const uint8_t *mask, int w, int h, int x, int y,
                       uint32_t color);
 void capk__yuv_to_canvas(const capk__yuv *f, int turn, int mirror, capk_canvas *c);
+void capk__ui_note(capk_box b, const char *label);        /* ui.c: as a button, for the tests */
 void capk__ui_frame(void);                                /* ui.c: a frame starts */
 int  capk__ui_drawn(int i, capk_box *b, const char **label);  /* its i-th button, if any */
 /* gl.c, set by capk_gl: capk.c draws through these (so an app without capk_gl links no GL) */

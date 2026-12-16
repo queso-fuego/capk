@@ -498,9 +498,9 @@ int capk_key_char(capk_app *a, const AInputEvent *e)
 static jobject edit;                     /* global reference */
 static ANativeActivity *edit_owner;      /* the activity it was added to */
 static capk_app *text_app;
-static const capk_typing *typing;        /* NULL: the keyboard is hidden, or sends key events */
+static capk_edit *typing;                /* NULL: the keyboard is hidden, or sends key events */
 static char *known;                      /* the field's text as the app knows it; NULL: not set yet */
-static int known_cur;                    /* and its cursor, a byte offset */
+static int known_cur, known_sel;         /* its cursor and the selection's other end, byte offsets */
 static intptr_t text_gen;                /* bumped to cancel the per-frame check */
 static int kb_seen;                      /* the keyboard has been seen up since it was shown */
 
@@ -540,12 +540,14 @@ static void take_text(void)
     jrun r = run(env);
     jobject ed = jcall(&r, edit, "getText", "()Landroid/text/Editable;").l;
     jstring str = jcall(&r, ed, "toString", "()Ljava/lang/String;").l;
-    jint at = jstatic(&r, "android/text/Selection", "getSelectionEnd", "(Ljava/lang/CharSequence;)I", ed).i;
+    const char *sel_class = "android/text/Selection";
+    jint at = jstatic(&r, sel_class, "getSelectionEnd", "(Ljava/lang/CharSequence;)I", ed).i;
+    jint other = jstatic(&r, sel_class, "getSelectionStart", "(Ljava/lang/CharSequence;)I", ed).i;
     char *now = r.ok ? cstr(env, str) : NULL;
     end(env);
     if (!now) return;
-    int cur = bytes(now, at), same = !strcmp(now, known);
-    if (same && cur == known_cur) { free(now); return; }
+    int cur = bytes(now, at), sel = bytes(now, other), same = !strcmp(now, known);
+    if (same && cur == known_cur && sel == known_sel) { free(now); return; }
 
     /* all but what they start and end with in common, in whole characters */
     size_t from = 0, was = strlen(known), is = strlen(now);
@@ -557,17 +559,18 @@ static void take_text(void)
     free(known);
     known = now;
     known_cur = cur;
-    if (typed) typing->edit(text_app, (int)from, (int)was, typed, cur);
+    known_sel = sel;
+    if (typed) capk__edit_typed(text_app, typing, (int)from, (int)was, typed, cur, sel);
     free(typed);
 }
 
 /* the field takes over the app's text and cursor, where they are not what it holds */
 static void put_text(void)
 {
-    int len = 0, cur = 0;
-    const char *s = typing->text(text_app, &len, &cur);
+    int len, cur, sel;
+    const char *s = capk__edit_text(typing, &len, &cur, &sel);
     int same = known && strlen(known) == (size_t)len && !memcmp(known, s, (size_t)len);
-    if (same && cur == known_cur) return;
+    if (same && cur == known_cur && sel == known_sel) return;
     char *text = strndup(s, (size_t)len);
     JNIEnv *env = text ? begin(text_app) : NULL;
     if (!env) { free(text); return; }
@@ -576,12 +579,13 @@ static void put_text(void)
     if (!same)
         jcall(&r, ed, "replace", "(IILjava/lang/CharSequence;)Landroid/text/Editable;", (jint)0,
               jcall(&r, ed, "length", "()I").i, jstr(env, text));
-    jstatic(&r, "android/text/Selection", "setSelection", "(Landroid/text/Spannable;I)V", ed,
-            (jint)units(text, cur));
+    jstatic(&r, "android/text/Selection", "setSelection", "(Landroid/text/Spannable;II)V", ed,
+            (jint)units(text, sel), (jint)units(text, cur));
     end(env);
     free(known);
     known = text;
     known_cur = cur;
+    known_sel = sel;
 }
 
 void capk__typed(capk_app *a)
@@ -638,16 +642,16 @@ static void text_check(int on)
 
 static void on_lifecycle(int resumed) { text_check(resumed && text_app && text_app->keyboard_up); }
 
-void capk_keyboard(capk_app *a, int show, const capk_typing *t)
+void capk_keyboard(capk_app *a, int show, capk_edit *e)
 {
     JNIEnv *env = begin(a);
     if (!env) return;
     int done = 0;
     capk_on_lifecycle(on_lifecycle);
     if (edit && edit_owner != a->activity) { J(DeleteGlobalRef, edit); edit = NULL; }
-    if (show && t && !edit) { edit = make_edit(env, a); edit_owner = a->activity; }
+    if (show && e && !edit) { edit = make_edit(env, a); edit_owner = a->activity; }
     text_app = a;
-    typing = show && edit ? t : NULL;
+    typing = show && edit ? e : NULL;
     a->keyboard_up = show;
     if (!show) a->keyboard_height = 0;
     kb_seen = 0;
@@ -664,7 +668,7 @@ void capk_keyboard(capk_app *a, int show, const capk_typing *t)
                TYPE_TEXT_VARIATION_URI | TYPE_TEXT_FLAG_NO_SUGGESTIONS (Gboard corrects words in
                spite of the flag alone), or TYPE_TEXT_FLAG_AUTO_CORRECT */
             jcall(&f, edit, "setInputType", "(I)V",
-                  (jint)(0x1 | 0x20000 | (t->address ? 0x10 | 0x80000 : 0x8000)));
+                  (jint)(0x1 | 0x20000 | (e->address ? 0x10 | 0x80000 : 0x8000)));
             free(known);
             known = NULL;
             put_text();

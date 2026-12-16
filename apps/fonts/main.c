@@ -36,44 +36,14 @@ static int scale(capk_app *a) { return capk_dp(a, 2.5f); }
 
 /* ------------------------------------------------------------------ text */
 
+static capk_box text_box(capk_app *a);
 static void changed(capk_app *a)
 {
-    text[len] = 0;
+    len = strlen(text);
     capk_save(a, "text.txt", text, len);
     capk_redraw(a);
 }
-
-static void replace(capk_app *a, int from, int to, const char *s)
-{
-    int n = capk_splice(text, sizeof text, from, to, s);
-    if (n < 0) return;                /* it is full */
-    len = (size_t)n;
-    changed(a);
-}
-static void insert(capk_app *a, const char *s) { replace(a, (int)len, (int)len, s); }
-
-static void insert_char(capk_app *a, unsigned cp)
-{
-    char u[5] = { 0 };
-    capk_utf8_put(u, cp);
-    insert(a, u);
-}
-
-static void delete_char(capk_app *a)
-{
-    if (!len) return;
-    len = capk_utf8_start(text, len - 1);
-    changed(a);
-}
-
-/* the on-screen keyboard types into the text, with the cursor always at its end */
-static const char *typed_text(capk_app *a, int *n, int *cur) { (void)a; *n = *cur = (int)len; return text; }
-static void on_edit(capk_app *a, int from, int to, const char *utf8, int cur)
-{
-    (void)cur;
-    if (from < to || *utf8) replace(a, from, to, utf8);         /* not only the cursor was moved */
-}
-static const capk_typing typing = { typed_text, on_edit, 0 };
+static capk_edit edit = { .text = text, .size = sizeof text, .box = text_box, .changed = changed };
 
 /* ------------------------------------------------------------------ layout */
 
@@ -101,6 +71,14 @@ static capk_box page(capk_app *a)                /* under the buttons, above the
     capk_box b = { s.x + m, y, s.w - 2 * m, bottom - y };
     return b;
 }
+static capk_box text_box(capk_app *a)           /* in the page, under the font's name and size */
+{
+    capk_box b = capk_inset(page(a), capk_dp(a, 12));
+    int top = 12 * capk_dp(a, 1.5f);
+    b.y += top;
+    b.h = b.h > top ? b.h - top : 0;
+    return b;
+}
 
 /* ------------------------------------------------------------------ app */
 
@@ -117,6 +95,8 @@ void app_init(capk_app *a)
     char *s = capk_load(a, "text.txt", &n);
     if (s && n <= MAX_TEXT) { memcpy(text, s, n); len = n; text[len] = 0; }
     free(s);
+    edit.cur = edit.sel = (int)len;
+    edit.follow = 1;
 }
 
 /* the colors, light and dark */
@@ -161,18 +141,19 @@ void app_draw(capk_app *a, capk_canvas *c)
     int ss = capk_dp(a, 1.5f);
     snprintf(caption, sizeof caption, "%s, %d DP", family[kept.font], kept.dp);
     capk_text(c, in.x, in.y, ss, p->info, caption);
-    in.y += 12 * ss;
-    in.h -= 12 * ss;
+    in = text_box(a);
     capk_font *f = fonts[kept.font];
     if (!f) {
         capk_text_wrap(c, in, s, p->ink, "NO TRUETYPE FONT FOR THIS FAMILY", NULL, NULL);
         return;
     }
-    int px = capk_dp(a, (float)kept.dp), cx, cy;
+    int px = capk_dp(a, (float)kept.dp), cy;
     int64_t t0 = capk_now_ns();
-    capk_font_wrap(c, f, in, px, p->ink, len ? text : sample, &cx, &cy);
-    if (len || a->keyboard_up)                 /* the cursor after the typed text */
-        capk_rect(c, len ? cx : in.x, cy, capk_dp(a, 2), capk_font_line(f, px), p->key_on);
+    if (!len) capk_font_wrap(c, f, in, px, p->ink, sample, NULL, &cy);
+    edit.font = f;
+    edit.px = px;
+    if (len || a->keyboard_up)
+        capk_edit_draw(a, c, &edit, p->ink, p->key_on, 1);
     else {                                     /* the first line again, smaller and larger */
         static const int sizes[2] = { 12, 36 };
         int y = cy + capk_font_line(f, px) * 3 / 2;
@@ -189,6 +170,7 @@ void app_draw(capk_app *a, capk_canvas *c)
         LOGI("fonts: %s at %ddp (%d px), %d px a line, drawn in %.1f ms", family[kept.font],
              kept.dp, px, capk_font_line(f, px), (capk_now_ns() - t0) / 1e6);
     }
+    capk_edit_over(a, c, &edit, p->key_on);
 }
 
 static void press(capk_app *a, int i)
@@ -206,10 +188,11 @@ static void press(capk_app *a, int i)
         if (kept.dp > MAX_DP) kept.dp = MAX_DP;
         break;
     case B_TYPE:
-        capk_keyboard(a, !a->keyboard_up, &typing);
+        capk_keyboard(a, !a->keyboard_up, &edit);
         break;
     case B_CLEAR:
-        len = 0;
+        *text = 0;
+        capk_edit_select(a, &edit, 0, 0);
         changed(a);
         break;
     }
@@ -218,6 +201,7 @@ static void press(capk_app *a, int i)
 
 int app_input(capk_app *a, const AInputEvent *e)
 {
+    if (capk_edit_input(a, &edit, e)) return 1;
     if (AInputEvent_getType(e) == AINPUT_EVENT_TYPE_KEY) {
         int code = AKeyEvent_getKeyCode(e), action = AKeyEvent_getAction(e);
         if (code == AKEYCODE_BACK) {               /* back hides the keyboard first */
@@ -225,13 +209,7 @@ int app_input(capk_app *a, const AInputEvent *e)
             if (action == AKEY_EVENT_ACTION_UP) { capk_keyboard(a, 0, NULL); capk_redraw(a); }
             return 1;
         }
-        if (action != AKEY_EVENT_ACTION_DOWN) return 0;
-        int ch = capk_key_char(a, e);
-        if (code == AKEYCODE_DEL) delete_char(a);
-        else if (code == AKEYCODE_ENTER) insert_char(a, '\n');
-        else if (ch >= 32) insert_char(a, (unsigned)ch);
-        else return 0;
-        return 1;
+        return 0;
     }
     if (AInputEvent_getType(e) != AINPUT_EVENT_TYPE_MOTION
         || (AMotionEvent_getAction(e) & AMOTION_EVENT_ACTION_MASK) != AMOTION_EVENT_ACTION_DOWN)
@@ -240,6 +218,5 @@ int app_input(capk_app *a, const AInputEvent *e)
     if (capk_inside(theme_box(a), x, y)) { capk_set_theme(a, a->theme + 1); return 1; }
     for (int i = 0; i < NBUTTONS; i++)
         if ((i != B_CLEAR || len) && capk_inside(button(a, i), x, y)) { press(a, i); return 1; }
-    if (capk_inside(page(a), x, y)) { press(a, B_TYPE); return 1; }
     return 0;
 }

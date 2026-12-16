@@ -437,33 +437,14 @@ static void find(capk_app *a)
 static int can_find(capk_app *a) { return !now->pdf || capk_pdf_finds(a); }
 static int hits(const hit **h) { return now->pdf ? pdfview_hits(h) : epubview_hits(h); }
 
-/* the on-screen keyboard types into the query, with the cursor always at its end */
-static const char *typed_text(capk_app *a, int *len, int *cur)
+static capk_box query_box(capk_app *a)
 {
-    (void)a;
-    *len = *cur = (int)strlen(query);
-    return query;
+    int m = margin(a), x = top_button(a, 0, 1, 72).x + m / 2;
+    capk_box b = { x, a->safe_top, top_button(a, 1, 0, 60).x - x - m, bar_h(a) };
+    return b;
 }
-static void on_edit(capk_app *a, int from, int to, const char *utf8, int cur)
-{
-    (void)cur;
-    if (panel != FIND || (from == to && !*utf8)) return;        /* only the cursor was moved */
-    char part[sizeof query];
-    int k = (int)strcspn(utf8, "\n");
-    snprintf(part, sizeof part, "%.*s", k, utf8);
-    capk_splice(query, sizeof query, from, to, part);
-    if (utf8[k]) { find(a); return; }
-    asked = 0;
-    capk_redraw(a);
-}
-static const capk_typing typing = { typed_text, on_edit, 0 };
-static void erase(capk_app *a)
-{
-    size_t n = strlen(query);
-    if (n) query[capk_utf8_start(query, n - 1)] = 0;
-    asked = 0;
-    capk_redraw(a);
-}
+static void changed(capk_app *a) { (void)a; asked = 0; }
+static capk_edit edit = { .text = query, .size = sizeof query, .box = query_box, .changed = changed, .enter = find };
 
 /* ------------------------------------------------------------------ lists */
 
@@ -755,15 +736,11 @@ static void draw_lists(capk_app *a, capk_canvas *c, const palette *p)
     const char *none = NULL;
     if (panel == FIND) {
         capk_box go_box = top_button(a, 1, 0, 60);
-        int qw = text_w(px, query), w = go_box.x - x - m;
-        char shown[sizeof query];
-        snprintf(shown, sizeof shown, "%s", query);
-        const char *q = shown;
-        while (qw > w && *q) { capk_utf8_next(&q); qw = text_w(px, q); }       /* its end, if it is long */
-        if (*query) text_at(c, px, x, ty, p->ink, q);
-        else text_at(c, px, x + capk_dp(a, 4), ty, p->dim, "Find in the book");
-        if (!asked) capk_rect(c, x + qw, ty, capk_dp(a, 2), line_h(px), p->accent);
-        capk_rect(c, x, ty + line_h(px) + capk_dp(a, 2), w, capk_dp(a, 1), p->dim);
+        edit.font = ui;
+        edit.px = px;
+        if (!*query) text_at(c, px, x + capk_dp(a, 4), ty, p->dim, "Find in the book");
+        capk_edit_draw(a, c, &edit, p->ink, p->accent, !asked || a->keyboard_up);
+        capk_rect(c, x, ty + line_h(px) + capk_dp(a, 2), query_box(a).w, capk_dp(a, 1), p->dim);
         fit_button(a, c, go_box, *query ? p->accent : p->key, *query ? p->on_accent : p->ink, "FIND");
         if (asked && !n) none = (now->pdf ? pdfview_searching() : epubview_searching()) ? "SEARCHING" : "NOTHING FOUND";
     } else {
@@ -777,6 +754,7 @@ static void draw_lists(capk_app *a, capk_canvas *c, const palette *p)
         }
     }
     if (none) capk_text_center(c, v, s, p->dim, none);
+    if (in_book() && panel == FIND) capk_edit_over(a, c, &edit, p->accent);
 }
 
 /* pages sliding and lists flying on, a frame further */
@@ -879,7 +857,6 @@ static void press_panel(capk_app *a, float x, float y)
 {
     if (capk_inside(top_button(a, 0, 0, 72), x, y)) { set_panel(a, NONE); bars = 1; }
     else if (panel == FIND && capk_inside(top_button(a, 1, 0, 60), x, y)) find(a);
-    else if (panel == FIND && y < (float)top_bar(a).h) capk_keyboard(a, 1, &typing);
     else if (panel != FIND && !now->pdf && capk_inside(button(a, 0, 2), x, y)) set_panel(a, CONTENTS);
     else if (panel != FIND && !now->pdf && capk_inside(button(a, 1, 2), x, y)) set_panel(a, MARKS);
 }
@@ -893,7 +870,7 @@ static int press_bars(capk_app *a, float x, float y)
         else if (capk_inside(top_button(a, 1, 0, 84), x, y)) toggle_mark(a);
         else if (can_find(a) && capk_inside(top_button(a, 1, 1, 84), x, y)) {
             set_panel(a, FIND);
-            if (!asked) capk_keyboard(a, 1, &typing);
+            if (!asked) capk_keyboard(a, 1, &edit);
         }
         return 0;
     }
@@ -1094,16 +1071,6 @@ static int key(capk_app *a, const AInputEvent *e)
         return action == AKEY_EVENT_ACTION_UP ? back(a) : 1;
     }
     if (action != AKEY_EVENT_ACTION_DOWN || !in_book()) return 0;
-    if (panel == FIND) {
-        if (code == AKEYCODE_DEL) { erase(a); return 1; }
-        if (code == AKEYCODE_ENTER || code == AKEYCODE_NUMPAD_ENTER) { find(a); return 1; }
-        int ch = capk_key_char(a, e);
-        char u[2] = { (char)ch, 0 };
-        int n = (int)strlen(query);
-        if (ch < 32 || ch > 126) return 0;
-        on_edit(a, n, n, u, n + 1);
-        return 1;
-    }
     if (listing()) return 0;
     if (now->pdf) pdfview_grab();
     if (code == AKEYCODE_DPAD_RIGHT || code == AKEYCODE_PAGE_DOWN || code == AKEYCODE_SPACE) turn(a, 1);
@@ -1114,6 +1081,7 @@ static int key(capk_app *a, const AInputEvent *e)
 
 int app_input(capk_app *a, const AInputEvent *e)
 {
+    if (in_book() && panel == FIND && capk_edit_input(a, &edit, e)) return 1;
     if (AInputEvent_getType(e) == AINPUT_EVENT_TYPE_KEY) return key(a, e);
     if (AInputEvent_getType(e) != AINPUT_EVENT_TYPE_MOTION) return 0;
     return touch(a, e);

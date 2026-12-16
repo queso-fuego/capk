@@ -3,6 +3,7 @@
 #
 #   kat       known-answer tests for the SHA-256 / RSA code (checkapk -k)
 #   gfx       runtime/gfx.c on the host under ASan + UBSan
+#   edit      runtime/edit.c on the host under ASan + UBSan: touches, keys and the menu
 #   net       runtime/net.c on the host against a server on 127.0.0.1
 #   files     runtime/files.c on the host under ASan + UBSan (assets faked from a directory)
 #   epub      apps/read's zip, XHTML, EPUB and page layout under ASan + UBSan, on books made here
@@ -41,7 +42,7 @@ endif
 HAVE_CLANG := $(shell command -v clang)
 HAVE_GCC   := $(shell command -v gcc)
 
-check: kat gfx font files net png tuner epub read platform $(APPS:%=app-%) tamper keygen
+check: kat gfx font edit files net png tuner epub read platform $(APPS:%=app-%) tamper keygen
 	@echo "all tests passed"
 
 keygen: $(CHECK) | shared
@@ -91,6 +92,13 @@ $(B)/font_test: font_test.c check.h $(TOP)/runtime/font.c $(TOP)/runtime/gfx.c $
 font: $(B)/font_test
 	@$<
 
+$(B)/edit_test: edit_test.c check.h $(addprefix $(TOP)/runtime/,edit.c ui.c font.c gfx.c capk.h) | $(B)
+	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
+	    -fno-sanitize-recover=all -D_GNU_SOURCE -I$(TOP)/runtime -idirafter $(PLATFORM)/include \
+	    -o $@ $(filter %.c,$^) -lm
+edit: $(B)/edit_test
+	@$<
+
 # ---- apps/read. Fonts: serif, then sans (plain, bold, italic, both), then monospace
 FONTS ?= /usr/share/fonts/dejavu
 DEJAVU := DejaVuSerif DejaVuSerif-Bold DejaVuSerif-Italic DejaVuSerif-BoldItalic DejaVuSans DejaVuSans-Bold \
@@ -102,7 +110,7 @@ READ_FLAGS := -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -D_GNU_SOURCE -I$
               -idirafter $(PLATFORM)/include
 READ_DEPS  := books.h $(wildcard $(READ)/*.[ch]) $(wildcard $(TOP)/runtime/*.[ch]) $(TOP)/tools/png.c $(TOP)/tools/png.h
 EPUB_SRCS  := $(addprefix $(READ)/,layout.c epub.c html.c zip.c) $(addprefix $(TOP)/runtime/,font.c gfx.c) $(TOP)/tools/png.c
-READ_SRCS  := $(EPUB_SRCS) $(addprefix $(READ)/,library.c pdfview.c epubview.c) $(addprefix $(TOP)/runtime/,pdf.c ui.c loop.c)
+READ_SRCS  := $(EPUB_SRCS) $(addprefix $(READ)/,library.c pdfview.c epubview.c) $(addprefix $(TOP)/runtime/,pdf.c ui.c edit.c loop.c)
 
 $(B)/epub_test: epub_test.c check.h $(READ_DEPS) | $(B)
 	$(HOSTCC) $(READ_FLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ $< $(EPUB_SRCS) -lz -lm -lpthread
@@ -244,4 +252,4 @@ tamper: app-hello
 clean:
 	rm -rf $(B)
 
-.PHONY: check shared stubs kat gfx font files net png tuner epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean
+.PHONY: check shared stubs kat gfx font edit files net png tuner epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean

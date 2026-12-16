@@ -642,6 +642,22 @@ int capk_font_cut(capk_canvas *c, capk_font *f, int x, int y, int w, int px, uin
     return run(c, f, x, y, px, color, s, end);
 }
 
+int capk_font_break(capk_font *f, int px, int w, const char *s, int from, int end)
+{
+    int fit = from;                                    /* past the last space so far */
+    int64_t pen = 0;
+    for (int at = from; at < end; ) {
+        const char *p = s + at;
+        unsigned cp = capk_utf8_next(&p);
+        int next = (int)(p - s);
+        pen += capk_font_advance(f, px, cp);
+        if (cp != ' ' && (pen + 32) >> 6 > w) return fit > from ? fit : at > from ? at : next;
+        if (cp == ' ') fit = next;
+        at = next;
+    }
+    return end;
+}
+
 const char *capk_font_wrap(capk_canvas *c, capk_font *f, capk_box b, int px, uint32_t color,
                            const char *s, int *cx, int *cy)
 {

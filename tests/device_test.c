@@ -1290,6 +1290,20 @@ static void test_pad(void)
     msleep(600);
     shot b = take();
     CHECK(changed(&a, &b, text) > 0, "typed text shows");
+    /* the first word: a long press selects it, and the menu cuts it and puts it back */
+    sh("shell input swipe %d %d %d %d 700", text.x + dp(&s, 40), text.y + dp(&s, 24), text.x + dp(&s, 40), text.y + dp(&s, 24));
+    NEED(button_now("SELECTION START") && button_now("SELECTION END") && press("MENU CUT"), "a long press selects nothing to cut");
+    msleep(300);
+    CHECK(!button_now("SELECTION END"), "the selection stays after a cut");
+    shot cut = take();
+    CHECK(changed(&b, &cut, text) > 0, "MENU CUT leaves the text as it was");
+    free(cut.px);
+    NEED(press("PASTE"), "no PASTE button");
+    sh("shell input keyevent MOVE_END MOVE_END");      /* Android keeps the first: it ends touch mode */
+    msleep(300);
+    shot back = take();
+    CHECK(changed(&b, &back, text) == 0, "cut and pasted, the text differs in %ld pixels", changed(&b, &back, text));
+    free(back.px);
     NEED(press("COPY") && press("PASTE"), "no COPY or PASTE button");
     shot c = take();
     CHECK(changed(&b, &c, text) > 0, "pasted text shows");
@@ -1351,6 +1365,21 @@ static void test_notes(void)
     msleep(500);
     sh("shell input text 2");
     CHECK(noted("\ncapk list2\n[x] capk oneZZ\n", 1), "the title does not change");
+    /* from the first todo's last word to the second's: the two become one */
+    NEED(!list(&s) && button(&s, "TICK 1", &b), "no box on the first todo");
+    box c = {0}, e = {0};
+    NEED(button(&s, "TICK 2", &c), "no box on the second todo");
+    int x = b.x + b.w + dp(&s, 48), y = b.y + b.h / 2;
+    sh("shell input swipe %d %d %d %d 700", x, y, x, y);
+    NEED(!list(&s) && button(&s, "SELECTION END", &e) && button(&s, "MENU COPY", &b), "a long press selects no word");
+    tap_box(b);
+    msleep(300);
+    sh("shell input swipe %d %d %d %d 700", x, y, x, y);
+    sh("shell input swipe %d %d %d %d 500", e.x + e.w / 2, e.y + e.h / 2, e.x + e.w / 2, e.y + e.h / 2 + c.y + c.h / 2 - y);
+    NEED(press("MENU PASTE"), "no menu after a handle was moved");
+    CHECK(noted("capk oneZZ", 1) && noted("\n[ ] capk two\n", 0), "a paste over two todos does not join them");
+    sh("shell input keyevent ENTER");
+    sh("shell input text capk%%stwo");
     restart(&s);
     NEED(button(&s, "LIST", &b) && button(&s, "TICK 2", &b), "the open note is not kept");
     NEED(press("DELETE"), "no DELETE");

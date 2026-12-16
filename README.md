@@ -151,7 +151,8 @@ STOP holds it still. It draws into a 4x multisampled framebuffer, for smooth edg
 cursor's line a box or takes it away, and Enter in a list starts the next todo. The list of
 notes has the last edited first, with how much of each is done and what comes next. DELETE can
 be undone until another note is opened. The text is in the phone's own font, wrapped, with a
-cursor placed by a tap, and everything is saved as it is typed, in one file:
+cursor placed by a tap and text selected by a long press (as in every app here that is typed
+into), and everything is saved as it is typed, in one file:
 
 ![notes](docs/notes.png)
 
@@ -295,6 +296,8 @@ it, and delete the two overlay files.
 - clean rebuilds must be byte-identical; GCC also builds valid APKs when clang is the default
 - `tests/gfx_test.c` runs `runtime/gfx.c` and `runtime/ui.c` on the host under ASan/UBSan
   (off-canvas drawing, UTF-8, cells, text wrapping, images scaled, blended and clipped)
+- `tests/edit_test.c` runs `runtime/edit.c` on the host under ASan/UBSan: taps, long presses, the
+  handles and the menu, keys, and what the on-screen keyboard changes
 - `tests/font_test.c` runs `runtime/font.c` on the host under ASan/UBSan, on a small TrueType
   font the test writes itself: the area each glyph covers (squares, a hole, circles of curves,
   composites), both cmap formats, metrics and wrapping; then the font cut short at every length
@@ -545,14 +548,19 @@ What the runtime offers, and an app that shows each:
     screen shows the color icon as it is. With an `icon.png`, an `icon_mono.png` (white, with
     alpha) does the same. Every example app has one; sharing a `draw` function with the color
     icon, as `apps/timer` does, keeps the two in step.
+- **Text the user edits** (`runtime/edit.c`): a `capk_edit` is a string with a cursor and a
+  selection, in a box of the screen. `capk_edit_input`, `capk_edit_draw` and `capk_edit_over`
+  do the rest: a tap places the cursor, a long press selects a word, handles set both ends of
+  the selection, a menu cuts, copies, pastes and selects all, and both keyboards type into it.
+  It is wrapped lines, or a single one that scrolls sideways. `apps/fonts` is a short example;
+  `apps/notes` lays out its own text and leaves the editing to it.
 - **Java APIs through JNI** (`runtime/jni.c`, `<jni.h>`), with no Java code in the APK:
   - `capk_toast`, `capk_vibrate` (needs the `VIBRATE` permission), `capk_clipboard_set` /
     `capk_clipboard_get`, `capk_open_url`, `capk_media_scan` (a new file in shared storage, into
     the media store), and `capk_key_char` (the character a key event types).
-  - `capk_keyboard` opens the on-screen keyboard, which types into the app's own text, in
-    UTF-8: it sees what is there, so its suggestions and corrections work as in any other app
-    (`capk_splice` applies what it changes to a string). `a->keyboard_up` and
-    `a->keyboard_height` follow it, also when the user closes it.
+  - `capk_keyboard` opens the on-screen keyboard, which types into a `capk_edit`'s text (see
+    below), in UTF-8: it sees what is there, so its suggestions and corrections work as in any
+    other app. `a->keyboard_up` and `a->keyboard_height` follow it, also when the user closes it.
   - The runtime asks the window for its real insets, so `a->safe_top`, `safe_bottom`,
     `safe_left` and `safe_right` fit the status bar, navigation bar and camera cutout;
     `capk_safe(a)` is the box inside them.

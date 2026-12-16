@@ -1,7 +1,6 @@
 /* pad: a scratch pad for one piece of text, and a tour of the JNI helpers (runtime/jni.c).
- * Tap the text to bring up the on-screen keyboard (it types through typing below,
- * accents and emoji included), or type on a hardware one (key events, capk_key_char). COPY and PASTE
- * use the clipboard, OPEN shows the text as a web address in the browser, BUZZ vibrates.
+ * Tap the text to bring up the on-screen keyboard, or type on a hardware one; a long press
+ * selects (capk_edit). COPY, of it all or what is selected, and PASTE use the clipboard, OPEN shows the text as a web address in the browser, BUZZ vibrates.
  * The text is saved after every change. The 5x7 font has no lowercase letters and nothing
  * beyond ASCII, so those show as capitals and as hollow boxes. */
 #include "capk.h"
@@ -22,35 +21,14 @@ static int scale(capk_app *a) { return capk_dp(a, 2.5f); }
 
 /* ------------------------------------------------------------------ text */
 
+static capk_box page(capk_app *a);
 static void changed(capk_app *a)
 {
-    text[len] = 0;
-    if (capk_save(a, "pad.txt", text, len)) snprintf(status, sizeof status, "CANNOT SAVE");
+    len = strlen(text);
+    snprintf(status, sizeof status, capk_save(a, "pad.txt", text, len) ? "CANNOT SAVE" : "SAVED");
     capk_redraw(a);
 }
-
-static void replace(capk_app *a, int from, int to, const char *s)
-{
-    int n = capk_splice(text, sizeof text, from, to, s);
-    if (n < 0) snprintf(status, sizeof status, "FULL");
-    else len = (size_t)n;
-    changed(a);
-}
-static void insert(capk_app *a, const char *s) { replace(a, (int)len, (int)len, s); }
-
-static void insert_char(capk_app *a, unsigned cp)
-{
-    char u[5] = { 0 };
-    capk_utf8_put(u, cp);
-    insert(a, u);
-}
-
-static void delete_char(capk_app *a)
-{
-    if (!len) return;
-    len = capk_utf8_start(text, len - 1);
-    changed(a);
-}
+static capk_edit edit = { .text = text, .size = sizeof text, .box = page, .changed = changed };
 
 /* ------------------------------------------------------------------ layout */
 
@@ -62,6 +40,7 @@ static capk_box text_box(capk_app *a)
     capk_box b = { s.x + m, y, s.w - 2 * m, (s.y + s.h - y) * 45 / 100 };
     return b;
 }
+static capk_box page(capk_app *a) { return capk_inset(text_box(a), capk_dp(a, 12)); }
 static capk_box theme_box(capk_app *a)          /* in the bar, on the right */
 {
     capk_box s = capk_safe(a);
@@ -85,6 +64,8 @@ void app_init(capk_app *a)
     char *saved = capk_load(a, "pad.txt", &n);
     if (saved && n <= MAX_TEXT) { memcpy(text, saved, n); len = n; text[len] = 0; }
     free(saved);
+    edit.cur = edit.sel = (int)len;
+    edit.follow = 1;
 }
 
 /* the colors, light and dark */
@@ -110,14 +91,10 @@ void app_draw(capk_app *a, capk_canvas *c)
     capk_text(c, sx, a->safe_top + (bar_h(a) - 7 * ss) / 2, ss, RGB(255, 255, 255), status);
     capk_theme_button(c, a, th, s, p->bar_key, RGB(255, 255, 255));
 
-    /* the text, wrapped, with a cursor after it if it all fits */
-    capk_box t = text_box(a), in = capk_inset(t, m);
+    capk_box t = text_box(a);
     capk_rect(c, t.x, t.y, t.w, t.h, a->keyboard_up ? p->page_on : p->page);
-    int x, y;
-    if (!*capk_text_wrap(c, in, s, p->ink, text, &x, &y)) {
-        if (x + s > in.x + in.w) { x = in.x; y += lh; }
-        if (y + 7 * s <= in.y + in.h) capk_rect(c, x, y - s, s, 9 * s, RGB(230, 90, 60));
-    }
+    edit.px = 9 * s;                            /* the 5x7 font at scale s */
+    capk_edit_draw(a, c, &edit, p->ink, RGB(230, 90, 60), 1);
 
     for (int i = 0; i < NBUTTONS; i++) {
         int on = i == B_KEYS && a->keyboard_up;
@@ -139,42 +116,24 @@ void app_draw(capk_app *a, capk_canvas *c)
     capk_text(c, t.x, ly + 2 * lh, s, p->info, line);
     snprintf(line, sizeof line, "%zu OF %d BYTES", len, MAX_TEXT);
     capk_text(c, t.x, ly + 3 * lh, s, p->info, line);
+    capk_edit_over(a, c, &edit, RGB(230, 90, 60));
 }
-
-/* the on-screen keyboard types into the text, with the cursor always at its end */
-static const char *typed_text(capk_app *a, int *n, int *cur) { (void)a; *n = *cur = (int)len; return text; }
-static void on_edit(capk_app *a, int from, int to, const char *utf8, int cur)
-{
-    (void)cur;
-    size_t n = strlen(utf8);
-    if (from == to && !n) return;               /* only the cursor was moved */
-    snprintf(status, sizeof status, "TYPED %zu BYTE%s", n, n == 1 ? "" : "S");
-    replace(a, from, to, utf8);
-}
-static const capk_typing typing = { typed_text, on_edit, 0 };
 
 static void press(capk_app *a, int i)
 {
     switch (i) {
     case B_KEYS:
-        capk_keyboard(a, !a->keyboard_up, &typing);
+        capk_keyboard(a, !a->keyboard_up, &edit);
         break;
     case B_COPY:
+        if (edit.cur != edit.sel) { capk_edit_do(a, &edit, CAPK_COPY); break; }
         if (capk_clipboard_set(a, text)) { snprintf(status, sizeof status, "COPY FAILED"); break; }
         snprintf(status, sizeof status, "COPIED %zu BYTE%s", len, len == 1 ? "" : "S");
         capk_toast(a, "Copied from C Pad");
         break;
-    case B_PASTE: {
-        char *s = capk_clipboard_get(a);
-        if (s) {
-            size_t n = strlen(s);
-            insert(a, s);
-            snprintf(status, sizeof status, "PASTED %zu BYTE%s", n, n == 1 ? "" : "S");
-        }
-        else snprintf(status, sizeof status, "CLIPBOARD EMPTY");
-        free(s);
+    case B_PASTE:
+        capk_edit_do(a, &edit, CAPK_PASTE);
         break;
-    }
     case B_OPEN: {
         char url[MAX_TEXT + 16];
         snprintf(url, sizeof url, "%s%s", strstr(text, "://") ? "" : "https://", text);
@@ -186,9 +145,10 @@ static void press(capk_app *a, int i)
         snprintf(status, sizeof status, "%s", capk_vibrate(a, 80) ? "NO VIBRATION" : "BZZT");
         break;
     case B_CLEAR:
-        len = 0;
-        snprintf(status, sizeof status, "CLEARED");
+        *text = 0;
+        capk_edit_select(a, &edit, 0, 0);
         changed(a);
+        snprintf(status, sizeof status, "CLEARED");
         break;
     }
     capk_redraw(a);
@@ -197,6 +157,12 @@ static void press(capk_app *a, int i)
 int app_input(capk_app *a, const AInputEvent *e)
 {
     if (AInputEvent_getType(e) == AINPUT_EVENT_TYPE_KEY) {
+        if (AKeyEvent_getAction(e) == AKEY_EVENT_ACTION_DOWN && AKeyEvent_getKeyCode(e) != AKEYCODE_BACK) {
+            last_code = AKeyEvent_getKeyCode(e);
+            last_char = capk_key_char(a, e);
+            capk_redraw(a);
+        }
+        if (capk_edit_input(a, &edit, e)) return 1;
         int code = AKeyEvent_getKeyCode(e), action = AKeyEvent_getAction(e);
         if (code == AKEYCODE_BACK) {               /* back hides the keyboard first */
             if (!a->keyboard_up) return 0;
@@ -208,21 +174,14 @@ int app_input(capk_app *a, const AInputEvent *e)
             capk_redraw(a);
             return 1;
         }
-        if (action != AKEY_EVENT_ACTION_DOWN) return 0;
-        last_code = code;
-        last_char = capk_key_char(a, e);
-        if (code == AKEYCODE_DEL) delete_char(a);
-        else if (code == AKEYCODE_ENTER) insert_char(a, '\n');
-        else if (last_char >= 32) insert_char(a, (unsigned)last_char);
-        else { capk_redraw(a); return 0; }
-        return 1;
+        return 0;
     }
+    if (capk_edit_input(a, &edit, e)) return 1;
     if (AInputEvent_getType(e) != AINPUT_EVENT_TYPE_MOTION
         || (AMotionEvent_getAction(e) & AMOTION_EVENT_ACTION_MASK) != AMOTION_EVENT_ACTION_DOWN)
         return 0;
     float x = AMotionEvent_getX(e, 0), y = AMotionEvent_getY(e, 0);
     if (capk_inside(theme_box(a), x, y)) { capk_set_theme(a, a->theme + 1); return 1; }
-    if (capk_inside(text_box(a), x, y)) { press(a, B_KEYS); return 1; }
     for (int i = 0; i < NBUTTONS; i++)
         if (capk_inside(button(a, i), x, y)) { press(a, i); return 1; }
     return 0;
