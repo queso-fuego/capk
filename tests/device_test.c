@@ -35,8 +35,12 @@ static const char *app_name = "";
 static char **asked;
 static int nasked;
 
+/* Once a NEED has failed (stopped, in check.h), the rest of the app's test passes by quickly:
+   no waits, no taps or typing, which could land anywhere, and no screen to list. Its other adb
+   commands still run, so what it put on the device is removed. */
 static void msleep(int ms)
 {
+    if (stopped) return;
     struct timespec t = { ms / 1000, (long)(ms % 1000) * 1000000 };
     nanosleep(&t, NULL);
 }
@@ -52,6 +56,8 @@ static void vcommand(char *cmd, size_t n, const char *fmt, va_list ap)
 /* run adb with these arguments, output thrown away; its exit status */
 static int sh(const char *fmt, ...)
 {
+    static const char *const uses[] = { "shell input", "shell 'input", "shell am " };
+    for (int i = 0; stopped && i < 3; i++) if (!strncmp(fmt, uses[i], strlen(uses[i]))) return -1;
     char cmd[4096];
     va_list ap;
     va_start(ap, fmt);
@@ -94,6 +100,7 @@ static char *out(size_t *size, const char *fmt, ...)
 
 static int log_has(const char *text)
 {
+    if (stopped) return 0;
     char *log = out(NULL, "logcat -d -s capk:I");
     int r = strstr(log, text) != NULL;
     free(log);
@@ -102,7 +109,7 @@ static int log_has(const char *text)
 
 static int wait_log(const char *text, int ms)
 {
-    for (int t = 0; t < ms; t += 200) {
+    for (int t = 0; t < ms && !stopped; t += 200) {
         if (log_has(text)) return 1;
         msleep(200);
     }
@@ -132,6 +139,7 @@ static int count(const char *s, const char *what)
 static int list(screen *s)
 {
     memset(s, 0, sizeof *s);
+    if (stopped) return -1;
     char *log = out(NULL, "logcat -d -s capk:I");
     int before = count(log, "test: end");
     free(log);
@@ -208,6 +216,7 @@ typedef struct { int w, h; uint32_t *px; } shot;  /* 0xRRGGBB */
 static shot take(void)
 {
     shot s = { 0, 0, NULL };
+    if (stopped) return s;
     sh("shell screencap /data/local/tmp/capk-test.raw");
     size_t n;
     unsigned char *d = (unsigned char *)out(&n, "exec-out cat /data/local/tmp/capk-test.raw");
@@ -268,6 +277,7 @@ static char pkg[64];
 /* install and start an app afresh; its screen once it has drawn */
 static int start(const char *name, screen *s)
 {
+    stopped = 0;
     app_name = name;
     snprintf(pkg, sizeof pkg, "org.capk.%s", name);
     printf("%-7s ", name);
@@ -294,6 +304,7 @@ static int start(const char *name, screen *s)
    Android restarts it with its saved state */
 static int restart(screen *s)
 {
+    if (stopped) return list(s);
     sh("logcat -c");
     sh("shell input keyevent HOME");
     int saved = wait_log("onSaveInstanceState", 5000);
@@ -305,15 +316,18 @@ static int restart(screen *s)
     sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
        "-n %s/android.app.NativeActivity", pkg);
     int restarted = wait_log("onCreate", 10000);
-    CHECK(saved && killed && restarted, "restart: saved %d, killed %d, restarted %d", saved,
+    NEED(saved && killed && restarted, "restart: saved %d, killed %d, restarted %d", saved,
           killed, restarted);
     msleep(800);
     return list(s);
 }
 
-/* the app is still running and nothing crashed */
+/* the app is still running and nothing crashed. The crash log says why a test stopped, if the
+   app did not survive it. */
 static void finish(void)
 {
+    if (stopped) printf("%s stopped there: the rest needs what failed\n", app_name);
+    stopped = 0;
     char *pid = out(NULL, "shell pidof %s", pkg);
     CHECK(*pid, "the process is gone");
     free(pid);
@@ -330,18 +344,18 @@ static int brightness(uint32_t px) { return (int)((px >> 16 & 255) + (px >> 8 & 
 /* the theme button goes AUTO, LIGHT, DARK, AUTO; the page (at x, y) turns light, then dark */
 static void check_theme(screen *s, int x, int y)
 {
-    CHECK(press("AUTO"), "no theme button");
+    NEED(press("AUTO"), "no theme button");
     CHECK(wait_log("theme: LIGHT, light", 3000), "AUTO does not go to LIGHT");
     msleep(400);
     shot l = take();
     CHECK(brightness(at(&l, x, y)) > 600, "LIGHT is not light: %06x", (unsigned)at(&l, x, y));
     restart(s);
     CHECK(log_has("theme: LIGHT, light"), "the theme is not kept");
-    CHECK(press("LIGHT") && wait_log("theme: DARK, dark", 3000), "LIGHT does not go to DARK");
+    NEED(press("LIGHT") && wait_log("theme: DARK, dark", 3000), "LIGHT does not go to DARK");
     msleep(400);
     shot d = take();
     CHECK(brightness(at(&d, x, y)) < 150, "DARK is not dark: %06x", (unsigned)at(&d, x, y));
-    CHECK(press("DARK") && wait_log("theme: AUTO", 3000), "DARK does not go back to AUTO");
+    NEED(press("DARK") && wait_log("theme: AUTO", 3000), "DARK does not go back to AUTO");
     free(l.px);
     free(d.px);
 }
@@ -390,13 +404,9 @@ static void test_bounce(void)
 static void test_paint(void)
 {
     screen s;
-    box clear;
+    box clear = {0};
     if (start("paint", &s)) return;
-    if (!button(&s, "CLEAR", &clear) || !button(&s, "UNDO", &(box){0})) {
-        CHECK(0, "no CLEAR and UNDO buttons");
-        finish();
-        return;
-    }
+    NEED(button(&s, "CLEAR", &clear) && button(&s, "UNDO", &(box){0}), "no CLEAR and UNDO buttons");
     tap_box(clear);                       /* a picture from before, if any */
     msleep(400);
     int y0 = clear.y + clear.h + dp(&s, 8);
@@ -413,7 +423,7 @@ static void test_paint(void)
     shot c = take();
     CHECK(changed(&b, &c, canvas) == 0, "the picture is loaded again: %ld pixels differ",
           changed(&b, &c, canvas));
-    CHECK(press("CLEAR"), "no CLEAR button after the restart");
+    NEED(press("CLEAR"), "no CLEAR button after the restart");
     shot d = take();
     CHECK(changed(&a, &d, canvas) == 0, "CLEAR empties the canvas: %ld pixels differ",
           changed(&a, &d, canvas));
@@ -426,7 +436,7 @@ static void test_tilt(void)
     screen s;
     if (start("tilt", &s)) return;
     int still = log_has("no accelerometer");     /* marbles roll only with a sensor */
-    CHECK(press("CLEAR"), "no CLEAR button");
+    NEED(press("CLEAR"), "no CLEAR button");
     box board = { 0, s.top + dp(&s, 60), s.w, s.h - s.top - s.bottom - dp(&s, 60) };
     shot a = take();
     int xs[3] = { s.w / 4, s.w * 3 / 4, s.w / 2 }, ys[3] = { s.h / 3, s.h / 2, s.h * 3 / 4 };
@@ -443,7 +453,7 @@ static void test_tilt(void)
     if (still)
         CHECK(changed(&b, &c, board) == 0, "the marbles are restored: %ld pixels differ",
               changed(&b, &c, board));
-    CHECK(press("CLEAR"), "no CLEAR button after the restart");
+    NEED(press("CLEAR"), "no CLEAR button after the restart");
     shot d = take();
     CHECK(changed(&a, &d, board) == 0, "CLEAR empties the board: %ld pixels differ",
           changed(&a, &d, board));
@@ -484,62 +494,62 @@ static void test_timer(void)
     if (start("timer", &s)) return;
     box digits = { 0, s.top + dp(&s, 80), s.w, dp(&s, 100) };
 
-    CHECK(press("START"), "no START button");
+    NEED(press("START"), "no START button");
     msleep(500);
     shot a = take();
     msleep(700);
     shot b = take();
     CHECK(changed(&a, &b, digits) > 0, "the stopwatch runs");
-    CHECK(press("LAP"), "no LAP button while it runs");
+    NEED(press("LAP"), "no LAP button while it runs");
     restart(&s);                                  /* it keeps running in the saved state */
     CHECK(log_has("timer: restored: stopwatch running"), "the running stopwatch is restored");
-    CHECK(press("STOP"), "no STOP button after the restart");
+    NEED(press("STOP"), "no STOP button after the restart");
     shot c = take();
     msleep(700);
     shot d = take();
     CHECK(changed(&c, &d, digits) == 0, "stopped: %ld pixels changed", changed(&c, &d, digits));
-    CHECK(press("RESET"), "no RESET button when stopped");
+    NEED(press("RESET"), "no RESET button when stopped");
 
     /* hours: +1 H on the 5 minutes it starts with */
     sh("logcat -c");
-    CHECK(press("TIMER") && press("+1 H") && press("START"), "the timer's hour buttons");
+    NEED(press("TIMER") && press("+1 H") && press("START"), "the timer's hour buttons");
     CHECK(wait_log("timer: started, 1:05:00", 3000), "+1 H does not add an hour");
-    CHECK(press("RESET"), "no RESET while the timer runs");
+    NEED(press("RESET"), "no RESET while the timer runs");
 
     /* a 10 s countdown: its end is a timerfd on the looper */
-    CHECK(press("1 MIN") && press("-1 MIN") && press("+10 S"), "the timer's buttons");
+    NEED(press("1 MIN") && press("-1 MIN") && press("+10 S"), "the timer's buttons");
     sh("logcat -c");
-    CHECK(press("START"), "no START button on the timer");
+    NEED(press("START"), "no START button on the timer");
     CHECK(wait_log("timer: done", 15000), "the timer ends");
     CHECK(log_has("timer: ringing"), "it rings");
-    CHECK(press("STOP"), "no STOP button while it rings");
+    NEED(press("STOP"), "no STOP button while it rings");
     screen after;
-    box start_b;
-    CHECK(!list(&after) && button(&after, "START", &start_b), "STOP sets it back");
+    box start_b = {0};
+    NEED(!list(&after) && button(&after, "START", &start_b), "STOP sets it back");
 
     /* away: a running countdown is a notification, and its end, in the background, an alert
        that rings; back in the app, the app rings instead and the notifications go */
-    CHECK(press("START"), "no START button for the background countdown");
+    NEED(press("START"), "no START button for the background countdown");
     sh("logcat -c");
     sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.HOME");
     msleep(1500);
     char *notes = out(NULL, "shell dumpsys notification --noredact");
     CHECK(strstr(notes, "android.title=String (Timer)") != NULL, "no notification while it runs");
     free(notes);
-    CHECK(wait_log("timer: alert posted", 15000), "no alert at the end in the background");
+    NEED(wait_log("timer: alert posted", 15000), "no alert at the end in the background");
     sh("logcat -c");
     sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
        "-n org.capk.timer/android.app.NativeActivity");
     CHECK(wait_log("timer: ringing", 5000), "back in the app, it does not ring");
     msleep(800);
-    CHECK(press("STOP"), "no STOP button after coming back");
+    NEED(press("STOP"), "no STOP button after coming back");
     notes = out(NULL, "shell dumpsys notification");
     CHECK(strstr(notes, "pkg=org.capk.timer") == NULL, "its notifications are still there");
     free(notes);
 
     /* killed in the background, as a swipe off the recents does: the alarm starts the app
        again, which posts the alert */
-    CHECK(press("START"), "no START button for the killed countdown");
+    NEED(press("START"), "no START button for the killed countdown");
     sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.HOME");
     msleep(1500);
     sh("logcat -c");
@@ -548,26 +558,26 @@ static void test_timer(void)
     char *pid = out(NULL, "shell pidof org.capk.timer");
     CHECK(!pid[strspn(pid, " \r\n")], "am kill leaves it running");
     free(pid);
-    CHECK(wait_log("timer: alert posted", 15000), "killed, no alert at the end");
+    NEED(wait_log("timer: alert posted", 15000), "killed, no alert at the end");
     CHECK(log_has("started by a broadcast"), "the alert is not from a new process");
     sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
        "-n org.capk.timer/android.app.NativeActivity");
     CHECK(wait_log("timer: ringing", 5000), "opened after the alert, it does not ring");
     msleep(800);
-    CHECK(press("STOP"), "no STOP button after the alarm started it");
+    NEED(press("STOP"), "no STOP button after the alarm started it");
 
     /* the alarm: RESET makes it the next whole minute, when it rings; SNOOZE sets it 10
        minutes on, a restart keeps it, and CANCEL stops it */
     msleep(5000);               /* the alert's banner stays over the tabs for a moment */
     sh("logcat -c");
-    CHECK(press("ALARM") && press("RESET") && press("SET"), "the alarm's buttons");
-    CHECK(wait_log("timer: alarm set for ", 3000), "the alarm is not set");
+    NEED(press("ALARM") && press("RESET") && press("SET"), "the alarm's buttons");
+    NEED(wait_log("timer: alarm set for ", 3000), "the alarm is not set");
     CHECK(wait_log("timer: alarm done", 70000), "the alarm does not go off");
     CHECK(log_has("timer: ringing"), "the alarm does not ring");
-    CHECK(press("SNOOZE") && wait_log("timer: alarm snoozed to ", 3000), "no SNOOZE");
+    NEED(press("SNOOZE") && wait_log("timer: alarm snoozed to ", 3000), "no SNOOZE");
     restart(&s);
     CHECK(log_has("alarm state 1"), "the snoozed alarm is not kept");
-    CHECK(press("CANCEL") && wait_log("timer: alarm cancelled", 3000), "no CANCEL");
+    NEED(press("CANCEL") && wait_log("timer: alarm cancelled", 3000), "no CANCEL");
     CHECK(!list(&s) && button(&s, "SET", &(box){0}),
           "cancelled, the alarm can be set again");
     free(a.px); free(b.px); free(c.px); free(d.px);
@@ -583,7 +593,7 @@ static int keys(const char *labels)
     int listed = 0;
     snprintf(buf, sizeof buf, "%s", labels);
     for (char *l = strtok_r(buf, " ", &save); l; l = strtok_r(NULL, " ", &save)) {
-        box b;
+        box b = {0};
         if (!listed && list(&s)) return 0;
         listed = 1;
         if (!button(&s, l, &b)) { printf("no key %s\n", l); return 0; }
@@ -603,20 +613,20 @@ static void test_calc(void)
     sh("shell pm clear org.capk.calc");           /* no history from before */
     if (start("calc", &s)) return;
     sh("logcat -c");
-    CHECK(keys("1 2 + 3 * 4 ="), "the DEC keys");
+    NEED(keys("1 2 + 3 * 4 ="), "the DEC keys");
     CHECK(wait_log("calc: 12+3*4 = 24", 3000), "12+3*4 is not 24");
-    CHECK(keys("1 / 3 ="), "the DEC keys");
+    NEED(keys("1 / 3 ="), "the DEC keys");
     CHECK(wait_log("calc: 1/3 = 0.333333333333333", 3000), "1/3 is not 0.333333333333333");
     /* to HEX: the value converts; the bitwise operators */
-    CHECK(keys("AC 2 5 5 HEX AND 0 F ="), "the HEX keys");
+    NEED(keys("AC 2 5 5 HEX AND 0 F ="), "the HEX keys");
     CHECK(wait_log("calc: FF AND F = F", 3000), "255 is not FF in HEX, or FF AND F is not F");
     /* BIN, in 8 bits: NOT on the value */
-    CHECK(keys("BIN") && press("64 BIT") && keys("AC 1 1 1 1 NOT ="), "the BIN keys");
+    NEED(keys("BIN") && press("64 BIT") && keys("AC 1 1 1 1 NOT ="), "the BIN keys");
     CHECK(wait_log("calc: NOT 1111 = 11110000", 3000), "NOT 1111 in 8 bits is not 11110000");
     /* all of it is kept: the base, the word size, the history and the value */
     restart(&s);
     CHECK(log_has("calc: BIN, 8 bits, 4 in the history"), "the state is not kept");
-    CHECK(keys("DEC + 2 0 ="), "the DEC keys after the restart");
+    NEED(keys("DEC + 2 0 ="), "the DEC keys after the restart");
     CHECK(wait_log("calc: -16+20 = 4", 3000), "11110000 in 8 bits is not -16 in DEC");
     finish();
 }
@@ -624,12 +634,12 @@ static void test_calc(void)
 static void test_snake(void)
 {
     screen s;
-    box mid;
+    box mid = {0};
     sh("shell pm clear org.capk.snake");          /* no game or best score from before */
     if (start("snake", &s)) return;
     sh("logcat -c");
     /* the snake heads right, and the first food is straight ahead: then the wall */
-    CHECK(press("RIGHT"), "no RIGHT key");
+    NEED(press("RIGHT"), "no RIGHT key");
     CHECK(wait_log("snake: start", 3000), "RIGHT does not start a game");
     CHECK(wait_log("snake: ate, score 1", 4000), "the snake does not eat the first food");
     CHECK(wait_log("snake: over, score ", 5000), "the snake does not hit the wall");
@@ -637,11 +647,7 @@ static void test_snake(void)
     restart(&s);
     CHECK(log_has("snake: over, score ") && !log_has(", best 0"), "the best score is not kept");
     /* the middle of the pad starts a game, then pauses it; a paused game is kept */
-    if (!button(&s, "PLAY", &mid)) {
-        CHECK(0, "no PLAY key");
-        finish();
-        return;
-    }
+    NEED(button(&s, "PLAY", &mid), "no PLAY key");
     sh("logcat -c");
     tap_box(mid);
     msleep(300);
@@ -650,7 +656,7 @@ static void test_snake(void)
     restart(&s);
     CHECK(log_has("snake: paused, score 0"), "the paused game is not kept");
     /* an arrow goes on with it, and up is the wall */
-    CHECK(press("UP"), "no UP key");
+    NEED(press("UP"), "no UP key");
     CHECK(wait_log("snake: resumed", 3000), "UP does not go on with the game");
     CHECK(wait_log("snake: over, score 0", 5000), "the snake does not hit the top wall");
     finish();
@@ -659,13 +665,9 @@ static void test_snake(void)
 static void test_keys(void)
 {
     screen s;
-    box sine, saw;
+    box sine = {0}, saw = {0};
     if (start("keys", &s)) return;
-    if (!button(&s, "SINE", &sine) || !button(&s, "SAW", &saw)) {
-        CHECK(0, "no SINE and SAW buttons");
-        finish();
-        return;
-    }
+    NEED(button(&s, "SINE", &sine) && button(&s, "SAW", &saw), "no SINE and SAW buttons");
     tap_box(sine);
     msleep(400);
     shot a = take();
@@ -756,7 +758,7 @@ static void test_rotation(void)
             if (!turn || upright) continue;
             /* round the three settings, from whichever the app has, back to it */
             static const char *const names[3] = { "AUTO", "LIGHT", "DARK" };
-            box b;
+            box b = {0};
             int k = 0;
             while (k < 3 && !button(&s, names[k], &b)) k++;
             CHECK(k < 3, "%s: no theme button", how);
@@ -875,9 +877,9 @@ static void test_sound(void)
     free(pactl("set-default-sink capk_null"));
 
     screen s;
-    box sine;
+    box sine = {0};
     if (start("keys", &s) == 0) {
-        CHECK(button(&s, "SINE", &sine), "no SINE button");
+        NEED(button(&s, "SINE", &sine), "no SINE button");
         tap_box(sine);
         msleep(300);
         /* whatever Android already plays moves to the null sink too */
@@ -920,6 +922,8 @@ static void test_tuner(void)
 {
     screen s;
     /* without the permission: the system asks; granted, the tuner listens on resuming */
+    app_name = "tuner";
+    snprintf(pkg, sizeof pkg, "org.capk.tuner");        /* for finish, before any start */
     printf("%-7s ", "tuner");
     fflush(stdout);
     if (sh("install -r %s/apps/tuner/build/tuner.apk", top)) {
@@ -935,8 +939,9 @@ static void test_tuner(void)
           "no wait for the permission");
     CHECK(wait_log("tuner: no microphone permission", 3000), "the tuner does not say it is off");
     sh("shell pm grant org.capk.tuner android.permission.RECORD_AUDIO");   /* the dialog goes */
-    CHECK(wait_log("tuner: listening", 5000), "granted, the tuner does not listen");
+    NEED(wait_log("tuner: listening", 5000), "granted, the tuner does not listen");
     CHECK(wait_log(" Hz, 1 channels", 3000) && log_has("record: "), "no microphone stream");
+    if (stopped) { finish(); return; }
     printf("\n");
 
     if (start("tuner", &s)) return;
@@ -1015,7 +1020,8 @@ static void test_camera(void)
         finish();
         return;
     }
-    CHECK(wait_log(" on the screen", 5000), "granted, no frames come");
+    NEED(wait_log(" on the screen", 5000), "granted, no frames come");
+    if (stopped) { finish(); return; }
     printf("\n");
 
     if (start("camera", &s)) return;
@@ -1037,7 +1043,7 @@ static void test_camera(void)
     /* a photo: a JPEG in DCIM/capk, in the media store, and shown small */
     char path[160] = "", name[96] = "";
     sh("logcat -c");
-    CHECK(press("SHOOT") && wait_log("camera: saved ", 6000), "SHOOT saves no photo");
+    NEED(press("SHOOT") && wait_log("camera: saved ", 6000), "SHOOT saves no photo");
     if (log_value("camera: saved ", ",", path, sizeof path) && strrchr(path, '/')) {
         snprintf(name, sizeof name, "%s", strrchr(path, '/') + 1);
         char *head = out(NULL, "shell od -An -tx1 -N3 %s", path);
@@ -1056,7 +1062,7 @@ static void test_camera(void)
     }
     CHECK(button_now("LAST"), "the photo is not shown small");
     shot live = take();
-    CHECK(press("LAST") && !button_now("SHOOT"), "LAST does not show the photo whole");
+    NEED(press("LAST") && !button_now("SHOOT"), "LAST does not show the photo whole");
     shot whole = take();
     CHECK(changed(&live, &whole, view) > view.w * view.h / 4, "the photo does not show");
     free(live.px);
@@ -1083,7 +1089,7 @@ static void test_camera(void)
     for (int i = 0; i < ncams && ncams > 1; i++) {
         static const char *const names[] = { "BACK", "FRONT", "OTHER" };
         screen t;
-        box cb;
+        box cb = {0};
         int k = 0, listed = !list(&t);
         while (listed && k < 3 && !button(&t, names[k], &cb)) k++;
         if (!listed || k == 3) { CHECK(0, "no camera button"); break; }
@@ -1162,7 +1168,7 @@ static void test_view(void)
     box pic = { 0, s.top + dp(&s, 64), s.w, s.h - s.top - s.bottom - dp(&s, 128) };
     shot prev = take();
     for (int i = 1; i < 4; i++) {
-        CHECK(press("NEXT"), "no NEXT button");
+        NEED(press("NEXT"), "no NEXT button");
         CHECK(wait_log(decoded[i], 3000), "no \"%s\"", decoded[i]);
         msleep(400);
         shot cur = take();
@@ -1187,7 +1193,7 @@ static void test_view(void)
     CHECK(wait_log(decoded[0], 3000), "a swipe does not go on to the next image");
     msleep(400);
     shot fit = take();
-    CHECK(press("1:1") && button_now("FIT"), "1:1 does not zoom in");
+    NEED(press("1:1") && button_now("FIT"), "1:1 does not zoom in");
     shot zoomed = take();
     CHECK(changed(&fit, &zoomed, pic) > pic.w * pic.h / 4, "1:1 does not zoom in the picture");
     sh("shell input swipe %d %d %d %d 300", s.w * 3 / 4, s.h / 2, s.w / 4, s.h / 2 - dp(&s, 40));
@@ -1199,7 +1205,7 @@ static void test_view(void)
     shot back = take();
     CHECK(changed(&moved, &back, pic) == 0, "the view is not where it was: %ld pixels differ",
           changed(&moved, &back, pic));
-    CHECK(press("FIT") && button_now("1:1"), "FIT does not zoom out");
+    NEED(press("FIT") && button_now("1:1"), "FIT does not zoom out");
     free(prev.px); free(fit.px); free(zoomed.px); free(moved.px); free(back.px);
 
     /* a folder of the user's: two images and a file that is not one */
@@ -1210,8 +1216,8 @@ static void test_view(void)
           !put(VIEW_DIR "/notes.txt", "not an image\n", 13), "cannot write the test folder");
     /* OPEN: the browser, and Android asks for the permission */
     sh("logcat -c");
-    CHECK(press("OPEN"), "no OPEN button");
-    CHECK(wait_log("view: browsing /storage/emulated/0, ", 3000) && log_has("not allowed"),
+    NEED(press("OPEN"), "no OPEN button");
+    NEED(wait_log("view: browsing /storage/emulated/0, ", 3000) && log_has("not allowed"),
           "OPEN does not browse, not allowed yet");
     int asked = 0;
     for (int t = 0; t < 3000 && !asked; t += 300) {
@@ -1229,34 +1235,34 @@ static void test_view(void)
     restart(&s);
     CHECK(log_has("view: browsing /storage/emulated/0, ") && !log_has("not allowed"),
           "the browser is not kept, or the permission not seen");
-    CHECK(press("Pictures/") && press("capk-test/"), "no Pictures/capk-test/ to tap");
-    CHECK(wait_log("view: browsing " VIEW_DIR ", 1 folders and 2 images", 3000),
+    NEED(press("Pictures/") && press("capk-test/"), "no Pictures/capk-test/ to tap");
+    NEED(wait_log("view: browsing " VIEW_DIR ", 1 folders and 2 images", 3000),
           "the folder does not list its images (and only them)");
     /* each with a small preview at the left of its row */
     CHECK(wait_log("view: preview of a-pink.png 48x48", 3000) &&
           wait_log("view: preview of b-anim.webp 48x48", 3000), "the images have no previews");
     msleep(400);
-    box row;
-    CHECK(!list(&s) && button(&s, "a-pink.png", &row), "no row for a-pink.png");
+    box row = {0};
+    NEED(!list(&s) && button(&s, "a-pink.png", &row), "no row for a-pink.png");
     shot listed = take();
     CHECK(at(&listed, row.x + dp(&s, 16 + 24), row.y + row.h / 2) == 0xc81e96,
           "the preview does not show, in its color");
     free(listed.px);
     sh("logcat -c");
-    CHECK(press("a-pink.png") && wait_log("view: a-pink.png PNG 48x48", 3000),
+    NEED(press("a-pink.png") && wait_log("view: a-pink.png PNG 48x48", 3000),
           "an image tapped does not open");
     msleep(400);
     shot pink = take();
     uint32_t mid = at(&pink, s.w / 2, pic.y + pic.h / 2);
     CHECK(mid == 0xc81e96, "the image from storage shows, in its color: %06x", (unsigned)mid);
     free(pink.px);
-    CHECK(press("NEXT") && wait_log("view: b-anim.webp WEBP 48x48", 3000) && log_has("animated"),
+    NEED(press("NEXT") && wait_log("view: b-anim.webp WEBP 48x48", 3000) && log_has("animated"),
           "NEXT does not go on through the folder");
     /* OPEN is on the image's folder; UP and BACK go up, and BACK at the top closes */
     sh("logcat -c");
-    CHECK(press("OPEN") && wait_log("view: browsing " VIEW_DIR ",", 3000),
+    NEED(press("OPEN") && wait_log("view: browsing " VIEW_DIR ",", 3000),
           "OPEN is not on the image's folder");
-    CHECK(press("UP") && wait_log("view: browsing /storage/emulated/0/Pictures,", 3000),
+    NEED(press("UP") && wait_log("view: browsing /storage/emulated/0/Pictures,", 3000),
           "UP does not go up");
     sh("shell input keyevent BACK");
     CHECK(wait_log("view: browsing /storage/emulated/0,", 3000), "BACK does not go up");
@@ -1270,10 +1276,10 @@ static void test_view(void)
 static void test_pad(void)
 {
     screen s;
-    box kb;
+    box kb = {0};
     if (start("pad", &s)) return;
-    if (!button(&s, "KEYBOARD", &kb)) { CHECK(0, "no KEYBOARD button"); finish(); return; }
-    CHECK(press("CLEAR"), "no CLEAR button");
+    NEED(button(&s, "KEYBOARD", &kb), "no KEYBOARD button");
+    NEED(press("CLEAR"), "no CLEAR button");
     box text = { 0, s.top + dp(&s, 64), s.w, kb.y - dp(&s, 16) - s.top - dp(&s, 64) };
     shot a = take();
     tap_box(kb);                                    /* the on-screen keyboard: type into it */
@@ -1284,14 +1290,14 @@ static void test_pad(void)
     msleep(600);
     shot b = take();
     CHECK(changed(&a, &b, text) > 0, "typed text shows");
-    CHECK(press("COPY") && press("PASTE"), "no COPY or PASTE button");
+    NEED(press("COPY") && press("PASTE"), "no COPY or PASTE button");
     shot c = take();
     CHECK(changed(&b, &c, text) > 0, "pasted text shows");
     restart(&s);
     shot d = take();
     CHECK(changed(&c, &d, text) == 0, "the text is loaded again: %ld pixels differ",
           changed(&c, &d, text));
-    CHECK(press("CLEAR"), "no CLEAR button after the restart");
+    NEED(press("CLEAR"), "no CLEAR button after the restart");
     shot e = take();
     CHECK(changed(&a, &e, text) == 0, "CLEAR empties the text: %ld pixels differ",
           changed(&a, &e, text));
@@ -1318,7 +1324,7 @@ static void test_notes(void)
 {
     screen s;
     if (start("notes", &s)) return;
-    CHECK(press("+ TODO LIST"), "no + TODO LIST button");
+    NEED(press("+ TODO LIST"), "no + TODO LIST button");
     msleep(1000);
     sh("shell input text capk%%slist");              /* its title, then on to the first todo */
     sh("shell input keyevent ENTER");
@@ -1329,13 +1335,14 @@ static void test_notes(void)
     sh("shell input text after");
     CHECK(noted("\ncapk list\n[ ] capk one\n[ ] capk two\nafter\n", 1), "the list typed is not saved");
     sh("logcat -c");
-    CHECK(press("TICK 1") && wait_log("notes: 1 of 2 done", 3000), "a tap does not tick a todo");
-    CHECK(press("TODO") && noted("\n[ ] after\n", 1), "TODO does not give the line a box");
+    NEED(press("TICK 1") && wait_log("notes: 1 of 2 done", 3000), "a tap does not tick a todo");
+    NEED(press("TODO"), "no TODO");
+    CHECK(noted("\n[ ] after\n", 1), "TODO does not give the line a box");
     sh("shell input keyevent MOVE_HOME DEL");
     CHECK(noted("\nafter\n", 1), "backspace at a todo's start does not take its box away");
     /* a tap at the end of the first todo puts the cursor there */
-    box b;
-    CHECK(!list(&s) && button(&s, "TICK 1", &b), "no box on the first todo");
+    box b = {0};
+    NEED(!list(&s) && button(&s, "TICK 1", &b), "no box on the first todo");
     tap(s.w - dp(&s, 40), b.y + b.h / 2);
     msleep(800);
     sh("shell input text ZZ");
@@ -1345,22 +1352,25 @@ static void test_notes(void)
     sh("shell input text 2");
     CHECK(noted("\ncapk list2\n[x] capk oneZZ\n", 1), "the title does not change");
     restart(&s);
-    CHECK(button(&s, "LIST", &b) && button(&s, "TICK 2", &b), "the open note is not kept");
-    CHECK(press("DELETE") && noted("capk oneZZ", 0), "DELETE does not delete");
-    CHECK(press("UNDO") && noted("capk oneZZ", 1), "UNDO does not bring it back");
-    CHECK(press("capk list2") && button_now("TICK 2"), "a tap in the list does not open the note");
-    CHECK(press("DELETE") && noted("capk oneZZ", 0), "DELETE after UNDO does not delete");
+    NEED(button(&s, "LIST", &b) && button(&s, "TICK 2", &b), "the open note is not kept");
+    NEED(press("DELETE"), "no DELETE");
+    CHECK(noted("capk oneZZ", 0), "DELETE does not delete");
+    NEED(press("UNDO"), "no UNDO");
+    CHECK(noted("capk oneZZ", 1), "UNDO does not bring it back");
+    NEED(press("capk list2") && button_now("TICK 2"), "a tap in the list does not open the note");
+    NEED(press("DELETE"), "no DELETE");
+    CHECK(noted("capk oneZZ", 0), "DELETE after UNDO does not delete");
     /* without a title, the list says so */
-    CHECK(press("+ NOTE"), "no + NOTE button");
+    NEED(press("+ NOTE"), "no + NOTE button");
     msleep(1000);
     sh("shell input keyevent ENTER");
     sh("shell input text capk%%stext");
     CHECK(noted("\n\ncapk text\n", 1), "Enter in an empty title does not go on to the text");
-    CHECK(press("LIST") && press("Untitled note") && press("DELETE") && noted("capk text", 0),
-          "no untitled note to open and delete");
+    NEED(press("LIST") && press("Untitled note") && press("DELETE"), "no LIST or Untitled note or DELETE");
+    CHECK(noted("capk text", 0), "no untitled note to open and delete");
     /* a note with nothing written in it is not kept */
     char *before = out(NULL, "shell run-as org.capk.notes cat files/notes.txt");
-    CHECK(press("+ NOTE") && press("LIST"), "no + NOTE or LIST button");
+    NEED(press("+ NOTE") && press("LIST"), "no + NOTE or LIST button");
     msleep(500);
     char *after = out(NULL, "shell run-as org.capk.notes cat files/notes.txt");
     CHECK(!strcmp(before, after), "an empty note is kept");
@@ -1413,7 +1423,7 @@ static void tap_middle(const screen *s) { tap(s->w / 2, s->h / 2); msleep(800); 
 static void test_read(void)
 {
     screen s;
-    box b;
+    box b = {0};
     char *sdk = out(NULL, "shell getprop ro.build.version.sdk");
     int finds = atoi(sdk) >= 35;                /* text can be searched in a PDF */
     free(sdk);
@@ -1422,7 +1432,7 @@ static void test_read(void)
     int had = strstr(mode, "allow") != NULL;
     free(mode);
     if (!had) {
-        CHECK(button(&s, "ALLOW FILES", &b), "nothing asks for access to files");
+        NEED(button(&s, "ALLOW FILES", &b), "nothing asks for access to files");
         sh("shell appops set org.capk.read MANAGE_EXTERNAL_STORAGE allow");
         sh("shell am force-stop org.capk.read");
     }
@@ -1433,18 +1443,18 @@ static void test_read(void)
     free(p.d);
 
     /* the EPUB */
-    CHECK(open_test_book("capk-test.epub", "application/epub+zip") && wait_log("has 3 chapters, 4 contents", 2000),
+    NEED(open_test_book("capk-test.epub", "application/epub+zip") && wait_log("has 3 chapters, 4 contents", 2000),
           "the EPUB does not open");
-    if (list(&s)) { CHECK(0, "no screen"); finish(); return; }
+    NEED(!list(&s), "no screen");
     tap_middle(&s);                                 /* an earlier run may have left it elsewhere */
-    CHECK(press("CONTENTS") && press_row("One"), "the contents do not open");
+    NEED(press("CONTENTS") && press_row("One"), "the contents do not open");
     shot a = take();
     CHECK(colors(&a, (box){ 0, s.top, s.w, s.h / 4 }) > 20, "its text is not drawn");
     free(a.px);
     tap_middle(&s);
     CHECK(button_now("CONTENTS") && button_now("SEARCH"), "a tap in the middle shows no bars");
     sh("logcat -c");
-    CHECK(press("CONTENTS") && press_row("Two") && wait_log("read: at chapter 2, 0,", 3000), "the contents do not open a chapter");
+    NEED(press("CONTENTS") && press_row("Two") && wait_log("read: at chapter 2, 0,", 3000), "the contents do not open a chapter");
     sh("logcat -c");
     tap(s.w * 9 / 10, s.h - s.bottom - dp(&s, 60));
     CHECK(wait_log("read: at chapter 2, ", 3000) && !log_has("chapter 2, 0,"), "a tap does not turn the page");
@@ -1454,8 +1464,8 @@ static void test_read(void)
     tap_middle(&s);
     if (button_now("MARKED")) press("MARKED");      /* by a run that failed */
     sh("logcat -c");
-    CHECK(press("MARK") && wait_log(" marks", 2000) && button_now("MARKED"), "MARK does not mark");
-    CHECK(press("SEARCH"), "no SEARCH");
+    NEED(press("MARK") && wait_log(" marks", 2000) && button_now("MARKED"), "MARK does not mark");
+    NEED(press("SEARCH"), "no SEARCH");
     msleep(1000);
     sh("shell input text xylophone");
     msleep(500);
@@ -1464,39 +1474,39 @@ static void test_read(void)
     CHECK(wait_log("read: found 2", 5000), "the word is not found twice");
     msleep(1000);
     sh("logcat -c");
-    CHECK(press_row("noticed. Here hides") && wait_log("read: at chapter 2, ", 3000), "a result does not open");
+    NEED(press_row("noticed. Here hides") && wait_log("read: at chapter 2, ", 3000), "a result does not open");
     tap_middle(&s);
     sh("logcat -c");
     CHECK(press("SETTINGS") && press("+") && wait_log("laid out", 3000), "the text's size does not change");
     CHECK(wait_log("read: at chapter 2, ", 1000) || !log_has("read: at"), "the place is lost with it");
-    CHECK(press("-"), "no -");
+    NEED(press("-"), "no -");
     /* from the launcher, as restart does: after a link, the icon would show the library again */
-    CHECK(press("LIBRARY"), "no LIBRARY");
+    NEED(press("LIBRARY"), "no LIBRARY");
     msleep(1500);                                   /* until it is saved */
     sh("shell am force-stop org.capk.read");
     sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
        "-n org.capk.read/android.app.NativeActivity");
     msleep(1000);
-    CHECK(press_row("The capk Reader"), "the library does not list it first");
+    NEED(press_row("The capk Reader"), "the library does not list it first");
     restart(&s);
     tap_middle(&s);
     CHECK(wait_log("read: opening " BOOKS "/capk-test.epub", 3000) && button_now("CONTENTS") && !log_has("at chapter 1"),
           "a restart loses the book or its place");
-    CHECK(press("CONTENTS") && press("BOOKMARKS"), "no BOOKMARKS");
+    NEED(press("CONTENTS") && press("BOOKMARKS"), "no BOOKMARKS");
     sh("logcat -c");
-    CHECK(press_row("Two") && wait_log("read: at chapter 2, 0,", 3000), "the bookmark is gone");
+    NEED(press_row("Two") && wait_log("read: at chapter 2, 0,", 3000), "the bookmark is gone");
     tap_middle(&s);
-    CHECK(press("MARKED") && press("LIBRARY") && button_now("FOLDERS"), "LIBRARY does not show the books");
+    NEED(press("MARKED") && press("LIBRARY") && button_now("FOLDERS"), "LIBRARY does not show the books");
 
     /* the PDF, while the app runs */
-    CHECK(open_test_book("capk-test.pdf", "application/pdf") && wait_log("pdf: 40 pages", 3000) &&
+    NEED(open_test_book("capk-test.pdf", "application/pdf") && wait_log("pdf: 40 pages", 3000) &&
           wait_log(" drawn ", 3000), "the PDF does not open");
     msleep(500);
     tap_middle(&s);
-    CHECK(press("SETTINGS") && press("SCROLL"), "no SCROLL");
+    NEED(press("SETTINGS") && press("SCROLL"), "no SCROLL");
     tap_middle(&s);
     tap_middle(&s);
-    if (list(&s) || !button(&s, "BOOKMARKS", &b)) { CHECK(0, "no bars"); finish(); return; }
+    NEED(!list(&s) && button(&s, "BOOKMARKS", &b), "no bars");
     sh("logcat -c");                                /* the slider, to its start */
     sh("shell input swipe %d %d %d %d 500", s.w / 2, b.y - dp(&s, 32), s.left + dp(&s, 8), b.y - dp(&s, 32));
     CHECK(wait_log("read: the slider went to 1", 3000), "the slider does not go to page 1");
@@ -1521,21 +1531,21 @@ static void test_read(void)
     msleep(1000);
     tap_middle(&s);
     CHECK(button_now("BOOKMARKS") && button_now("SEARCH") == finds, "SEARCH is %s on this Android", finds ? "missing" : "there");
-    CHECK(!list(&s) && button(&s, "BOOKMARKS", &b), "no BOOKMARKS");
+    NEED(!list(&s) && button(&s, "BOOKMARKS", &b), "no BOOKMARKS");
     sh("logcat -c");                                /* the slider, to its end */
     sh("shell input swipe %d %d %d %d 500", s.left + dp(&s, 60), b.y - dp(&s, 32), s.w - s.right - dp(&s, 100), b.y - dp(&s, 32));
     CHECK(wait_log("read: the slider went to 40", 3000) && wait_log("pdf: page 40 drawn", 3000), "the slider does not go to the last page");
     if (finds) {
-        CHECK(press("SEARCH"), "no SEARCH");
+        NEED(press("SEARCH"), "no SEARCH");
         msleep(1000);
         sh("shell input text needle");
         sh("shell input keyevent ENTER");
         msleep(2000);
         sh("logcat -c");
-        CHECK(button_now("Page 2") && press("Page 5") && wait_log("read: at page ", 3000), "the word is not found on pages 2 and 5");
+        NEED(button_now("Page 2") && press("Page 5") && wait_log("read: at page ", 3000), "the word is not found on pages 2 and 5");
         tap_middle(&s);
     }
-    CHECK(press("SETTINGS") && press("SINGLE"), "no SINGLE");
+    NEED(press("SETTINGS") && press("SINGLE"), "no SINGLE");
     tap_middle(&s);
     sh("logcat -c");
     tap(s.w / 10, s.h / 2);
@@ -1548,7 +1558,7 @@ static void test_read(void)
     sh("shell 'input tap %d %d; input tap %d %d'", s.w / 2, s.h / 2, s.w / 2, s.h / 2);
     msleep(1000);
     tap_middle(&s);
-    CHECK(press("SETTINGS") && press("SCROLL") && press("LIBRARY"), "no SCROLL or LIBRARY");
+    NEED(press("SETTINGS") && press("SCROLL") && press("LIBRARY"), "no SCROLL or LIBRARY");
     sh("shell rm -r " BOOKS);
     finish();
     if (!had) sh("shell appops set org.capk.read MANAGE_EXTERNAL_STORAGE default");
@@ -1557,13 +1567,13 @@ static void test_read(void)
 static void test_fonts(void)
 {
     screen s;
-    box plus;
+    box plus = {0};
     sh("shell pm clear org.capk.fonts");          /* SANS at 18dp, no typed text */
     if (start("fonts", &s)) return;
     CHECK(wait_log("font: sans-serif is /", 3000) && wait_log("font: serif is /", 1000) &&
           wait_log("font: monospace is /", 1000), "a family has no TrueType font");
     CHECK(wait_log("fonts: sans-serif at 18dp", 2000), "no text drawn at 18dp");
-    if (!button(&s, "+", &plus)) { CHECK(0, "no + button"); finish(); return; }
+    NEED(button(&s, "+", &plus), "no + button");
     box text = { 0, plus.y + plus.h + dp(&s, 40), s.w, dp(&s, 160) };
     shot a = take();
     CHECK(colors(&a, text) > 20, "the text has %d colors: not anti-aliased", colors(&a, text));
@@ -1573,32 +1583,32 @@ static void test_fonts(void)
         char want[64];
         snprintf(want, sizeof want, "fonts: %s at 18dp", fam[i][1]);
         sh("logcat -c");
-        CHECK(press(fam[i][0]) && (i == 2 || wait_log(want, 3000)), "%s: not drawn", fam[i][0]);
+        NEED(press(fam[i][0]) && (i == 2 || wait_log(want, 3000)), "%s: not drawn", fam[i][0]);
         shot b = take();
         long d = changed(&a, &b, text);
         CHECK(i == 2 ? d == 0 : d > 0, "%s: %ld pixels changed", fam[i][0], d);
         free(b.px);
     }
     sh("logcat -c");
-    CHECK(press("+") && wait_log("fonts: sans-serif at 20dp", 3000), "+ does not grow the text");
+    NEED(press("+") && wait_log("fonts: sans-serif at 20dp", 3000), "+ does not grow the text");
     shot b = take();
     CHECK(changed(&a, &b, text) > 0, "the text at 20dp is the same");
-    CHECK(press("-"), "no - button");
+    NEED(press("-"), "no - button");
     shot c = take();
     CHECK(changed(&a, &c, text) == 0, "back at 18dp, %ld pixels differ", changed(&a, &c, text));
-    CHECK(press("TYPE"), "no TYPE button");                /* the keyboard: type into it */
+    NEED(press("TYPE"), "no TYPE button");                /* the keyboard: type into it */
     msleep(1000);
     sh("shell input text capk%%stest");
     msleep(500);
-    CHECK(press("DONE"), "no DONE button while typing");
+    NEED(press("DONE"), "no DONE button while typing");
     msleep(600);
     shot d = take();
     CHECK(changed(&a, &d, text) > 0, "typed text shows");
     CHECK(button_now("CLEAR"), "no CLEAR button with text typed");
-    CHECK(press("MONO") && press("+"), "no MONO or + button");
+    NEED(press("MONO") && press("+"), "no MONO or + button");
     restart(&s);
     CHECK(wait_log("fonts: monospace at 20dp", 3000), "MONO at 20dp is not kept");
-    CHECK(press("CLEAR"), "the typed text is not kept");
+    NEED(press("CLEAR"), "the typed text is not kept");
     CHECK(!button_now("CLEAR"), "CLEAR stays");
     free(a.px); free(b.px); free(c.px); free(d.px);
     finish();
@@ -1628,17 +1638,13 @@ static int warm(const shot *s, box r)
 static void test_gltests(void)
 {
     screen s;
-    box more, less, tab;
+    box more = {0}, less = {0}, tab = {0};
     sh("shell pm clear org.capk.gltests");          /* 20000 particles */
     if (start("gltests", &s)) return;
-    CHECK(wait_log("gl: OpenGL ES 3.", 2000), "no GLES 3 context");
+    NEED(wait_log("gl: OpenGL ES 3.", 2000), "no GLES 3 context");
     CHECK(wait_log("gltests: PARTICLES, 20000 particles,", 4000), "no frame rate at 20000");
-    if (!button(&s, "MORE", &more) || !button(&s, "LESS", &less)
-        || !button(&s, "PARTICLES", &tab)) {
-        CHECK(0, "no MORE, LESS or PARTICLES button");
-        finish();
-        return;
-    }
+    NEED(button(&s, "MORE", &more) && button(&s, "LESS", &less) && button(&s, "PARTICLES", &tab),
+         "no MORE, LESS or PARTICLES button");
     box scene = { 0, tab.y + tab.h, s.w, more.y - dp(&s, 8) - tab.y - tab.h };
     box jet = { s.w / 2 - dp(&s, 40), scene.y + scene.h - dp(&s, 160), dp(&s, 80), dp(&s, 120) };
     shot a = take();
@@ -1653,9 +1659,9 @@ static void test_gltests(void)
           "no tab over the scene");
 
     sh("logcat -c");
-    CHECK(press("MORE") && wait_log("gltests: 50000 particles", 2000), "MORE does not add");
+    NEED(press("MORE") && wait_log("gltests: 50000 particles", 2000), "MORE does not add");
     CHECK(wait_log("gltests: PARTICLES, 50000 particles,", 4000), "no frame rate at 50000");
-    CHECK(press("LESS") && press("LESS") && wait_log("gltests: 10000 particles", 2000),
+    NEED(press("LESS") && press("LESS") && wait_log("gltests: 10000 particles", 2000),
           "LESS twice does not go to 10000");
     char fps[32] = "";
     CHECK(wait_log("gltests: PARTICLES, 10000 particles,", 4000)
@@ -1690,7 +1696,7 @@ static void test_gltests(void)
     shot f = take();
     CHECK(changed(&e, &f, scene) > 1000, "back: the particles do not move");
 
-    CHECK(press("MORE") && press("MORE"), "no MORE button");    /* 10000 to 50000 */
+    NEED(press("MORE") && press("MORE"), "no MORE button");    /* 10000 to 50000 */
     restart(&s);
     CHECK(wait_log("gltests: PARTICLES, 50000 particles,", 5000), "50000 is not kept");
     free(a.px); free(b.px); free(c.px); free(d.px); free(e.px); free(f.px);
@@ -1698,7 +1704,7 @@ static void test_gltests(void)
     /* the shapes: lit and turning; SHAPE goes through them; STOP holds it still, and a drag
        turns it; the shape and how it is turned are kept across a restart */
     sh("logcat -c");
-    CHECK(press("SHAPES") && wait_log("gltests: SHAPES, TORUS, 9216 triangles, spinning,", 4000),
+    NEED(press("SHAPES") && wait_log("gltests: SHAPES, TORUS, 9216 triangles, spinning,", 4000),
           "no turning torus");
     box mid = { 0, scene.y + scene.h / 2 - dp(&s, 20), s.w, dp(&s, 40) };   /* across it */
     shot g = take();
@@ -1706,9 +1712,9 @@ static void test_gltests(void)
     shot h = take();
     CHECK(changed(&g, &h, scene) > 1000, "the torus does not turn");
     CHECK(colors(&g, mid) > 50, "the torus has %d colors: not lit", colors(&g, mid));
-    CHECK(press("SHAPE") && wait_log("gltests: CUBE, 12 triangles", 2000), "no cube");
-    CHECK(press("SHAPE") && wait_log("gltests: KNOT, 15360 triangles", 2000), "no knot");
-    CHECK(press("STOP") && wait_log("gltests: KNOT, 15360 triangles, still", 2000),
+    NEED(press("SHAPE") && wait_log("gltests: CUBE, 12 triangles", 2000), "no cube");
+    NEED(press("SHAPE") && wait_log("gltests: KNOT, 15360 triangles", 2000), "no knot");
+    NEED(press("STOP") && wait_log("gltests: KNOT, 15360 triangles, still", 2000),
           "STOP does not stop it");
     msleep(300);
     shot i = take();
@@ -1880,13 +1886,9 @@ static void test_fetch(void)
     }
 
     screen s;
-    box go;
+    box go = {0};
     if (start("fetch", &s)) goto done;
-    if (!button(&s, "GO", &go) || !button(&s, "HEADERS", &(box){0})) {
-        CHECK(0, "no GO and HEADERS buttons");
-        finish();
-        goto done;
-    }
+    NEED(button(&s, "GO", &go) && button(&s, "HEADERS", &(box){0}), "no GO and HEADERS buttons");
     int y0 = go.y + go.h + dp(&s, 80);              /* under the status lines */
     box body = { 0, y0, s.w, s.h - s.bottom - y0 };
     shot a = take();
@@ -1902,14 +1904,14 @@ static void test_fetch(void)
     msleep(800);
     shot b = take();
     CHECK(changed(&a, &b, body) > 0, "the page shows");
-    CHECK(press("HEADERS"), "no HEADERS button");
+    NEED(press("HEADERS"), "no HEADERS button");
     shot c = take();
     CHECK(changed(&b, &c, body) > 0, "the headers show");
     restart(&s);
     CHECK(wait_requests(2), "no new request after the restart");
     CHECK(list(&s) == 0 && button(&s, "BODY", &(box){0}), "the headers view is restored");
     /* an image: decoded and drawn in the middle of the page, its color exact */
-    CHECK(press("BODY"), "no BODY button");
+    NEED(press("BODY"), "no BODY button");
     sh("logcat -c");
     sh("shell input keyevent %s", keys);
     sh("shell input text http://127.0.0.1:%d/capk-test.png", port);

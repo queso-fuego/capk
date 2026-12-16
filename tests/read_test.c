@@ -293,11 +293,15 @@ static int press(const char *label)
 }
 static int has(const char *label) { capk_box b; return find_button(label, &b); }
 static void middle(void) { tap((float)the_app.width / 2, (float)the_app.height / 2); pump(350); }      /* past a double tap */
+/* a picture of the screen, but for the TSan run: the other one writes the same, far faster */
 static void shot(const char *name)
 {
     char path[500];
     pump(0);
     frame();
+#ifdef __SANITIZE_THREAD__
+    return;
+#endif
     snprintf(path, sizeof path, "%s/%s.png", dir, name);
     if (png_write(path, screen.px, screen.w, screen.h, screen.stride, 0)) perror(path);
 }

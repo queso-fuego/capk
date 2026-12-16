@@ -1,4 +1,5 @@
-# capk tests: `make check` (top level) or `make -C tests`. No phone needed.
+# capk tests: `make check` (top level) or `make -C tests`. No phone needed. They run side by
+# side, as many as there are processors; -j1 runs them one by one.
 #
 #   kat       known-answer tests for the SHA-256 / RSA code (checkapk -k)
 #   gfx       runtime/gfx.c on the host under ASan + UBSan
@@ -23,6 +24,7 @@
 #   device       (not part of check: needs adb and Waydroid, or an unlocked phone) installs
 #                and uses each app: taps, swipes, typing, a restart after the process is
 #                killed, a page fetched from a server here; checked with screenshots and logs.
+#                An app whose button is missing, say, is left there, and the next one tested.
 #                ONLY="pad fetch" runs just those. rotation turns every app, or with
 #                apps named beside it only those: ONLY="fonts rotation"
 #
@@ -33,13 +35,16 @@ HOSTCC ?= cc
 ADB   ?= adb
 APPS  := $(notdir $(patsubst %/Makefile,%,$(wildcard $(TOP)/apps/*/Makefile)))
 CHECK := $(B)/checkapk
+ifeq ($(filter -j% --jobserver%,$(MAKEFLAGS)),)
+MAKEFLAGS += -j$(shell nproc 2>/dev/null || echo 4)
+endif
 HAVE_CLANG := $(shell command -v clang)
 HAVE_GCC   := $(shell command -v gcc)
 
 check: kat gfx font files net png tuner epub read platform $(APPS:%=app-%) tamper keygen
 	@echo "all tests passed"
 
-keygen: $(CHECK) $(TOP)/bin/mkkey
+keygen: $(CHECK) | shared
 	@rm -rf $(B)/key $(B)/keyed && mkdir -p $(B)/key
 	@$(TOP)/bin/mkkey $(B)/key >/dev/null
 	@$(MAKE) -s -C $(TOP)/apps/hello KEY=$(B)/key/debug.key CERT=$(B)/key/debug.crt OUT=$(B)/keyed \
@@ -55,6 +60,13 @@ OTHER_TC   := $(if $(and $(HAVE_CLANG),$(HAVE_GCC)),gcc)
 
 $(B):
 	mkdir -p $@
+
+# what the app builds share, made before any of them: each makes what is missing, and two at
+# once would write the same files
+shared:
+	@$(MAKE) -s -C $(TOP) tools keys
+	@$(MAKE) -s --no-print-directory stubs
+stubs: $(foreach a,$(ABIS),$(call stubs,$(a)))
 $(T)/%:
 	$(MAKE) -C $(TOP) tools
 
@@ -98,13 +110,16 @@ $(B)/read_test: read_test.c check.h $(READ_DEPS) | $(B)
 	$(HOSTCC) $(READ_FLAGS) -DSTORAGE='"$(B)/read/storage"' -fsanitize=address,undefined -fno-sanitize-recover=all \
 	    -o $@ $< $(READ_SRCS) -lz -lm -lpthread
 $(B)/read_threads: read_test.c check.h $(READ_DEPS) | $(B)
-	$(HOSTCC) $(READ_FLAGS) -DSTORAGE='"$(B)/read/storage"' -fsanitize=thread -o $@ $< $(READ_SRCS) -lz -lm -lpthread
+	$(HOSTCC) $(READ_FLAGS) -O2 -DSTORAGE='"$(B)/read-tsan/storage"' -fsanitize=thread -o $@ $< $(READ_SRCS) -lz -lm -lpthread
 ifneq ($(HAVE_FACES),)
 epub: $(B)/epub_test
 	@mkdir -p $(B)/epub
 	@$< $(B)/epub $(wordlist 1,4,$(FACES)) $(lastword $(FACES))
-read: $(B)/read_test $(B)/read_threads
-	@for t in $^; do rm -rf $(B)/read && mkdir -p $(B)/read && $$t $(B)/read $(FACES) || exit 1; done
+read: read-asan read-tsan
+read-asan: $(B)/read_test
+	@rm -rf $(B)/read && mkdir -p $(B)/read && $< $(B)/read $(FACES)
+read-tsan: $(B)/read_threads
+	@rm -rf $(B)/read-tsan && mkdir -p $(B)/read-tsan && $< $(B)/read-tsan $(FACES)
 else
 epub read:
 	@echo "skip $@: no DejaVu fonts in $(FONTS) (FONTS=DIR names another place)"
@@ -160,7 +175,7 @@ khronos:
 	@./khronos.sh $(B)/khronos $(PLATFORM)/include "$(KHRONOS_INC)" $(ACC) \
 	    $(filter-out -std=c99 -Wpedantic,$(HDRFLAGS))
 
-platform-tc:
+platform-tc: | shared
 	@for a in $(ABIS); do $(MAKE) -s --no-print-directory platform-abi ABI=$$a || exit 1; done
 
 platform-abi: $(STUBS)
@@ -206,7 +221,7 @@ device: $(B)/device_test
 	@ADB=$(ADB) $< $(TOP) $(ONLY)
 
 # ---- apps
-app-%: $(CHECK) | $(B)
+app-%: $(CHECK) | $(B) shared
 	@$(MAKE) -s -C $(TOP)/apps/$* clean
 	@$(MAKE) -s -C $(TOP)/apps/$* >$(B)/$*.log 2>&1 || { cat $(B)/$*.log; exit 1; }
 	@$(CHECK) -q $(TOP)/apps/$*/build/$*.apk
@@ -229,4 +244,4 @@ tamper: app-hello
 clean:
 	rm -rf $(B)
 
-.PHONY: check kat gfx font files net png tuner epub read platform platform-tc platform-abi khronos device-syms device tamper keygen clean
+.PHONY: check shared stubs kat gfx font files net png tuner epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean

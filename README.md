@@ -331,7 +331,9 @@ page from a server in the test, reached through `adb reverse`, and https: a self
 certificate from `openssl s_server` must be refused, and, if the device reaches the internet,
 a redirect to https://example.com/ is fetched and wrong.host.badssl.com refused. It checks screenshots (did this
 part of the screen change, or stay the same) and the app's log, and keeps the screenshots, a
-quarter size, in `tests/build/shots/`. To find buttons it sets `debug.capk.test=1`, in which
+quarter size, in `tests/build/shots/`. When something the rest of an app's test needs fails (a
+button is missing, say), it stops there, removes what it put on the device, and goes on to the
+next app. To find buttons it sets `debug.capk.test=1`, in which
 the runtime answers F12 by logging the screen size, the insets and each button the last frame
 drew.
 
