@@ -75,10 +75,7 @@ static capk_box button(capk_app *a, int i, int n)
 }
 static capk_box theme_box(capk_app *a)
 {
-    capk_box s = capk_safe(a);
-    int m = capk_dp(a, 8), w = CAPK_THEME_W * scale(a);
-    capk_box b = { s.x + s.w - w - m, s.y + m, w, bar_h(a) - 2 * m };
-    return b;
+    return capk_theme_box(a, scale(a), bar_h(a), capk_dp(a, 8), capk_dp(a, 8));
 }
 static capk_box allow_box(capk_app *a)          /* ALLOW, when the browser cannot see images */
 {

@@ -233,12 +233,9 @@ void app_init(capk_app *a)
     read_device();
 }
 
-static capk_box theme_box(capk_app *a)          /* in the bar, on the right */
+static capk_box theme_box(capk_app *a)
 {
-    capk_box s = capk_safe(a);
-    int m = capk_dp(a, 6), w = CAPK_THEME_W * scale(a);
-    capk_box b = { s.x + s.w - w - capk_dp(a, 12), s.y + m, w, capk_dp(a, 48) - 2 * m };
-    return b;
+    return capk_theme_box(a, scale(a), capk_dp(a, 48), capk_dp(a, 12), capk_dp(a, 6));
 }
 
 /* the colors, light and dark */

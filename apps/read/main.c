@@ -117,10 +117,7 @@ static capk_box top_button(capk_app *a, int right, int i, int w)       /* i-th f
 }
 static capk_box theme_box(capk_app *a)
 {
-    capk_box s = capk_safe(a);
-    int m = capk_dp(a, 8), w = CAPK_THEME_W * scale(a);
-    capk_box b = { s.x + s.w - w - m, s.y + m, w, bar_h(a) - 2 * m };
-    return b;
+    return capk_theme_box(a, scale(a), bar_h(a), capk_dp(a, 8), capk_dp(a, 8));
 }
 static capk_box view(capk_app *a)               /* between the bars, for lists */
 {

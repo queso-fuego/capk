@@ -97,6 +97,14 @@ const char *capk_theme_name(const capk_app *a)
     return names[a->theme >= CAPK_AUTO && a->theme <= CAPK_DARK ? a->theme : CAPK_AUTO];
 }
 
+capk_box capk_theme_box(const capk_app *a, int scale, int h, int right, int inset)
+{
+    capk_box s = capk_safe(a);
+    int w = CAPK_THEME_W * scale;
+    capk_box b = { s.x + s.w - w - right, s.y + inset, w, h - 2 * inset };
+    return b;
+}
+
 void capk_theme_button(capk_canvas *c, const capk_app *a, capk_box b, int scale, uint32_t bg,
                        uint32_t fg)
 {

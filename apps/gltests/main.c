@@ -33,12 +33,9 @@ int gl_scale(const capk_app *a) { return capk_dp(a, 2.5f); }
 
 static int bar_h(capk_app *a) { return capk_dp(a, 48); }
 
-static capk_box theme_box(capk_app *a)          /* in the top bar, on the right */
+static capk_box theme_box(capk_app *a)
 {
-    capk_box s = capk_safe(a);
-    int m = capk_dp(a, 6), w = CAPK_THEME_W * gl_scale(a);
-    capk_box b = { s.x + s.w - w - capk_dp(a, 12), s.y + m, w, bar_h(a) - 2 * m };
-    return b;
+    return capk_theme_box(a, gl_scale(a), bar_h(a), capk_dp(a, 12), capk_dp(a, 6));
 }
 
 static capk_box tab(capk_app *a, int i)          /* a row of tabs under the top bar */

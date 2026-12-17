@@ -48,12 +48,9 @@ static capk_edit edit = { .text = text, .size = sizeof text, .box = text_box, .c
 /* ------------------------------------------------------------------ layout */
 
 static int bar_h(capk_app *a) { return capk_dp(a, 48); }
-static capk_box theme_box(capk_app *a)          /* in the bar, on the right */
+static capk_box theme_box(capk_app *a)
 {
-    capk_box s = capk_safe(a);
-    int m = capk_dp(a, 6), w = CAPK_THEME_W * scale(a);
-    capk_box b = { s.x + s.w - w - capk_dp(a, 12), s.y + m, w, bar_h(a) - 2 * m };
-    return b;
+    return capk_theme_box(a, scale(a), bar_h(a), capk_dp(a, 12), capk_dp(a, 6));
 }
 /* the fonts in a row of three, then -, +, TYPE and CLEAR in a row of four */
 static capk_box button(capk_app *a, int i)

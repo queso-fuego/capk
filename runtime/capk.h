@@ -142,6 +142,9 @@ void     capk_button(capk_canvas *c, capk_box b, int scale, uint32_t bg, uint32_
 #define CAPK_THEME_W 43
 void     capk_theme_button(capk_canvas *c, const capk_app *a, capk_box b, int scale, uint32_t bg,
                            uint32_t fg);
+/* its box at the right of a top bar h pixels high: right from the screen's edge, inset from the
+   bar's top and bottom */
+capk_box capk_theme_box(const capk_app *a, int scale, int h, int right, int inset);
 const char *capk_theme_name(const capk_app *a);       /* "AUTO", "LIGHT" or "DARK" */
 /* UTF-8 text inside b, wrapped at spaces (a word wider than b breaks anywhere), CAPK_LINE font
    pixels from line to line; '\n' starts a new line. Stops at the bottom of b and returns

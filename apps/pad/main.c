@@ -41,12 +41,9 @@ static capk_box text_box(capk_app *a)
     return b;
 }
 static capk_box page(capk_app *a) { return capk_inset(text_box(a), capk_dp(a, 12)); }
-static capk_box theme_box(capk_app *a)          /* in the bar, on the right */
+static capk_box theme_box(capk_app *a)
 {
-    capk_box s = capk_safe(a);
-    int m = capk_dp(a, 6), w = CAPK_THEME_W * scale(a);
-    capk_box b = { s.x + s.w - w - capk_dp(a, 12), s.y + m, w, bar_h(a) - 2 * m };
-    return b;
+    return capk_theme_box(a, scale(a), bar_h(a), capk_dp(a, 12), capk_dp(a, 6));
 }
 static capk_box button(capk_app *a, int i)       /* two rows of three under the text */
 {
