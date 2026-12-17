@@ -182,6 +182,23 @@ match the wallpaper (here in Waydroid's colors):
 
 ![the themed launcher icons](docs/icons-themed.png)
 
+## Repo layout
+    apps/NAME/          one example app: Makefile, AndroidManifest.xml, main.c, icon.c (the
+                        launcher icon); some have more sources or an assets/ directory
+    runtime/            the C code compiled into the apps; capk.h is the API apps use
+    platform/include/   the Android headers apps compile against
+    platform/lib/       *.syms: the symbols each Android system library provides
+    tools/              the host tools that make and sign an APK
+    mk/                 make rules the apps share: app.mk, toolchain.mk (compiler, linker, ABIs)
+    tests/              host tests, the APK checker and the on-device tests
+    scripts/            pairing adb with a phone; setting up and running Waydroid
+    bench/              RESULTS.md: build time and memory measurements
+    docs/               the screenshots in this README
+    TODO.md             feature ideas, done and still to do
+
+Generated, and ignored by git: `bin/` (the built tools and the stub libraries), `build/` in each
+app (its objects and APK) and in `tests/`, and `keys/` (your signing key; see "Setup" below).
+
 ## What capk still depends on
 | | what | needed for |
 |---|---|---|
