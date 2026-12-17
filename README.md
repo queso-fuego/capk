@@ -192,7 +192,7 @@ match the wallpaper (here in Waydroid's colors):
     mk/                 make rules the apps share: app.mk, toolchain.mk (compiler, linker, ABIs)
     tests/              host tests, the APK checker and the on-device tests
     scripts/            pairing adb with a phone; setting up and running Waydroid
-    bench/              RESULTS.md: build time and memory measurements
+    bench/              RESULTS.md: build time, memory and size measurements; run.sh makes it
     docs/               the screenshots in this README
     TODO.md             feature ideas, done and still to do
 
@@ -604,7 +604,7 @@ What the runtime offers, and an app that shows each:
 
 Ideas for what to add next are in `TODO.md`.
 
-See `bench/RESULTS.md` for resource measurements.
+See `bench/RESULTS.md` for build times, memory and sizes; `bench/run.sh` measures them again.
 
 ## License
 Public domain, under the [Unlicense](LICENSE).
