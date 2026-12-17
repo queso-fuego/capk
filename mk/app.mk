@@ -4,17 +4,24 @@ TOP      := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 API      ?= 31
 ADB      ?= adb
 OUT      ?= build
+.DEFAULT_GOAL := apk
 include $(TOP)/mk/toolchain.mk
 
-RUNTIME  := $(addprefix $(TOP)/runtime/,capk.c loop.c gfx.c ui.c edit.c font.c gl.c files.c audio.c sensor.c jni.c net.c \
-                                        image.c camera.c pdf.c)
+# Build in parallel unless -j says otherwise (-j1: one step at a time), but not with `clean`
+# among several targets: it would delete files as the others make them.
+ifeq ($(filter -j% --jobserver%,$(MAKEFLAGS))$(filter clean,$(MAKECMDGOALS)),)
+MAKEFLAGS += -j$(shell nproc 2>/dev/null || echo 4)
+endif
+# `make install run log` still does those in the order given
+goals    := $(filter install run wrun stop log uninstall,$(MAKECMDGOALS))
+$(foreach g,$(goals),$(if $(before),$(eval $(g): | $(before)))$(eval before := $(g)))
+
 # WAKE := 1: an alarm can start the app again after Android killed it (capk_wake_at in capk.h).
 # The APK then has a classes.dex, with the one class that loads libmain.so for the broadcast.
 WAKE     ?=
 DEX      := $(if $(WAKE),$(OUT)/classes.dex)
-RUNTIME  += $(if $(WAKE),$(TOP)/runtime/wake.c)
-ALLSRC   := $(SRCS) $(RUNTIME)
-vpath %.c $(sort $(dir $(ALLSRC)))
+RUNTIME  += $(if $(WAKE),wake.c)
+vpath %.c $(sort $(dir $(SRCS)))
 
 # Every file under the app's assets/ goes into the APK at the same path (no dotfiles; names
 # with spaces are not supported). assets.list holds the list, so removing one rebuilds the APK.
@@ -33,7 +40,6 @@ endif
 # white with an alpha channel. Without either, Android themes the colored icon its own way.
 ICON     := $(firstword $(wildcard icon.c icon.png))
 ICON_BG  ?= 000000
-HOSTCC   ?= cc
 MONO     := $(strip $(if $(filter icon.c,$(ICON)),$(shell grep -l '^void app_icon_mono' icon.c),\
                  $(if $(ICON),$(wildcard icon_mono.png))))
 ARSC     := $(if $(ICON),$(OUT)/resources.arsc)
@@ -45,13 +51,14 @@ CERT     ?= $(TOP)/keys/debug.crt
 
 apk: $(OUT)/$(APP).apk
 
-# per ABI: build/ABI/obj/*.o -> build/ABI/libmain.so -> lib/ABI/libmain.so in the APK
+# per ABI: build/ABI/obj/*.o and the shared runtime (toolchain.mk) -> build/ABI/libmain.so
+# -> lib/ABI/libmain.so in the APK
 define abi_rules
-OBJS_$(1) := $(patsubst %.c,$(OUT)/$(1)/obj/%.o,$(notdir $(ALLSRC)))
+OBJS_$(1) := $(patsubst %.c,$(OUT)/$(1)/obj/%.o,$(notdir $(SRCS)))
 $(OUT)/$(1)/obj/%.o: %.c | $(OUT)/$(1)/obj
 	$(ACC) $(call acflags,$(1)) -MMD -MP -c -o $$@ $$<
-$(OUT)/$(1)/libmain.so: $$(OBJS_$(1)) $(call stubs,$(1))
-	$(ACC) $(call acflags,$(1)) $(ALDFLAGS) -o $$@ $$(OBJS_$(1)) $(call libs,$(1))
+$(OUT)/$(1)/libmain.so: $$(OBJS_$(1)) $(call rtobjs,$(1)) $(call stubs,$(1))
+	$(ACC) $(call acflags,$(1)) $(ALDFLAGS) -o $$@ $$(OBJS_$(1)) $(call rtobjs,$(1)) $(call libs,$(1))
 $(OUT)/$(1)/obj:
 	mkdir -p $$@
 endef
@@ -64,10 +71,8 @@ $(OUT)/classes.dex: $(T)/mkdex | $(OUT)
 	$< $@
 
 # icon: 432 px is 108dp at xxxhdpi, the largest density; Android scales it down
-$(OUT)/mkicon: icon.c $(TOP)/tools/mkicon.c $(TOP)/tools/png.c $(TOP)/tools/png.h \
-    $(TOP)/runtime/gfx.c $(TOP)/runtime/capk.h | $(OUT)
-	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -Wpedantic $(if $(MONO),-DICON_MONO) \
-	    -I$(TOP)/runtime -I$(TOP)/tools -idirafter $(TOP)/platform/include -o $@ $(filter %.c,$^) -lm
+$(OUT)/mkicon: icon.c $(TOP)/tools/mkicon.c $(ICONOBJS) $(TOP)/tools/png.h $(TOP)/runtime/capk.h | $(OUT)
+	$(HOSTCC) $(ICONFLAGS) $(if $(MONO),-DICON_MONO) -o $@ $(filter %.c %.o,$^) -lm
 ifeq ($(ICON),icon.c)
 $(OUT)/res/mipmap-xxxhdpi/icon_fg.png: $(OUT)/mkicon
 	mkdir -p $(@D)
@@ -106,13 +111,18 @@ $(OUT)/$(APP).apk: $(OUT)/$(APP).unsigned.apk $(T)/apksign $(KEY) $(CERT)
 	rm -f $@
 	$(T)/apksign -k $(KEY) -c $(CERT) -o $@ $<
 
-$(T)/%:
-	$(MAKE) -C $(TOP) tools
-$(KEY) $(CERT):
+# each rule makes only its own file: they run in parallel, and two must not write the same one
+$(addprefix $(T)/,axml arsc apkzip apksign stubgen mkdex): $(T)/%:
+	$(MAKE) -C $(TOP) bin/$*
+$(KEY):
 	$(MAKE) -C $(TOP) keys
+$(CERT): | $(KEY)
 
 $(OUT):
 	mkdir -p $@
+# written above, when make starts; here again for `make clean apk`
+$(OUT)/assets.list: | $(OUT)
+	echo '$(ASSETS)' > $@
 
 install: $(OUT)/$(APP).apk
 	$(ADB) install -r $<

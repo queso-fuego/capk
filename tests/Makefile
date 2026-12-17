@@ -14,6 +14,7 @@
 #             compiles on its own (C99, -Wpedantic -Werror), its limits and types match the target
 #             (platform_abi.c), and every function the headers declare links against the stubs;
 #             EGL and GLES3 match Khronos's headers where the host has them (khronos.sh)
+#   runtime   the compiled runtime that the apps share is byte-identical when compiled again
 #   app-NAME  for each apps/NAME: clean build (every ABI), verify with checkapk, clean rebuild
 #             must be byte-identical, and (if both are installed) the other toolchain builds a
 #             valid APK for the ABIs it can
@@ -42,7 +43,7 @@ endif
 HAVE_CLANG := $(shell command -v clang)
 HAVE_GCC   := $(shell command -v gcc)
 
-check: kat gfx font edit files net png tuner epub read platform $(APPS:%=app-%) tamper keygen
+check: kat gfx font edit files net png tuner epub read platform runtime $(APPS:%=app-%) tamper keygen
 	@echo "all tests passed"
 
 keygen: $(CHECK) | shared
@@ -66,8 +67,19 @@ $(B):
 # once would write the same files
 shared:
 	@$(MAKE) -s -C $(TOP) tools keys
-	@$(MAKE) -s --no-print-directory stubs
+	@$(MAKE) -s --no-print-directory stubs objs
+ifneq ($(OTHER_TC),)
+	@$(MAKE) -s --no-print-directory objs TOOLCHAIN=$(OTHER_TC)
+endif
 stubs: $(foreach a,$(ABIS),$(call stubs,$(a)))
+objs: $(foreach a,$(ABIS),$(call rtobjs,$(a)) $(call objdir,$(a))/wake.o) $(ICONOBJS)
+
+# the apps' own rebuilds (app-NAME) do not compile it again
+runtime: | shared
+	@rm -rf $(B)/obj
+	@$(MAKE) -s --no-print-directory objs OBJROOT=$(B)/obj
+	@cd $(B)/obj && for f in */*.o; do cmp $$f $(OBJROOT)/$$f || exit 1; done
+	@echo "ok   runtime: compiling it again is byte-identical ($(DEFAULT_TC))"
 $(T)/%:
 	$(MAKE) -C $(TOP) tools
 
@@ -252,4 +264,4 @@ tamper: app-hello
 clean:
 	rm -rf $(B)
 
-.PHONY: check shared stubs kat gfx font edit files net png tuner epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean
+.PHONY: check shared stubs objs runtime kat gfx font edit files net png tuner epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean

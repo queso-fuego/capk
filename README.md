@@ -196,8 +196,9 @@ match the wallpaper (here in Waydroid's colors):
     docs/               the screenshots in this README
     TODO.md             feature ideas, done and still to do
 
-Generated, and ignored by git: `bin/` (the built tools and the stub libraries), `build/` in each
-app (its objects and APK) and in `tests/`, and `keys/` (your signing key; see "Setup" below).
+Generated, and ignored by git: `bin/` (the built tools, the stub libraries and the compiled
+runtime, which all apps share), `build/` in each app (its objects and APK) and in `tests/`, and
+`keys/` (your signing key; see "Setup" below).
 
 ## What capk still depends on
 | | what | needed for |
@@ -235,6 +236,10 @@ the matching `platform/lib/*.syms`; `make check` fails if a declaration has no s
     cd apps/hello
     make                        # -> build/hello.apk
     make install run log        # needs adb paired to the phone (scripts/adb-pair.sh)
+
+An app builds in parallel, one job per processor; `make -j1` runs one step at a time. The
+runtime is compiled once, for all apps, into `bin/obj/`: `make clean` in an app keeps it, and
+`make clean` at the top removes it.
 
 Installing from the VM needs `adb` (`sudo apt install adb`). Pair once via
 Settings > Developer options > Wireless debugging:
@@ -310,7 +315,8 @@ it, and delete the two overlay files.
   all be in the APK.
   Its parsers are separate from `tools/`; the SHA-256/RSA it shares are pinned by known-answer
   tests (`checkapk -k`, vectors from openssl).
-- clean rebuilds must be byte-identical; GCC also builds valid APKs when clang is the default
+- clean rebuilds, and the runtime compiled again, must be byte-identical; GCC also builds valid
+  APKs when clang is the default
 - `tests/gfx_test.c` runs `runtime/gfx.c` and `runtime/ui.c` on the host under ASan/UBSan
   (off-canvas drawing, UTF-8, cells, text wrapping, images scaled, blended and clipped)
 - `tests/edit_test.c` runs `runtime/edit.c` on the host under ASan/UBSan: taps, long presses, the

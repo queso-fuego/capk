@@ -1,9 +1,11 @@
-# capk target toolchain: compiler/linker flags and link-time stub libraries, per Android ABI.
+# capk target toolchain: compiler/linker flags, and what the apps share, per Android ABI:
+# link-time stub libraries and the compiled runtime.
 # Included by app.mk and tests/Makefile; the includer sets TOP.
 API      ?= 31
 PLATFORM := $(TOP)/platform
 T        := $(TOP)/bin
 STUBROOT := $(T)/lib
+OBJROOT  ?= $(T)/obj
 
 # Headers: capk's own (platform/include) first, then the compiler's freestanding ones
 # (stddef.h, stdarg.h, stdbool.h, float.h). Libraries: link-time stubs that stubgen
@@ -63,3 +65,28 @@ $(STUBROOT)/$(1)/%.so: $(PLATFORM)/lib/%.syms $(T)/stubgen
 	$(T)/stubgen -a $(1) -o $$@ $$<
 endef
 $(foreach a,$(ALL_ABIS),$(eval $(call stub_rule,$(a))))
+
+# The runtime, compiled once for all apps: runtime/*.c -> bin/obj/TOOLCHAIN-ABI-API/*.o. Flags
+# are not tracked, but a change to this file compiles it again.
+RUNTIME  := capk.c loop.c gfx.c ui.c edit.c font.c gl.c files.c audio.c sensor.c jni.c net.c \
+            image.c camera.c pdf.c
+objdir    = $(OBJROOT)/$(TOOLCHAIN)-$(1)-$(API)
+rtobjs    = $(RUNTIME:%.c=$(objdir)/%.o)
+define runtime_rule
+$(objdir)/%.o: $(TOP)/runtime/%.c $(TOP)/mk/toolchain.mk
+	@mkdir -p $$(@D)
+	$(ACC) $(call acflags,$(1)) -MMD -MP -c -o $$@ $$<
+-include $(wildcard $(objdir)/*.d)
+endef
+$(foreach a,$(ABIS),$(eval $(call runtime_rule,$(a))))
+
+# capk's renderer and PNG writer for the host, shared by the programs that draw the icons
+HOSTCC   ?= cc
+ICONFLAGS := -std=c99 -O2 -Wall -Wextra -Wpedantic -I$(TOP)/runtime -I$(TOP)/tools \
+             -idirafter $(PLATFORM)/include
+ICONOBJS := $(OBJROOT)/host/gfx.o $(OBJROOT)/host/png.o
+$(OBJROOT)/host/gfx.o: $(TOP)/runtime/gfx.c $(TOP)/runtime/capk.h
+$(OBJROOT)/host/png.o: $(TOP)/tools/png.c $(TOP)/tools/png.h
+$(ICONOBJS): $(TOP)/mk/toolchain.mk
+	@mkdir -p $(@D)
+	$(HOSTCC) $(ICONFLAGS) -c -o $@ $(filter %.c,$^)
