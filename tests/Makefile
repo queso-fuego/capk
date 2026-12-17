@@ -37,9 +37,6 @@ HOSTCC ?= cc
 ADB   ?= adb
 APPS  := $(notdir $(patsubst %/Makefile,%,$(wildcard $(TOP)/apps/*/Makefile)))
 CHECK := $(B)/checkapk
-ifeq ($(filter -j% --jobserver%,$(MAKEFLAGS)),)
-MAKEFLAGS += -j$(shell nproc 2>/dev/null || echo 4)
-endif
 HAVE_CLANG := $(shell command -v clang)
 HAVE_GCC   := $(shell command -v gcc)
 
@@ -56,6 +53,11 @@ keygen: $(CHECK) | shared
 
 include $(TOP)/mk/toolchain.mk
 
+# A test that runs on the host. The host's libc headers come first, capk's android/ ones after.
+HOSTTEST := $(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -I$(TOP)/runtime \
+            -idirafter $(PLATFORM)/include
+ASAN     := -fsanitize=address,undefined -fno-sanitize-recover=all
+
 # the toolchain app.mk picks by default, and the other one if it is installed too
 DEFAULT_TC := $(if $(HAVE_CLANG),clang,gcc)
 OTHER_TC   := $(if $(and $(HAVE_CLANG),$(HAVE_GCC)),gcc)
@@ -63,25 +65,19 @@ OTHER_TC   := $(if $(and $(HAVE_CLANG),$(HAVE_GCC)),gcc)
 $(B):
 	mkdir -p $@
 
-# what the app builds share, made before any of them: each makes what is missing, and two at
-# once would write the same files
+# what the app builds share, for both toolchains
 shared:
-	@$(MAKE) -s -C $(TOP) tools keys
-	@$(MAKE) -s --no-print-directory stubs objs
+	@$(MAKE) -s -C $(TOP) shared
 ifneq ($(OTHER_TC),)
-	@$(MAKE) -s --no-print-directory objs TOOLCHAIN=$(OTHER_TC)
+	@$(MAKE) -s -C $(TOP) shared TOOLCHAIN=$(OTHER_TC)
 endif
-stubs: $(foreach a,$(ABIS),$(call stubs,$(a)))
-objs: $(foreach a,$(ABIS),$(call rtobjs,$(a)) $(call objdir,$(a))/wake.o) $(ICONOBJS)
 
 # the apps' own rebuilds (app-NAME) do not compile it again
 runtime: | shared
 	@rm -rf $(B)/obj
-	@$(MAKE) -s --no-print-directory objs OBJROOT=$(B)/obj
+	@$(MAKE) -s -C $(TOP) objs OBJROOT=$(B)/obj
 	@cd $(B)/obj && for f in */*.o; do cmp $$f $(OBJROOT)/$$f || exit 1; done
 	@echo "ok   runtime: compiling it again is byte-identical ($(DEFAULT_TC))"
-$(T)/%:
-	$(MAKE) -C $(TOP) tools
 
 $(CHECK): checkapk.c $(TOP)/tools/sha256.c $(TOP)/tools/rsa.c | $(B)
 	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -Wpedantic -Werror -o $@ $(filter %.c,$^)
@@ -89,25 +85,18 @@ $(CHECK): checkapk.c $(TOP)/tools/sha256.c $(TOP)/tools/rsa.c | $(B)
 kat: $(CHECK)
 	@$(CHECK) -k
 
-# host build: the host's libc headers come first, capk's android/ headers after them
 $(B)/gfx_test: gfx_test.c check.h $(TOP)/runtime/gfx.c $(TOP)/runtime/ui.c $(TOP)/runtime/capk.h | $(B)
-	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
-	    -fno-sanitize-recover=all -I$(TOP)/runtime -idirafter $(PLATFORM)/include \
-	    -o $@ $(filter %.c,$^)
+	$(HOSTTEST) $(ASAN) -o $@ $(filter %.c,$^)
 gfx: $(B)/gfx_test
 	@$<
 
 $(B)/font_test: font_test.c check.h $(TOP)/runtime/font.c $(TOP)/runtime/gfx.c $(TOP)/runtime/capk.h | $(B)
-	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
-	    -fno-sanitize-recover=all -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -I$(TOP)/runtime \
-	    -idirafter $(PLATFORM)/include -o $@ $(filter %.c,$^) -lm
+	$(HOSTTEST) $(ASAN) -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -o $@ $(filter %.c,$^) -lm
 font: $(B)/font_test
 	@$<
 
 $(B)/edit_test: edit_test.c check.h $(addprefix $(TOP)/runtime/,edit.c ui.c font.c gfx.c capk.h) | $(B)
-	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
-	    -fno-sanitize-recover=all -D_GNU_SOURCE -I$(TOP)/runtime -idirafter $(PLATFORM)/include \
-	    -o $@ $(filter %.c,$^) -lm
+	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -o $@ $(filter %.c,$^) -lm
 edit: $(B)/edit_test
 	@$<
 
@@ -118,19 +107,18 @@ DEJAVU := DejaVuSerif DejaVuSerif-Bold DejaVuSerif-Italic DejaVuSerif-BoldItalic
 FACES := $(DEJAVU:%=$(FONTS)/%.ttf)
 HAVE_FACES := $(filter $(words $(FACES)),$(words $(wildcard $(FACES))))
 READ  := $(TOP)/apps/read
-READ_FLAGS := -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -D_GNU_SOURCE -I$(TOP)/runtime -I$(READ) \
-              -idirafter $(PLATFORM)/include
+READTEST := $(HOSTTEST) -D_GNU_SOURCE -I$(READ)
 READ_DEPS  := books.h $(wildcard $(READ)/*.[ch]) $(wildcard $(TOP)/runtime/*.[ch]) $(TOP)/tools/png.c $(TOP)/tools/png.h
 EPUB_SRCS  := $(addprefix $(READ)/,layout.c epub.c html.c zip.c) $(addprefix $(TOP)/runtime/,font.c gfx.c) $(TOP)/tools/png.c
 READ_SRCS  := $(EPUB_SRCS) $(addprefix $(READ)/,library.c pdfview.c epubview.c) $(addprefix $(TOP)/runtime/,pdf.c ui.c edit.c loop.c)
 
 $(B)/epub_test: epub_test.c check.h $(READ_DEPS) | $(B)
-	$(HOSTCC) $(READ_FLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ $< $(EPUB_SRCS) -lz -lm -lpthread
+	$(READTEST) $(ASAN) -o $@ $< $(EPUB_SRCS) -lz -lm -lpthread
 $(B)/read_test: read_test.c check.h $(READ_DEPS) | $(B)
-	$(HOSTCC) $(READ_FLAGS) -DSTORAGE='"$(B)/read/storage"' -fsanitize=address,undefined -fno-sanitize-recover=all \
+	$(READTEST) -DSTORAGE='"$(B)/read/storage"' $(ASAN) \
 	    -o $@ $< $(READ_SRCS) -lz -lm -lpthread
 $(B)/read_threads: read_test.c check.h $(READ_DEPS) | $(B)
-	$(HOSTCC) $(READ_FLAGS) -O2 -DSTORAGE='"$(B)/read-tsan/storage"' -fsanitize=thread -o $@ $< $(READ_SRCS) -lz -lm -lpthread
+	$(READTEST) -O2 -DSTORAGE='"$(B)/read-tsan/storage"' -fsanitize=thread -o $@ $< $(READ_SRCS) -lz -lm -lpthread
 ifneq ($(HAVE_FACES),)
 epub: $(B)/epub_test
 	@mkdir -p $(B)/epub
@@ -146,32 +134,25 @@ epub read:
 endif
 
 $(B)/files_test: files_test.c check.h $(TOP)/runtime/files.c $(TOP)/runtime/capk.h | $(B)
-	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
-	    -fno-sanitize-recover=all -D_POSIX_C_SOURCE=200809L -I$(TOP)/runtime -idirafter $(PLATFORM)/include \
-	    -o $@ $(filter %.c,$^)
+	$(HOSTTEST) $(ASAN) -D_POSIX_C_SOURCE=200809L -o $@ $(filter %.c,$^)
 files: $(B)/files_test
 	@rm -rf $(B)/files && mkdir -p $(B)/files
 	@$< $(B)/files
 
 $(B)/net_test: net_test.c check.h $(TOP)/runtime/net.c $(TOP)/runtime/loop.c $(TOP)/runtime/capk.h | $(B)
-	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
-	    -fno-sanitize-recover=all -D_GNU_SOURCE -I$(TOP)/runtime -idirafter $(PLATFORM)/include \
-	    -o $@ $(filter %.c,$^) -lpthread
+	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -o $@ $(filter %.c,$^) -lpthread
 net: $(B)/net_test
 	@$<
 
 $(B)/png_test: png_test.c $(TOP)/tools/png.c $(TOP)/tools/png.h | $(B)
-	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
-	    -fno-sanitize-recover=all -I$(TOP)/tools -o $@ $(filter %.c,$^)
+	$(HOSTTEST) $(ASAN) -I$(TOP)/tools -o $@ $(filter %.c,$^)
 png: $(B)/png_test
 	@$< $(B)/png_test.png
 
 # the tuner's pitch finding: its main.c, with the runtime's drawing, fed synthetic sound
 $(B)/tuner_test: tuner_test.c check.h $(TOP)/apps/tuner/main.c $(TOP)/runtime/gfx.c $(TOP)/runtime/ui.c \
                  $(TOP)/runtime/capk.h | $(B)
-	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
-	    -fno-sanitize-recover=all -D_DEFAULT_SOURCE -I$(TOP)/runtime -idirafter $(PLATFORM)/include \
-	    -o $@ tuner_test.c $(TOP)/runtime/gfx.c $(TOP)/runtime/ui.c -lm
+	$(HOSTTEST) $(ASAN) -D_DEFAULT_SOURCE -o $@ tuner_test.c $(TOP)/runtime/gfx.c $(TOP)/runtime/ui.c -lm
 tuner: $(B)/tuner_test
 	@$<
 
@@ -232,12 +213,10 @@ device-syms: $(CHECK)
 	@for p in $(DEVLIBS); do $(ADB) pull $$p $(B)/device/ >/dev/null || exit 1; done
 	@for l in $(STUBLIBS); do $(CHECK) -l $(B)/device/$$l.so $(PLATFORM)/lib/$$l.syms || exit 1; done
 
-DEVICE_APPS := hello bounce paint tilt keys pad fetch devinfo timer calc snake tuner view camera fonts \
-               gltests notes read
 $(B)/device_test: device_test.c check.h books.h | $(B)
-	$(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -D_GNU_SOURCE -o $@ $< -lpthread -lm
+	$(HOSTTEST) -D_GNU_SOURCE -o $@ $< -lpthread -lm
 device: $(B)/device_test
-	@for a in $(DEVICE_APPS); do $(MAKE) -s -C $(TOP)/apps/$$a >$(B)/$$a.log 2>&1 || { cat $(B)/$$a.log; exit 1; }; done
+	@$(MAKE) -s -C $(TOP) apps >/dev/null
 	@ADB=$(ADB) $< $(TOP) $(ONLY)
 
 # ---- apps
@@ -264,4 +243,4 @@ tamper: app-hello
 clean:
 	rm -rf $(B)
 
-.PHONY: check shared stubs objs runtime kat gfx font edit files net png tuner epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean
+.PHONY: check shared runtime kat gfx font edit files net png tuner epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean

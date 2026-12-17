@@ -62,8 +62,9 @@ row "the same, \`-j1\`, $abi only, GCC" "$all" "$hello -j1 ABIS=$abi TOOLCHAIN=g
 $all; $hello >/dev/null
 row "\`apps/hello\` after \`make clean\`, both ABIs" "$clean" "$hello"
 row "\`apps/hello\` after a change to \`main.c\`, both ABIs" "touch apps/hello/main.c" "$hello"
-row "all $apps apps from scratch, both ABIs, one after another" "rm -rf apps/*/build bin/obj" \
-    "for d in apps/*/; do make -s -C \$d || exit 1; done"
+row "all $apps apps from scratch, both ABIs: \`make apps\`" "rm -rf apps/*/build bin/obj" "make -s apps"
+row "\`make apps\` after a change to \`capk.h\`" "touch runtime/capk.h" "make -s apps"
+row "\`make apps\` with nothing to do" "" "make -s apps"
 
 b=apps/hello/build
 cat <<EOF

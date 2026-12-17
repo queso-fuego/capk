@@ -7,12 +7,7 @@ OUT      ?= build
 .DEFAULT_GOAL := apk
 include $(TOP)/mk/toolchain.mk
 
-# Build in parallel unless -j says otherwise (-j1: one step at a time), but not with `clean`
-# among several targets: it would delete files as the others make them.
-ifeq ($(filter -j% --jobserver%,$(MAKEFLAGS))$(filter clean,$(MAKECMDGOALS)),)
-MAKEFLAGS += -j$(shell nproc 2>/dev/null || echo 4)
-endif
-# `make install run log` still does those in the order given
+# `make install run log` does those in the order given, not side by side
 goals    := $(filter install run wrun stop log uninstall,$(MAKECMDGOALS))
 $(foreach g,$(goals),$(if $(before),$(eval $(g): | $(before)))$(eval before := $(g)))
 
@@ -113,7 +108,7 @@ $(OUT)/$(APP).apk: $(OUT)/$(APP).unsigned.apk $(T)/apksign $(KEY) $(CERT)
 
 # each rule makes only its own file: they run in parallel, and two must not write the same one
 $(addprefix $(T)/,axml arsc apkzip apksign stubgen mkdex): $(T)/%:
-	$(MAKE) -C $(TOP) bin/$*
+	$(MAKE) -C $(TOP) $@
 $(KEY):
 	$(MAKE) -C $(TOP) keys
 $(CERT): | $(KEY)

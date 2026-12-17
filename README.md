@@ -237,7 +237,9 @@ the matching `platform/lib/*.syms`; `make check` fails if a declaration has no s
     make                        # -> build/hello.apk
     make install run log        # needs adb paired to the phone (scripts/adb-pair.sh)
 
-An app builds in parallel, one job per processor; `make -j1` runs one step at a time. The
+`make apps` at the top builds every app, side by side, and `make apps/hello` just that one.
+
+Builds run in parallel, one job per processor; `make -j1` runs one step at a time. The
 runtime is compiled once, for all apps, into `bin/obj/`: `make clean` in an app keeps it, and
 `make clean` at the top removes it.
 
@@ -525,11 +527,12 @@ What the runtime offers, and an app that shows each:
 - **Light and dark**: `a->dark` says whether to draw dark. It follows the system's dark mode
   setting, and changes while the app runs, unless the app's override says otherwise:
   `capk_set_theme(a, a->theme + 1)` goes AUTO, LIGHT, DARK and keeps the choice in a file.
-  `capk_theme_button` draws the button for it. The runtime turns the status and navigation
-  bars' icons dark over a light theme and light over a dark one. Each app keeps two palettes
-  and picks one at the start of `app_draw`; `apps/hello` is the smallest example. Add `uiMode`
-  to the manifest's `configChanges`, as the apps do, so a change of the system's setting does
-  not restart the activity.
+  `capk_theme_button` draws the button for it, in the box `capk_theme_box` gives at the right of
+  a top bar, or any other. The runtime turns the status and navigation bars' icons dark over a
+  light theme and light over a dark one. Each app keeps two palettes and picks one at the start
+  of `app_draw`; `apps/hello` is the smallest example. Add `uiMode` to the manifest's
+  `configChanges`, as the apps do, so a change of the system's setting does not restart the
+  activity.
 - **The configuration**: `a->config` is an `AConfiguration` (`<android/configuration.h>`) of
   the configuration as it is now: orientation, size in dp, locale, dark mode. The runtime
   updates it when the configuration changes. `activity->assetManager` keeps the configuration

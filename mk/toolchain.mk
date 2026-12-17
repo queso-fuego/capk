@@ -1,11 +1,17 @@
 # capk target toolchain: compiler/linker flags, and what the apps share, per Android ABI:
 # link-time stub libraries and the compiled runtime.
-# Included by app.mk and tests/Makefile; the includer sets TOP.
+# Included by app.mk and the top and tests/ Makefiles; the includer sets TOP.
 API      ?= 31
 PLATFORM := $(TOP)/platform
 T        := $(TOP)/bin
 STUBROOT := $(T)/lib
 OBJROOT  ?= $(T)/obj
+
+# Build in parallel unless -j says otherwise (-j1: one step at a time), but not with `clean`
+# among several targets: it would delete files as the others make them.
+ifeq ($(filter -j% --jobserver%,$(MAKEFLAGS))$(filter clean,$(MAKECMDGOALS)),)
+MAKEFLAGS += -j$(shell nproc 2>/dev/null || echo 4)
+endif
 
 # Headers: capk's own (platform/include) first, then the compiler's freestanding ones
 # (stddef.h, stdarg.h, stdbool.h, float.h). Libraries: link-time stubs that stubgen
@@ -20,7 +26,7 @@ TRIPLE_arm64-v8a := aarch64-linux-android
 TRIPLE_x86_64    := x86_64-linux-android
 
 COMMON   := -std=c99 -O2 -fPIC -Wall -Wextra -Wpedantic -fvisibility=hidden -ffunction-sections \
-            -fdata-sections -nostdinc -isystem $(PLATFORM)/include -I$(TOP)/runtime
+            -fdata-sections $(NOLIBC) -isystem $(PLATFORM)/include -I$(TOP)/runtime
 LDCOMMON := -shared -nostdlib -Wl,-z,max-page-size=16384 -Wl,--gc-sections -Wl,--no-undefined \
             -Wl,--build-id=sha1 -Wl,-soname,libmain.so -s -Wl,--as-needed
 # arm64: atomic read-modify-writes inline, not calls to the __aarch64_* helpers in
@@ -29,11 +35,12 @@ ATOMICS   = $(if $(filter arm64-v8a,$(1)),-mno-outline-atomics)
 ifeq ($(TOOLCHAIN),clang)
 ACC      := clang
 ABIS     ?= $(ALL_ABIS)
-CLANG_INC := $(shell clang -print-resource-dir)/include
-acflags   = --target=$(TRIPLE_$(1))$(API) $(COMMON) $(call ATOMICS,$(1)) -isystem $(CLANG_INC)
+NOLIBC   := -nostdlibinc
+acflags   = --target=$(TRIPLE_$(1))$(API) $(COMMON) $(call ATOMICS,$(1))
 ALDFLAGS := -fuse-ld=lld $(LDCOMMON)
 else
 ACC      := gcc
+NOLIBC   := -nostdinc
 GCC_INC  := $(shell gcc -print-file-name=include)
 GCC_ABI  := $(patsubst aarch64,arm64-v8a,$(firstword $(subst -, ,$(shell gcc -dumpmachine))))
 ABIS     ?= $(GCC_ABI)
