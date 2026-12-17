@@ -39,13 +39,19 @@ Made by \`bench/run.sh\` on $(date +%Y-%m-%d), at $commit.
 - Machine: $(sed -n 's/^model name[^:]*: \(.*\)/\1, /p' /proc/cpuinfo | head -1)$jobs threads, $(awk '/^MemTotal/ { printf "%.0f", $2 / 1048576 }' /proc/meminfo) GiB RAM, $(uname -m), $(. /etc/os-release; echo "$PRETTY_NAME")
 - Compilers: $(clang --version | head -1); $(gcc --version | head -1)
 
-Time is the median wall clock of $runs runs, with the files already in the disk cache. Memory is the
-resident size of the largest single process, not the sum over parallel ones. Builds run $jobs jobs
-at once, the default here, except where \`-j1\` is given. "From scratch" compiles the runtime too,
-which is then kept for every app.
+Time is the median wall clock of $runs runs, with the files already in the disk cache. Builds run
+$jobs jobs at once, the default here, except where \`-j1\` is given. "From scratch" compiles the
+runtime too, which is then kept for every app.
 
-| build | time | peak memory |
-|---|---|---|
+Peak memory is given twice. "Private, largest process" is what the largest process, usually a
+compiler, allocates for itself: about the most that one more parallel job adds (most files need
+less). "All processes" is the whole build at its peak, with the compiler's program and library
+files too (over 200 MiB for clang, mapped from disk). It splits each shared page between the
+processes that map it (PSS), and programs outside the build take a share: a desktop's graphics
+drivers often use the same libLLVM.
+
+| build | time | private memory, largest process | memory, all processes |
+|---|---|---|---|
 EOF
 row "from a fresh clone to \`hello.apk\`: tools, signing key, stubs, app" \
     "$all bin keys" "$hello"
