@@ -138,11 +138,12 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
 - [x] **share**: serves a page on the Wi-Fi while it is open, so that a browser on a PC can
       download files from the phone and upload to it, with a code shown on the phone to get in.
       Shows a server: listening sockets and several clients at once.
-      Not done: a whole folder as one zip, its address as a QR code (see scan), https
+      Not done: a whole folder as one zip, https
+- [x] **scan**: reads QR codes and barcodes live, and opens or copies what they say; draws QR
+      codes too (`runtime/qr.c`), as share now does for its address. Shows work on the camera's
+      frames. Not done: the camera's light, for the dark; ITF, Data Matrix, PDF417
 
 Not made yet, the first ones first:
-- [ ] **scan**: reads QR codes and barcodes live, and opens or copies what they say; draws QR
-      codes too, which share can use for its address. Shows work on the camera's frames
 - [ ] **music**: plays MP3, FLAC and Ogg files, with a seek bar and a spectrum. Shows compressed
       audio decoded by Android's codecs (`AMediaExtractor` and `AMediaCodec` in `libmediandk`).
       At first only while it is open: playing on with the screen off takes a foreground service,

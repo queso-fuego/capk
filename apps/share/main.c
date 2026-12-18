@@ -1,6 +1,6 @@
 /* share: the phone's files in a browser on the same Wi-Fi, to download and to upload. While the
  * app is open it serves a page (server.c, on a thread of its own) at the address it shows, to
- * whoever types the code it shows. Below are the files on their way and the last ones that were.
+ * whoever types the code it shows; the address is there as a QR code too. Below are the files on their way and the last ones that were.
  * NEW CODE makes another code, and whoever was in is out. Leaving the app ends the server after
  * a few seconds, so that a glance elsewhere breaks nothing. */
 #include "capk.h"
@@ -28,6 +28,7 @@ static capk_app *app;
 static struct { char code[7], key[33]; } kept;      /* so that browsers stay in over a restart */
 static int here, allowed;               /* the app is open; it may see all files */
 static char url[40];                    /* "" while there is nothing to connect to */
+static capk_qr url_qr;                  /* the same, for another phone's camera */
 static char *page;
 static size_t page_size;
 static capk_font *font;
@@ -184,6 +185,7 @@ static void start(uint32_t addr)
     char ip[INET_ADDRSTRLEN];
     inet_ntop(AF_INET, &addr, ip, sizeof ip);
     snprintf(url, sizeof url, "http://%s:%d", ip, port);
+    capk_qr_make(&url_qr, url);
     LOGI("share: serving %s", url);
 }
 
@@ -311,13 +313,18 @@ static void draw_where(capk_app *a, capk_canvas *c, const palette *p)
         capk_box at = { w.x, w.y + capk_dp(a, 24), w.w, capk_dp(a, 44) };
         capk__ui_note(at, url);                     /* for the device test */
         capk_font_text(c, font, at.x, at.y, big, p->accent, url);
-        capk_font_cut(c, font, w.x, w.y + capk_dp(a, 78), w.w, px, p->soft, "and type this code");
+        capk_font_cut(c, font, w.x, w.y + capk_dp(a, 78), w.w - capk_dp(a, 116), px, p->soft,
+                      "and type this code");
         char code[8];
         snprintf(code, sizeof code, "%.3s %.3s", kept.code, kept.code + 3);
+        int side = capk_dp(a, 100);
+        capk_qr_draw(c, &url_qr, (capk_box){ w.x + w.w - side, w.y + capk_dp(a, 74), side, side });
         at.y = w.y + capk_dp(a, 100);
         at.h = capk_dp(a, 70);
+        at.w = w.w - side - px;
         capk__ui_note(at, code);
-        capk_font_text(c, font, at.x, at.y, capk_dp(a, 56), p->ink, code);
+        for (big = capk_dp(a, 56); big > px && capk_font_width(font, big, code) > at.w; ) big--;
+        capk_font_text(c, font, at.x, at.y, big, p->ink, code);
     }
     s = capk_text_fit(s, 1, button(a, 0).w - capk_dp(a, 8), allowed ? "NEW CODE" : "ALLOW FILES");
     capk_button(c, button(a, 0), s, p->key, p->ink, "NEW CODE");

@@ -719,7 +719,7 @@ static void test_rotation(void)
     static const char *const apps[] = { "hello", "bounce", "paint", "tilt", "keys", "pad",
                                          "fetch", "devinfo", "timer", "calc", "snake", "tuner",
                                          "view", "camera", "fonts", "gltests", "notes",
-                                         "read", "share" };
+                                         "read", "share", "scan" };
     char *was = out(NULL, "shell wm user-rotation");               /* "lock 0" or "free" */
     was[strcspn(was, "\r\n")] = 0;
     sh("shell wm user-rotation lock 0");
@@ -737,6 +737,8 @@ static void test_rotation(void)
             sh("shell pm grant org.capk.tuner android.permission.RECORD_AUDIO");
         if (!strcmp(apps[i], "camera") && !sh("install -r %s/apps/camera/build/camera.apk", top))
             sh("shell pm grant org.capk.camera " CAMERA);
+        if (!strcmp(apps[i], "scan") && !sh("install -r %s/apps/scan/build/scan.apk", top))
+            sh("shell pm grant org.capk.scan " CAMERA);
         if (start(apps[i], &s)) continue;
         int upright = !strcmp(apps[i], "tilt");
         printf(upright ? "kept upright " : "turned ");
@@ -2079,6 +2081,59 @@ static void test_share(void)
     finish();
 }
 
+/* scan: the camera's picture shows. MAKE draws the code of a typed address, also after a restart. A
+   screenshot of that, opened with the app as a gallery would, reads as the same address, with a
+   button to open it, and it stays there when the camera is back. No code is held before the camera:
+   scan_test has pictures of them. */
+#define SCAN_PNG "/storage/emulated/0/Pictures/capk-test-scan.png"
+static void test_scan(void)
+{
+    static const char address[] = "https://example.com/capk-test";
+    screen s;
+    sh("shell pm clear org.capk.scan");
+    if (!sh("install -r %s/apps/scan/build/scan.apk", top)) sh("shell pm grant org.capk.scan " CAMERA);
+    if (start("scan", &s)) return;
+    char *brand = out(NULL, "shell getprop ro.product.brand");
+    if (strncmp(brand, "waydroid", 8)) CHECK(wait_log(" on the screen", 5000), "no picture from the camera");
+    free(brand);
+    CHECK(!button(&s, "COPY", &(box){0}), "there is something to copy before any code");
+
+    box paste = {0};
+    NEED(press("MAKE") && !list(&s) && button(&s, "PASTE", &paste), "MAKE: no PASTE button");
+    tap(s.w / 2, paste.y - dp(&s, 40));                 /* the text's box: the keyboard comes up */
+    msleep(1000);
+    sh("shell input text %s", address);
+    msleep(500);
+    restart(&s);                                        /* without the keyboard, and with the text */
+    CHECK(button_now("PASTE"), "after a restart, not in MAKE any more");
+    sh("shell screencap -p " SCAN_PNG);
+    sh("shell content call --uri content://media --method scan_file --arg " SCAN_PNG);
+    char *row = out(NULL, "shell \"content query --uri content://media/external/images/media --projection _id "
+                    "--where \\\"_data='" SCAN_PNG "'\\\"\"");
+    char *id = strstr(row, "_id=");
+    NEED(id, "the screenshot is not in the media store: %.80s", row);
+    int number = id ? atoi(id + 4) : 0;
+    free(row);
+
+    sh("shell am force-stop org.capk.scan");
+    sh("logcat -c");
+    sh("shell am start -W -a android.intent.action.VIEW -d content://media/external/images/media/%d -t image/png "
+       "--grant-read-uri-permission -n org.capk.scan/android.app.NativeActivity", number);
+    NEED(wait_log("scan: read QR CODE, 29 bytes", 5000), "the screenshot's code is not read");
+    msleep(500);
+    CHECK(button_now(address), "it does not say %s", address);
+    CHECK(button_now("OPEN"), "no OPEN for an address");
+    NEED(press("COPY") && press("MAKE") && press("CLEAR") && press("PASTE") && press("SCAN"), "a button is missing");
+    msleep(500);
+    sh("logcat -c");
+    NEED(press("CAMERA"), "no CAMERA button beside a picture");
+    msleep(500);
+    CHECK(!button_now("CAMERA") && button_now(address), "back at the camera, %s is gone", address);
+    sh("shell rm -f " SCAN_PNG);
+    sh("shell content call --uri content://media --method scan_file --arg " SCAN_PNG);
+    finish();
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) { fprintf(stderr, "usage: device_test CAPK_TOP [APP...]\n"); return 2; }
@@ -2111,6 +2166,7 @@ int main(int argc, char **argv)
         { "snake", test_snake }, { "tuner", test_tuner }, { "view", test_view },
         { "camera", test_camera }, { "fonts", test_fonts }, { "gltests", test_gltests },
         { "notes", test_notes }, { "read", test_read }, { "share", test_share },
+        { "scan", test_scan },
         { "sound", test_sound }, { "rotation", test_rotation },
     };
     asked = argv + 2;

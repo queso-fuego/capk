@@ -177,7 +177,8 @@ was left.
 there. While it is open it shows an address and a six-digit code; the page at that address asks
 for the code, then lists the phone's folders, downloads files, and uploads those picked or
 dropped on it, with their progress on both screens. ALLOW FILES opens the Settings page that
-lets it see every file; without that, uploads still work, and only those show.
+lets it see every file; without that, uploads still work, and only those show. The address is also
+there as a QR code, for another phone.
 - The server is in C (`server.c`): one thread that serves any number of browsers at once with
   `poll`. Files go out with `sendfile`, by ranges too, so a video can be skipped through and a broken
   download taken up again. On a Pixel 8 over Wi-Fi, 400 MB went at about 145 MB/s each way.
@@ -190,6 +191,20 @@ lets it see every file; without that, uploads still work, and only those show.
   the server stops.
 
 ![share](docs/share.png)
+
+`apps/scan` reads QR codes and barcodes: the camera's picture, with the codes in it outlined, and
+what one of them says. OPEN hands an address to the browser (or a phone number, a place ...), COPY
+copies the text, or the password of a Wi-Fi code, and a tap on another code reads that one. MAKE
+draws the QR code of any text. A picture opened with the app, such as a screenshot, is read too.
+- It reads QR codes of every size, turned, tilted, mirrored or light on dark, and the barcodes
+  EAN-13, EAN-8, UPC-A, UPC-E, Code 128 and Code 39, several at once. It is all C, on a thread of
+  its own (`find.c`, `qrread.c`, `bars.c`); a picture with three codes took a Pixel 8 about 30 ms.
+- It opens nothing by itself: it shows the whole address first, and has an OPEN button only for
+  web, mail, phone, message and map addresses.
+- Not done: the light, other kinds (Data Matrix, Aztec, PDF417, ITF), Japanese in a QR code's own
+  mode for it, and joining the Wi-Fi network that a code names.
+
+![scan](docs/scan.png)
 
 Each app draws its own launcher icon in C (`icon.c`), at build time:
 
@@ -353,6 +368,10 @@ it, and delete the two overlay files.
   cookie, lists, ranges, uploads (cut short, refused, the same name twice), paths that try to get
   out of the shared folder, large files both ways among 40 silent connections, and 4000 requests
   with bytes changed
+- `tests/scan_test.c` checks `runtime/qr.c`'s QR codes against another encoder's, and runs
+  `apps/scan`'s reading under ASan/UBSan: codes of every size, damaged ones, and pictures drawn as a
+  camera would take them, turned, tilted, blurred, noisy and unevenly lit, with one code, three, or
+  none, where it must find none
 - `tests/epub_test.c` runs `apps/read`'s zip, XHTML, EPUB and page layout on books the test
   makes (`tests/books.h`), then on 745 damaged copies, which must be refused or read without a
   bad access. `epub_test -r FONT... -- BOOK...` reads books of yours and prints only counts
@@ -514,6 +533,9 @@ What the runtime offers, and an app that shows each:
     it.
   - `apps/camera` uses it all. An app that never starts a camera does not link
     `libcamera2ndk` or `libmediandk`.
+- **QR codes** (`runtime/qr.c`): `capk_qr_make(&qr, text)` makes the smallest one that holds the
+  text, and `capk_qr_draw(c, &qr, box)` draws it, black on white with its margin. `apps/share` and
+  `apps/scan` use them; reading them is in `apps/scan`.
 - **Surviving a restart**: Android stops apps in the background, process and all, and starts
   them again when the user comes back, expecting them to look as they did.
   - Put the state in one struct with no pointers in it, and call

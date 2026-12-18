@@ -290,6 +290,18 @@ const capk_canvas *capk_anim_frame(capk_anim *m);
 int  capk_anim_animated(const capk_anim *m);         /* 1 if it has more than one frame */
 void capk_anim_close(capk_anim *m);                   /* NULL is fine */
 
+/* QR codes (runtime/qr.c), drawn; apps/scan reads them. capk_qr_make puts text, UTF-8, into the
+   smallest code that holds it, with as much error correction as still fits: 0, or -1 if it is too
+   long: 2953 bytes, more if it is all digits (7089) or capitals, digits and $%*+-./: (4296).
+   capk_qr_draw draws it as large as whole pixels for its modules allow, in the middle of b,
+   black on white whatever the theme, with the white margin that scanners need: returns where. */
+typedef struct {
+    int size;                /* modules on each side: 21, 25 ... 177, or 0: no code */
+    uint8_t m[177 * 177];    /* size * size of them, row by row: 1 is dark */
+} capk_qr;
+int      capk_qr_make(capk_qr *q, const char *text);
+capk_box capk_qr_draw(capk_canvas *c, const capk_qr *q, capk_box b);
+
 /* the camera (runtime/camera.c, Android's camera2 NDK API). capk_camera_count lists the
    cameras, which needs no permission; capk_camera_facing says which way camera i looks.
    capk_camera_start(a, i, max_w, max_h) opens camera i for a live picture: frames no bigger
@@ -575,6 +587,22 @@ void capk__yuv_to_canvas(const capk__yuv *f, int turn, int mirror, capk_canvas *
 void capk__ui_note(capk_box b, const char *label);        /* ui.c: as a button, for the tests */
 void capk__ui_frame(void);                                /* ui.c: a frame starts */
 int  capk__ui_drawn(int i, capk_box *b, const char **label);  /* its i-th button, if any */
+/* qr.c, for apps/scan too: how a code of version 1..40 (17 + 4 * version modules on each side)
+   and level 0..3 (L M Q H) is laid out: its bytes, all of them, the blocks they are split into,
+   and the error correction bytes that end each block */
+typedef struct { int words, blocks, ecc; } capk__qr_plan;
+enum { CAPK__QR_FIXED = 2, CAPK__QR_WORDS = 3706 };       /* the most words, at version 40 */
+capk__qr_plan capk__qr_layout(int version, int level);
+/* the modules that are the same in every code of that version: CAPK__QR_FIXED, and 1 if dark; the
+   rest, 0, are for data */
+void     capk__qr_frame(uint8_t *m, int version);
+/* the next data module after *at (0 at first), in the order the bits go: its index in m, or -1 */
+int      capk__qr_next(const uint8_t *m, int size, int *at);
+int      capk__qr_mask(int mask, int x, int y);           /* 1: mask 0..7 turns this module over */
+/* the 15 bits that say the level and the mask, and where bit i of each of their 2 copies is */
+unsigned capk__qr_format_bits(int level, int mask);
+void     capk__qr_format_at(int size, int copy, int i, int *x, int *y);
+void     capk__qr_format(uint8_t *m, int size, unsigned bits);
 /* gl.c, set by capk_gl: capk.c draws through these (so an app without capk_gl links no GL) */
 typedef struct {
     int  (*frame)(capk_app *a, int ui);    /* ui: app_draw must run; 0 if nothing was drawn */
