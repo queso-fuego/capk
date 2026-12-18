@@ -25,12 +25,14 @@ int *__errno(void);
 #define EINVAL 22
 #define ENFILE 23
 #define EMFILE 24
+#define EFBIG 27
 #define ENOSPC 28
 #define ESPIPE 29
 #define EROFS 30
 #define EPIPE 32
 #define EDOM 33
 #define ERANGE 34
+#define ENAMETOOLONG 36
 #define ENOSYS 38
 #define EWOULDBLOCK EAGAIN
 #define EADDRINUSE 98
@@ -45,4 +47,5 @@ int *__errno(void);
 #define EHOSTUNREACH 113
 #define EALREADY 114
 #define EINPROGRESS 115
+#define EDQUOT 122
 #endif

@@ -5,6 +5,8 @@
 #   gfx       runtime/gfx.c on the host under ASan + UBSan
 #   edit      runtime/edit.c on the host under ASan + UBSan: touches, keys and the menu
 #   net       runtime/net.c on the host against a server on 127.0.0.1
+#   share     apps/share's server on 127.0.0.1 under ASan + UBSan: the code, ranges, uploads,
+#             many browsers at once, paths that try to leave the root, nonsense
 #   files     runtime/files.c on the host under ASan + UBSan (assets faked from a directory)
 #   epub      apps/read's zip, XHTML, EPUB and page layout under ASan + UBSan, on books made here
 #             and on damaged copies of them (needs the DejaVu fonts, as read does)
@@ -40,7 +42,7 @@ CHECK := $(B)/checkapk
 HAVE_CLANG := $(shell command -v clang)
 HAVE_GCC   := $(shell command -v gcc)
 
-check: kat gfx font edit files net png tuner epub read platform runtime $(APPS:%=app-%) tamper keygen
+check: kat gfx font edit files net share png tuner epub read platform runtime $(APPS:%=app-%) tamper keygen
 	@echo "all tests passed"
 
 keygen: $(CHECK) | shared
@@ -144,6 +146,11 @@ $(B)/net_test: net_test.c check.h $(TOP)/runtime/net.c $(TOP)/runtime/loop.c $(T
 net: $(B)/net_test
 	@$<
 
+$(B)/share_test: share_test.c check.h $(wildcard $(TOP)/apps/share/server.[ch]) | $(B)
+	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -I$(TOP)/apps/share -o $@ $(filter %.c,$^) -lpthread
+share: $(B)/share_test
+	@rm -rf $(B)/share && mkdir -p $(B)/share && $< $(B)/share
+
 $(B)/png_test: png_test.c $(TOP)/tools/png.c $(TOP)/tools/png.h | $(B)
 	$(HOSTTEST) $(ASAN) -I$(TOP)/tools -o $@ $(filter %.c,$^)
 png: $(B)/png_test
@@ -243,4 +250,4 @@ tamper: app-hello
 clean:
 	rm -rf $(B)
 
-.PHONY: check shared runtime kat gfx font edit files net png tuner epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean
+.PHONY: check shared runtime kat gfx font edit files net share png tuner epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean

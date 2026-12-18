@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -718,7 +719,7 @@ static void test_rotation(void)
     static const char *const apps[] = { "hello", "bounce", "paint", "tilt", "keys", "pad",
                                          "fetch", "devinfo", "timer", "calc", "snake", "tuner",
                                          "view", "camera", "fonts", "gltests", "notes",
-                                         "read" };
+                                         "read", "share" };
     char *was = out(NULL, "shell wm user-rotation");               /* "lock 0" or "free" */
     was[strcspn(was, "\r\n")] = 0;
     sh("shell wm user-rotation lock 0");
@@ -1977,6 +1978,107 @@ done:
     close(ls);
 }
 
+/* share's answer to a request for PATH, its body too: the status, or 0 if nobody answers. The
+   test is a browser on the device's network, which this computer must be on too. */
+static char web_ip[32], web_cookie[64];
+static int web_port;
+static int web(const char *method, const char *path, const void *body, size_t size, char *answer, size_t n)
+{
+    struct sockaddr_in sa = { 0 };
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((uint16_t)web_port);
+    inet_pton(AF_INET, web_ip, &sa.sin_addr);
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct timeval t = { 5, 0 };                    /* for connect too */
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &t, sizeof t);
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &t, sizeof t);
+    char head[512];
+    int k = snprintf(head, sizeof head, "%s %s HTTP/1.1\r\nCookie: %s\r\nContent-Length: %zu\r\n\r\n", method, path,
+                     web_cookie, size);
+    *answer = 0;
+    size_t got = 0;
+    if (!connect(fd, (struct sockaddr *)&sa, sizeof sa) && send(fd, head, (size_t)k, MSG_NOSIGNAL) == k) {
+        const char *p = body;
+        for (ssize_t w; size && (w = send(fd, p, size, MSG_NOSIGNAL)) > 0; p += w) size -= (size_t)w;
+        for (ssize_t r; got < n - 1 && (r = recv(fd, answer + got, n - 1 - got, 0)) > 0;) got += (size_t)r;
+        answer[got] = 0;
+    }
+    close(fd);
+    return strncmp(answer, "HTTP/1.1 ", 9) ? 0 : atoi(answer + 9);
+}
+
+/* the address and the code on share's screen */
+static int web_shown(const screen *s, char code[8])
+{
+    int found = 0;
+    for (int i = 0; i < s->n; i++) {
+        found |= sscanf(s->label[i], "http://%31[0-9.]:%d", web_ip, &web_port) == 2;
+        char a[4], b[4];
+        if (sscanf(s->label[i], "%3[0-9] %3[0-9]", a, b) == 2) { snprintf(code, 8, "%s%s", a, b); found |= 2; }
+    }
+    return found == 3;
+}
+
+/* share: the page and the code that it needs, a file up and down again, NEW CODE, a restart,
+   which keeps the code, and the end of it all once the app is left */
+static void test_share(void)
+{
+    screen s;
+    char code[8] = "", again[8] = "", answer[8192];
+    if (start("share", &s)) return;
+    if (!web_shown(&s, code)) { printf("(skipped: the device has no Wi-Fi) "); finish(); return; }
+    if (!web("GET", "/", "", 0, answer, sizeof answer)) {
+        printf("(skipped: %s cannot be reached from here) ", web_ip);
+        finish();
+        return;
+    }
+    shot before = take();
+    CHECK(strstr(answer, "<title>Share</title>") != NULL, "not the page: %.80s", answer);
+    CHECK(web("GET", "/list", "", 0, answer, sizeof answer) == 401, "a list without the code: %.40s", answer);
+    char wrong[8];
+    snprintf(wrong, sizeof wrong, "%s", code);
+    wrong[5] = wrong[5] == '0' ? '1' : '0';
+    CHECK(web("POST", "/login", wrong, 6, answer, sizeof answer) == 403, "a wrong code: %.40s", answer);
+    NEED(web("POST", "/login", code, 6, answer, sizeof answer) == 204 && strstr(answer, "Set-Cookie: "), "the code: %.40s", answer);
+    if (!stopped) sscanf(strstr(answer, "Set-Cookie: "), "Set-Cookie: %63[^;]", web_cookie);
+    CHECK(web("GET", "/list", "", 0, answer, sizeof answer) == 200 && strstr(answer, "\"name\":\"Download\""),
+          "no Download in the list: %.40s", answer);
+
+    /* a name that nobody has, and then has */
+    static const char file[] = "/storage/emulated/0/Download/capk-test-share";
+    sh("shell \"rm -f '%s.txt' '%s (1).txt'\"", file, file);
+    CHECK(web("PUT", "/files/Download/capk-test-share.txt", "up and down", 11, answer, sizeof answer) == 201, "the upload: %.40s", answer);
+    char *there = out(NULL, "shell cat %s.txt", file);
+    CHECK(!strcmp(there, "up and down"), "on the device: %.40s", there);
+    free(there);
+    CHECK(web("PUT", "/files/Download/capk-test-share.txt", "twice", 5, answer, sizeof answer) == 201
+          && strstr(answer, "capk-test-share (1).txt"), "the same name again: %s", answer);
+    CHECK(web("GET", "/files/Download/capk-test-share.txt", "", 0, answer, sizeof answer) == 200
+          && strstr(answer, "\r\n\r\nup and down"), "the download: %s", answer);
+    CHECK(web("GET", "/files/../../../etc/hosts", "", 0, answer, sizeof answer) == 404, "outside of it: %.40s", answer);
+    msleep(500);
+    shot after = take();
+    box key = {0};
+    NEED(button(&s, "NEW CODE", &key), "no NEW CODE button");
+    box below = { 0, key.y + key.h, s.w, s.h - s.bottom - key.y - key.h };     /* beside it on a wide screen */
+    if (s.w > s.h) below = (box){ s.w / 2, key.y, s.w / 2 - s.right, key.h };
+    CHECK(changed(&before, &after, below) > 0, "the files do not show");
+    free(before.px); free(after.px);
+
+    restart(&s);
+    CHECK(web_shown(&s, again) && !strcmp(code, again), "the code after the restart: %s, not %s", again, code);
+    CHECK(web("GET", "/list", "", 0, answer, sizeof answer) == 200, "the browser is still in: %.40s", answer);
+    NEED(press("NEW CODE"), "no NEW CODE button");
+    msleep(1000);
+    CHECK(!list(&s) && web_shown(&s, again) && strcmp(code, again), "NEW CODE: still %s", again);
+    CHECK(web("GET", "/list", "", 0, answer, sizeof answer) == 401, "the browser is out: %.40s", answer);
+    sh("shell input keyevent HOME");
+    msleep(10000);
+    CHECK(!web("GET", "/", "", 0, answer, sizeof answer), "it still serves after the app was left");
+    sh("shell \"rm -f '%s.txt' '%s (1).txt'\"", file, file);
+    finish();
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) { fprintf(stderr, "usage: device_test CAPK_TOP [APP...]\n"); return 2; }
@@ -2008,7 +2110,7 @@ int main(int argc, char **argv)
         { "devinfo", test_devinfo }, { "timer", test_timer }, { "calc", test_calc },
         { "snake", test_snake }, { "tuner", test_tuner }, { "view", test_view },
         { "camera", test_camera }, { "fonts", test_fonts }, { "gltests", test_gltests },
-        { "notes", test_notes }, { "read", test_read },
+        { "notes", test_notes }, { "read", test_read }, { "share", test_share },
         { "sound", test_sound }, { "rotation", test_rotation },
     };
     asked = argv + 2;

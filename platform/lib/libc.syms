@@ -37,6 +37,7 @@ fputs
 fread
 free
 freeaddrinfo
+freeifaddrs
 fseek
 fsync
 ftell
@@ -44,8 +45,10 @@ fwrite
 gai_strerror
 getaddrinfo
 getenv
+getifaddrs
 getpeername
 getpid
+getrandom
 getsockname
 getsockopt
 gettid
@@ -107,7 +110,9 @@ recvfrom
 remove
 rename
 rewind
+rmdir
 send
+sendfile
 sendto
 setsockopt
 shutdown
@@ -117,6 +122,7 @@ socket
 sprintf
 srand
 sscanf
+statx
 stderr object 8
 stdin object 8
 stdout object 8
@@ -155,7 +161,6 @@ timerfd_settime
 tolower
 toupper
 uname
-rmdir
 unlink
 usleep
 vfprintf

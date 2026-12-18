@@ -1,9 +1,11 @@
 /* Compiled by tests/Makefile for every toolchain and ABI: the limits and types that
  * platform/include defines by hand must agree with what the compiler knows of the target. */
 #include <dirent.h>
+#include <ifaddrs.h>
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/stat.h>
 #include <sys/timerfd.h>
 #include <sys/types.h>
 #include <sys/utsname.h>
@@ -128,6 +130,8 @@ SAME(offsetof(struct addrinfo, ai_addrlen), 16);
 SAME(offsetof(struct addrinfo, ai_canonname), 24);
 SAME(offsetof(struct addrinfo, ai_addr), 32);
 SAME(offsetof(struct addrinfo, ai_next), 40);
+SAME(sizeof(struct ifaddrs), 56);
+SAME(offsetof(struct ifaddrs, ifa_addr), 24);
 SAME(sizeof(struct pollfd), 8);
 SAME(sizeof(pthread_t), 8);
 SAME(sizeof(pthread_attr_t), 56);
@@ -138,3 +142,8 @@ int capk_probe;
 SAME(sizeof(struct utsname), 6 * 65);
 SAME(sizeof(struct itimerspec), 2 * sizeof(struct timespec));
 SAME(sizeof(struct timespec), 16);
+
+SAME(sizeof(struct statx), 256);
+SAME(offsetof(struct statx, stx_mode), 28);
+SAME(offsetof(struct statx, stx_size), 40);
+SAME(offsetof(struct statx, stx_mtime), 112);

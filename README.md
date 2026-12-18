@@ -173,6 +173,24 @@ was left.
 
 ![read](docs/read.png)
 
+`apps/share` puts the phone's files in a browser on the same Wi-Fi, with nothing to install
+there. While it is open it shows an address and a six-digit code; the page at that address asks
+for the code, then lists the phone's folders, downloads files, and uploads those picked or
+dropped on it, with their progress on both screens. ALLOW FILES opens the Settings page that
+lets it see every file; without that, uploads still work, and only those show.
+- The server is in C (`server.c`): one thread that serves any number of browsers at once with
+  `poll`. Files go out with `sendfile`, by ranges too, so a video can be skipped through and a broken
+  download taken up again. On a Pixel 8 over Wi-Fi, 400 MB went at about 145 MB/s each way.
+- An upload never replaces a file: the next one is `name (1).jpg`. It is hidden until it is whole.
+- NEW CODE shuts out everybody who was in. Five wrong codes in a row make everyone wait half a
+  minute. It listens on the Wi-Fi's (or the hotspot's) address only, not on the mobile network.
+- It is plain HTTP: someone who can listen in on the Wi-Fi can read what goes over it, the code
+  too. Use it on a network you trust.
+- It serves only while it is open: the screen stays on, and a few seconds after you leave the app
+  the server stops.
+
+![share](docs/share.png)
+
 Each app draws its own launcher icon in C (`icon.c`), at build time:
 
 ![the launcher icons](docs/icons.png)
@@ -331,6 +349,10 @@ it, and delete the two overlay files.
   127.0.0.1: headers, bodies with 0 bytes, 1 MiB in pieces, bad addresses, failures; and
   https through a fake TLS layer, including a connection cut instead of closed (the end only
   if Content-Length is all there)
+- `tests/share_test.c` runs `apps/share`'s server on the host under ASan/UBSan: the code and the
+  cookie, lists, ranges, uploads (cut short, refused, the same name twice), paths that try to get
+  out of the shared folder, large files both ways among 40 silent connections, and 4000 requests
+  with bytes changed
 - `tests/epub_test.c` runs `apps/read`'s zip, XHTML, EPUB and page layout on books the test
   makes (`tests/books.h`), then on 745 damaged copies, which must be refused or read without a
   bad access. `epub_test -r FONT... -- BOOK...` reads books of yours and prints only counts
@@ -357,7 +379,8 @@ On a device (Waydroid, or an unlocked phone), with `ANDROID_SERIAL` set:
 restart after its process is killed in the background (the state must come back); for fetch, a
 page from a server in the test, reached through `adb reverse`, and https: a self-signed
 certificate from `openssl s_server` must be refused, and, if the device reaches the internet,
-a redirect to https://example.com/ is fetched and wrong.host.badssl.com refused. It checks screenshots (did this
+a redirect to https://example.com/ is fetched and wrong.host.badssl.com refused. For share the test
+is the browser, so the device and this computer must be on the same network. It checks screenshots (did this
 part of the screen change, or stay the same) and the app's log, and keeps the screenshots, a
 quarter size, in `tests/build/shots/`. When something the rest of an app's test needs fails (a
 button is missing, say), it stops there, removes what it put on the device, and goes on to the

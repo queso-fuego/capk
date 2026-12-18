@@ -17,6 +17,7 @@
 #define F_GETFL 3
 #define F_SETFL 4
 #define FD_CLOEXEC 1
+#define AT_FDCWD (-100)
 int open(const char *path, int flags, ...);
 int fcntl(int fd, int cmd, ...);
 #endif
