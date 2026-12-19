@@ -481,6 +481,9 @@ static void *play(void *arg)
     }
     return NULL;
 }
+static int latency;
+int capk_audio_latency(void) { return latency; }
+void capk_audio_relaxed(int on) { CHECK(on, "a stream with low latency, which costs more"); }
 void capk_audio_stop(capk_app *a)
 {
     (void)a;
@@ -633,13 +636,34 @@ static void test_player(void)
     a = find(3, 29999, mark);
     CHECK(a > 0 && find(3, 0, a) == a + 1 && find(3, 29999, a + 1) == a + 30000, "the repeat has a gap");
 
+    /* quieter while something is said over it, with no click, and back */
+    player_play(NULL, song_file(4, 400000, 0), 4, 0, 1);
+    CHECK(until(at_100), "no sound");
+    mark = __atomic_load_n(&ntape, __ATOMIC_ACQUIRE);
+    player_quiet(1);
+    while (__atomic_load_n(&ntape, __ATOMIC_ACQUIRE) < mark + 6000) pump();
+    n = __atomic_load_n(&ntape, __ATOMIC_ACQUIRE) - 1;
+    CHECK(tape[n] > 0.12f && tape[n] < 0.16f, "quieter is %g of 0.5", (double)tape[n]);
+    player_quiet(0);
+    while (__atomic_load_n(&ntape, __ATOMIC_ACQUIRE) < n + 6000) pump();
+    to = __atomic_load_n(&ntape, __ATOMIC_ACQUIRE);
+    CHECK(tape[to - 1] > 0.5f, "it stays quiet: %g", (double)tape[to - 1]);
+    most = 0;
+    for (long i = mark + 1; i < to; i++) if (fabsf(tape[i] - tape[i - 1]) > most) most = fabsf(tape[i] - tape[i - 1]);
+    CHECK(most < 0.02f, "a click: a step of %g when it gets quieter", (double)most);
+
     /* other headphones, another rate */
     player_play(NULL, song_file(4, 400000, 0), 4, 0, 1);
     CHECK(until(at_100), "no sound");
     __atomic_store_n(&phone_rate, 44100, __ATOMIC_RELAXED);
     NEED(until(is_lost), "the new rate goes unnoticed");
     capk_audio_stop(NULL);
+    static float all[4096];
+    player_heard(all, 4096);
+    latency = 50;                                   /* at 44100 Hz 2205 samples */
     player_heard(x, 64);
+    latency = 0;
+    CHECK(!memcmp(x, all + 4096 - 2205 - 64, sizeof x), "the spectrum is not of what is heard");
     player_stop();
     for (int i = 0; i < 100; i++) pump();
     player_now(&st);

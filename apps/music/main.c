@@ -7,7 +7,6 @@
 #include "spectrum.h"
 #include "tags.h"
 #include <android/keycodes.h>
-#include <android/window.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -54,6 +53,9 @@ static capk_timer tick;                 /* while it plays */
 static int bars_up;                     /* the spectrum has not come to rest */
 static float moving = -1;               /* 0..1: where a finger holds the seek bar */
 
+static void on_tick(void *data);
+static void tell_song(void);
+
 /* ------------------------------------------------------------------ the cover */
 
 typedef struct { int id, fd, max, ok; capk_canvas img; } cover_job;
@@ -86,6 +88,7 @@ static void cover_done(void *data)
     if (now && j->id == now->id && j->max == cover_max) {
         capk_image_free(&cover);
         if (j->ok) { cover = j->img; LOGI("music: cover %dx%d", cover.w, cover.h); }
+        tell_song();
         capk_redraw(app);
     } else if (j->ok) {
         capk_image_free(&j->img);
@@ -165,7 +168,37 @@ static void save_state(void)
     capk_save(app, "music.state", &state, sizeof state);
 }
 
-static void on_tick(void *data);
+/* the status bar icon: two notes, white on clear */
+static const capk_canvas *status_icon(void)
+{
+    static uint32_t px[48 * 48];
+    static capk_canvas c = { px, 48, 48, 48 };
+    if (!px[40 * 48 + 12]) {
+        uint32_t on = RGB(255, 255, 255);
+        capk_circle(&c, 12, 38, 7, on);
+        capk_circle(&c, 36, 34, 7, on);
+        capk_rect(&c, 15, 9, 4, 30, on);
+        capk_rect(&c, 39, 5, 4, 30, on);
+        for (int i = 0; i < 8; i++) capk_line(&c, 15, 9 + i, 42, 5 + i, 1, on);
+    }
+    return &c;
+}
+
+/* the song and its cover, for the notification and the lock screen */
+static int told;                                /* 0: it has not heard of any */
+static void tell_song(void)
+{
+    static int64_t ms;
+    static const uint32_t *px;
+    const capk_canvas *c = now && cover_id == now->id && cover.px ? &cover : NULL;
+    if (!now || (told == now->id && ms == length && px == (c ? c->px : NULL))) return;
+    told = now->id;
+    ms = length;
+    px = c ? c->px : NULL;
+    capk_media_song(app, &(capk_song){ now->title, now->artist, now->album, length, c, status_icon() });
+}
+
+static void on_media(capk_app *a, int what, int64_t arg);
 
 static void run(int on)                         /* what the sound needs besides */
 {
@@ -173,13 +206,16 @@ static void run(int on)                         /* what the sound needs besides 
         capk_toast(app, "The phone gives no sound output now");
         on = 0;
     }
-    if (!on) player_run(app, 0);
-    if (on != playing) {
-        capk_audio_focus(app, on);
-        if (app->activity) ANativeActivity_setWindowFlags(app->activity, on ? AWINDOW_FLAG_KEEP_SCREEN_ON : 0,
-                                                          on ? 0 : AWINDOW_FLAG_KEEP_SCREEN_ON);
-        LOGI("music: %s at %lld ms", on ? "playing" : "held", (long long)now_ms);
+    if (on && capk_media(app, 1, now_ms, on_media)) {
+        capk_toast(app, "The phone lets no music play now");
+        on = 0;
     }
+    if (!on) {
+        player_run(app, 0);
+        capk_media(app, 0, now_ms, on_media);
+    }
+    if (on != playing) LOGI("music: %s at %lld ms", on ? "playing" : "held", (long long)now_ms);
+    if (on && !playing) told = 0;
     playing = on;
     capk_timer_start(&tick, 0, on_tick, NULL);
     capk_redraw(app);
@@ -218,6 +254,7 @@ static void seek(int64_t ms)
     coming = -1;
     now_ms = ms;
     if (fd >= 0) player_play(app, fd, now->id, ms, playing);
+    capk_media(app, playing, ms, on_media);
     capk_redraw(app);
 }
 
@@ -259,6 +296,19 @@ static void skip(int by)
     at = i;
     start(queue[i], 0, playing);
     save_state();
+}
+
+/* pressed in the notification, on the lock screen or on a headset; or another player starts */
+static void on_media(capk_app *a, int what, int64_t arg)
+{
+    LOGI("music: told %d", what);
+    if (what == CAPK_PLAY) { if (!playing) toggle(); }
+    else if (what == CAPK_PAUSE) { if (playing) toggle(); }
+    else if (what == CAPK_NEXT) skip(1);
+    else if (what == CAPK_PREVIOUS) skip(-1);
+    else if (what == CAPK_SEEK) seek(arg);
+    else if (what == CAPK_QUIET) player_quiet((int)arg);
+    capk_redraw(a);
 }
 
 static void pick(song *s)
@@ -304,6 +354,7 @@ static void follow(void)
         set_now(songs[st.id - 1], 0);
         at = place_of(now);
         LOGI("music: song %s follows", now->title);
+        capk_media(app, playing, 0, on_media);
         save_state();
     }
     now_ms = st.ms;
@@ -332,8 +383,10 @@ static void on_tick(void *data)
     int bars = kept.screen == PLAYER && (playing || bars_up) && app->resumed;
     (void)data;
     follow();
+    if (!app->resumed) want_cover(cover_max ? cover_max : 512);         /* else it is asked for when it is drawn */
+    tell_song();
     if (bars || now_ms / 1000 != shown) { shown = now_ms / 1000; capk_redraw(app); }
-    if (playing || bars) capk_timer_start(&tick, bars ? 33 : 100, on_tick, NULL);
+    if (playing || bars) capk_timer_start(&tick, bars ? 33 : app->resumed ? 100 : 250, on_tick, NULL);
 }
 
 static void set_shuffle(int on)
@@ -877,9 +930,8 @@ int app_input(capk_app *a, const AInputEvent *e)
 
 static void on_life(int resumed)
 {
-    if (!resumed) {                             /* it plays only while it is open */
+    if (!resumed) {                             /* it plays on, and the spectrum rests */
         follow();
-        if (playing) run(0);
         save_state();
         return;
     }
@@ -908,8 +960,6 @@ void app_init(capk_app *a)
         if (state.repeat < 0 || state.repeat > ONE) state.repeat = OFF;
         library_load(a);
         on_library(a);
-    } else if (playing) {                       /* a second activity, or the first one anew */
-        run(0);
     }
     int restored = capk_keep(a, &kept, sizeof kept);
     capk_on_lifecycle(on_life);

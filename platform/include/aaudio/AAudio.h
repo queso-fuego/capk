@@ -2,6 +2,7 @@
 #define _CAPK_AAUDIO_AAUDIO_H
 /* AAudio (libaaudio.so, API 26): low-latency audio streams. Values as in the NDK's AAudio.h. */
 #include <stdint.h>
+#include <time.h>
 typedef int32_t aaudio_result_t;
 typedef int32_t aaudio_direction_t;
 typedef int32_t aaudio_format_t;
@@ -90,6 +91,8 @@ aaudio_result_t AAudioStream_setBufferSizeInFrames(AAudioStream *s, int32_t fram
 int32_t AAudioStream_getBufferSizeInFrames(AAudioStream *s);
 int32_t AAudioStream_getBufferCapacityInFrames(AAudioStream *s);
 int32_t AAudioStream_getFramesPerBurst(AAudioStream *s);
+int64_t AAudioStream_getFramesWritten(AAudioStream *s);
+aaudio_result_t AAudioStream_getTimestamp(AAudioStream *s, clockid_t clock, int64_t *frame, int64_t *ns);
 int32_t AAudioStream_getXRunCount(AAudioStream *s);
 int32_t AAudioStream_getSampleRate(AAudioStream *s);
 int32_t AAudioStream_getChannelCount(AAudioStream *s);

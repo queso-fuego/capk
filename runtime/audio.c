@@ -1,5 +1,6 @@
 /* capk audio: an AAudio output stream (capk_audio_start) and an input stream
- * (capk_audio_record), each of interleaved floats, running while the activity is resumed.
+ * (capk_audio_record), each of interleaved floats, running while the activity is resumed; the
+ * output also in the background, if capk_media says so.
  * AAudio runs the callbacks on its own thread. After a device change (headphones unplugged,
  * say) the error callback asks the main thread, through a pipe on its ALooper, to close and
  * reopen the stream: a stream must not be closed from its own callback. */
@@ -31,6 +32,7 @@ static line out = { .name = "audio", .direction = AAUDIO_DIRECTION_OUTPUT };
 static line in = { .name = "record", .direction = AAUDIO_DIRECTION_INPUT };
 static capk_app *app;
 static int resumed;
+static int relaxed;                 /* capk_audio_relaxed: output without low latency */
 static int reopen_pipe[2] = {-1, -1};
 
 static aaudio_data_callback_result_t on_data(AAudioStream *s, void *user, void *data,
@@ -45,7 +47,7 @@ static aaudio_data_callback_result_t on_data(AAudioStream *s, void *user, void *
      * bursts would be safe everywhere but cost latency where the burst is not the mixer's
      * period: Waydroid's mixer takes 1024 frames, a burst is 960, and 1080 is enough. */
     int32_t x = AAudioStream_getXRunCount(s);
-    if (x > l->xruns) {
+    if (x > l->xruns && !relaxed) {
         l->xruns = x;
         int32_t size = AAudioStream_getBufferSizeInFrames(s) + l->grow_step;
         if (size <= AAudioStream_getBufferCapacityInFrames(s))
@@ -79,7 +81,8 @@ static aaudio_result_t try_open(line *l, int channels, aaudio_input_preset_t pre
     AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_FLOAT);
     AAudioStreamBuilder_setChannelCount(b, channels);
     AAudioStreamBuilder_setSharingMode(b, AAUDIO_SHARING_MODE_SHARED);
-    AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+    AAudioStreamBuilder_setPerformanceMode(b, relaxed && l == &out ? AAUDIO_PERFORMANCE_MODE_NONE
+                                                                   : AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
     if (l->direction == AAUDIO_DIRECTION_OUTPUT) {
         AAudioStreamBuilder_setUsage(b, AAUDIO_USAGE_MEDIA);
         AAudioStreamBuilder_setContentType(b, AAUDIO_CONTENT_TYPE_MUSIC);
@@ -121,7 +124,7 @@ static int open_stream(line *l, int channels)
     if (l->direction == AAUDIO_DIRECTION_OUTPUT) {
         l->xruns = AAudioStream_getXRunCount(l->stream);
         l->grow_step = burst >= 8 ? burst / 8 : 1;
-        if (burst > 0) AAudioStream_setBufferSizeInFrames(l->stream, burst);
+        if (burst > 0 && !relaxed) AAudioStream_setBufferSizeInFrames(l->stream, burst);
     }
     LOGI("%s: %d Hz, %d channels, burst %d, buffer %d frames, %s", l->name, l->rate, channels,
          burst, AAudioStream_getBufferSizeInFrames(l->stream),
@@ -134,8 +137,10 @@ static int open_stream(line *l, int channels)
 static void apply(line *l)
 {
     if (!l->stream) return;
-    int run = l->wanted && resumed;
-    if (!run && AAudioStream_getState(l->stream) == AAUDIO_STREAM_STATE_STARTED)
+    int run = l->wanted && (resumed || (capk__background && l == &out));
+    aaudio_stream_state_t st = AAudioStream_getState(l->stream);
+    if (run && (st == AAUDIO_STREAM_STATE_STARTING || st == AAUDIO_STREAM_STATE_STARTED)) return;
+    if (!run && st == AAUDIO_STREAM_STATE_STARTED)
         LOGI("%s: stopping, buffer %d frames after %d %s", l->name,
              AAudioStream_getBufferSizeInFrames(l->stream), AAudioStream_getXRunCount(l->stream),
              l->direction == AAUDIO_DIRECTION_OUTPUT ? "underruns" : "overruns");
@@ -187,6 +192,8 @@ static int setup(capk_app *a)
     return 0;
 }
 
+void capk_audio_relaxed(int on) { relaxed = on; }
+
 int capk_audio_start(capk_app *a, int channels, capk_audio_fill *fill, void *user)
 {
     capk_audio_stop(a);
@@ -197,6 +204,17 @@ int capk_audio_start(capk_app *a, int channels, capk_audio_fill *fill, void *use
     out.wanted = 1;
     apply(&out);
     return out.rate;
+}
+
+int capk_audio_latency(void)
+{
+    int64_t frame, ns;
+    if (!out.stream || AAudioStream_getTimestamp(out.stream, CLOCK_MONOTONIC, &frame, &ns) != AAUDIO_OK) return 0;
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    double gone = (double)((int64_t)t.tv_sec * 1000000000 + t.tv_nsec - ns) / 1e6;      /* since that frame was heard */
+    double ms = (double)(AAudioStream_getFramesWritten(out.stream) - frame) * 1000 / out.rate - gone;
+    return ms > 0 && ms < 2000 ? (int)ms : 0;
 }
 
 void capk_audio_stop(capk_app *a)

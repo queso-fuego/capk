@@ -23,8 +23,9 @@ void player_stop(void);                 /* none */
 /* sound on (1) or held (0); a little after it is held, the phone's audio stream is closed. -1:
    there is no stream, and it is held. */
 int  player_run(capk_app *a, int on);
+void player_quiet(int on);              /* play more quietly, while something else is said */
 void player_now(player_state *st);
-/* the newest n samples that went out, at most PLAYER_HEARD, in mono, the oldest first: their
+/* the n samples that were heard last, at most PLAYER_HEARD, in mono, the oldest first: their
    rate, or 0 if there are none yet */
 #define PLAYER_HEARD 4096
 int  player_heard(float *out, int n);

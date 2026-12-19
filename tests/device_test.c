@@ -1618,6 +1618,30 @@ static double top_bar(const screen *s)
 /* Tones of 1 kHz, a few seconds each and the last one a minute, in a folder of their own that is removed at the end. The
    phone's sound is off meanwhile, and its owner's music is neither played nor changed. */
 #define SONGS "/storage/emulated/0/Music/capk-test"
+
+/* what the app's media session says: 3 playing, 2 held, 0: there is none */
+static int media_state(void)
+{
+    char *d = out(NULL, "shell dumpsys media_session");
+    char *p = strstr(d, "org.capk.music/capk"), *at = p ? strstr(p, "state=PlaybackState {state=") : NULL;
+    int st = 0;
+    if (at) {                                   /* "state=3", or "state=PLAYING(3)" */
+        at += strlen("state=PlaybackState {state=");
+        at += strcspn(at, "0123456789");
+        st = atoi(at);
+    }
+    free(d);
+    return st;
+}
+static int open_again(void)
+{
+    sh("logcat -c");
+    sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
+       "-n org.capk.music/android.app.NativeActivity");
+    msleep(1000);
+    return media_state() == 3;
+}
+
 static void test_music(void)
 {
     static const struct { const char *end, *codec; } kinds[] = {        /* Android's FLAC files come decoded: "raw" */
@@ -1686,13 +1710,37 @@ static void test_music(void)
     NEED(press("SHUFFLE") && wait_log("music: shuffle ", 2000) && press("SHUFFLE"), "no SHUFFLE");
     CHECK(log_has("shuffle on") && log_has("shuffle off"), "SHUFFLE does not go on and off");
 
-    /* left, it is silent; back, killed or not, it is where it was */
+    /* left, it plays on, and the buttons of the system's player work; closed and opened again too */
     sh("logcat -c");
+    NEED(press("LIST") && press_row("capk-test opus") && button_now("PAUSE"), "the long song does not play");
     sh("shell input keyevent HOME");
-    CHECK(wait_log("music: held at ", 3000) || log_has("music: the end"), "it plays on when left");
-    sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
-       "-n org.capk.music/android.app.NativeActivity");
-    msleep(800);
+    msleep(1500);
+    CHECK(media_state() == 3 && !log_has("music: held"), "it does not play on when left");
+    sh("shell cmd media_session dispatch pause");
+    CHECK(wait_log("music: held at ", 2000) && media_state() == 2, "the system's PAUSE does not hold it");
+    sh("logcat -c");
+    sh("shell cmd media_session dispatch play");
+    CHECK(wait_log("music: playing at ", 2000) && media_state() == 3, "the system's PLAY does not play it");
+    sh("shell cmd media_session dispatch previous");
+    CHECK(wait_log("music: to 0 ms", 2000) || log_has("music: song "), "the system's PREVIOUS does nothing");
+    NEED(open_again() && button_now("PAUSE"), "opened again, it does not play");
+    press("LIST");
+    sh("shell input keyevent BACK");
+    msleep(1500);
+    CHECK(media_state() == 3, "it does not play on when closed");
+    NEED(open_again() && !log_has("music: held"), "opened again after Back, it does not play");
+
+    /* stopped, the service is gone, so that Android may kill it; started again, it is where it was */
+    sh("shell cmd media_session dispatch stop");
+    CHECK(wait_log("media: over", 2000) && !media_state(), "the system's STOP does not end it");
+    char *left = out(NULL, "shell dumpsys activity services org.capk.music");
+    CHECK(!strstr(left, "capk.Play"), "the service stays after STOP");
+    free(left);
+    if (!button_now("LIST")) {                          /* the small player under the list */
+        NEED(!list(&s), "no screen");
+        sh("shell input tap %d %d", s.w / 4, s.h - s.bottom - dp(&s, 30));
+        msleep(500);
+    }
     NEED(!restart(&s) && button(&s, "PLAY", &b) && button(&s, "LIST", &b), "a restart loses the player");
     sh("logcat -c");
     NEED(press("PLAY") && wait_log("music: song capk-test ", 3000) && wait_log(" Hz, 1 channels", 3000), "a restart loses the song");

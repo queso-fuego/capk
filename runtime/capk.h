@@ -353,7 +353,7 @@ int   capk_keep(capk_app *a, void *state, size_t size);
 
 /* audio (runtime/audio.c): one AAudio output stream of interleaved float samples, low
    latency. It plays while the activity is resumed (stopped on pause, started again on
-   resume) and is reopened if the output device changes. fill() must write frames * channels
+   resume; but see capk_media, below) and is reopened if the output device changes. fill() must write frames * channels
    samples; it runs on AAudio's real-time thread, not the main thread, so it must not block,
    allocate or log, and it should share state with the main thread through atomics only.
    rate is the stream's sample rate, which can change when the stream is reopened.
@@ -362,6 +362,12 @@ int   capk_keep(capk_app *a, void *state, size_t size);
 typedef void capk_audio_fill(void *user, float *out, int frames, int channels, int rate);
 int  capk_audio_start(capk_app *a, int channels, capk_audio_fill *fill, void *user);
 void capk_audio_stop(capk_app *a);
+/* For sound that nobody waits for, such as a song's: called with 1 before capk_audio_start, the
+   stream is opened without low latency, with a delay of some 150 ms. fill() is then called far
+   less often, for more frames at a time, and the processor can sleep in between. */
+void capk_audio_relaxed(int on);
+/* how long it takes until what fill() wrote last is heard, in ms; 0: not known (yet) */
+int  capk_audio_latency(void);
 
 /* recording: an AAudio input stream, the same way. take() gets frames * channels samples
    from the microphone, on AAudio's thread, with the same rules as fill(). It needs
@@ -398,6 +404,38 @@ void capk_decode_close(capk_decoder *d);              /* NULL is fine */
 /* Ask the phone's other players to pause (on 1), as a player does when it starts; 0 when it
    stops. 0, or -1 if Android says no, as it does during a call. (runtime/jni.c) */
 int  capk_audio_focus(capk_app *a, int on);
+
+/* Playing on in the background and with the screen off (runtime/jni.c, play.c). Call
+   capk_media(a, 1, ms, fn) when the app starts to play, at ms in the song, and capk_media(a, 0,
+   ms, fn) when it holds; again when it moves in the song. -1: it must not play now, as during a
+   call. capk_audio_start's stream then goes on when the activity pauses, and also after Back
+   closed it (a->activity is NULL then). The system shows a notification with buttons and a bar
+   to seek in, and the song: tell it which with capk_media_song, after each start and when it
+   changes. fn gets what is pressed there or on a headset. It is also told to hold (CAPK_PAUSE)
+   when another player starts, when headphones are unplugged, and for a call, after which
+   CAPK_PLAY follows; capk_audio_focus is not needed. The notification goes when it is held for
+   ten minutes, swiped off the recents while held, or with capk_media_stop.
+   Needs PLAY := 1 in the app's Makefile, which adds the classes capk.Play, capk.Keys and
+   capk.Noisy to the APK (tools/mkdex.c), and in the manifest the permissions FOREGROUND_SERVICE,
+   FOREGROUND_SERVICE_MEDIA_PLAYBACK and WAKE_LOCK (android.permission.*), android:hasCode="true"
+   and, inside <application>,
+   <service android:name="capk.Play" android:exported="false"
+            android:foregroundServiceType="mediaPlayback"/>. */
+enum {
+    CAPK_PLAY, CAPK_PAUSE, CAPK_NEXT, CAPK_PREVIOUS,
+    CAPK_SEEK,               /* to arg ms */
+    CAPK_QUIET               /* arg 1: something short is said over it, such as directions; 0: it is over */
+};
+typedef void capk_media_fn(capk_app *a, int what, int64_t arg);
+typedef struct {
+    const char *title, *artist, *album;     /* NULL: not known */
+    int64_t length;                         /* ms; 0: not known */
+    const capk_canvas *cover;               /* NULL: none */
+    const capk_canvas *icon;                /* for the status bar, as in capk_notice */
+} capk_song;
+int  capk_media(capk_app *a, int playing, int64_t ms, capk_media_fn *fn);
+void capk_media_song(capk_app *a, const capk_song *s);       /* the one capk_media is about */
+void capk_media_stop(capk_app *a);
 
 /* sensors (runtime/sensor.c): fn gets every event of sensor TYPE (ASENSOR_TYPE_*, see
    <android/sensor.h>; e.g. e->u.vector.x), about every period_us microseconds, on the main
@@ -575,6 +613,11 @@ int   capk_opened_file(capk_app *a, char *name, size_t size);
 /* internal */
 const char *capk__data_dir(void);                         /* internalDataPath, kept */
 void capk__wake(void *env, void *context);                /* from wake.c: the alarm came */
+extern int capk__background;                              /* jni.c: capk_media keeps the sound going */
+void capk__media_event(int what, int64_t arg);            /* from play.c, these four */
+void capk__media_focus(int change);
+void capk__media_service(void *env, void *service, void *intent);
+void capk__media_stop(int unless_playing);
 int  capk__adopt(void *env, void *context, char *dir, size_t size);   /* jni.c: no activity yet */
 void capk__typed(capk_app *a);                /* jni.c: what the on-screen keyboard typed */
 /* edit.c, for jni.c: what the keyboard sees of the text, and what it made of that */

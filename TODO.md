@@ -145,12 +145,12 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
 - [x] **music**: plays MP3, FLAC, Ogg, M4A and WAV files, one after another without a gap, with
       covers, a seek bar and a spectrum. Shows compressed audio decoded by Android's codecs
       (`capk_decode_open`, on `AMediaExtractor` and `AMediaCodec`).
-      Not done: a search, playlists, pausing when another player starts (its listener is a
-      Java interface)
+      Done since: it plays on in the background and with the screen off, with the system's
+      player in the notifications and on the lock screen, and makes way for calls and other
+      players (`capk_media`, with three classes from `tools/mkdex.c`, `PLAY := 1`).
+      Not done: a search, playlists
 
 Not made yet, the first ones first:
-- [ ] **music in the background**: playing on with the screen off takes a foreground service,
-      which is one more class for `tools/mkdex.c`, and a notification with its buttons
 - [ ] **recorder**: voice memos, with a waveform to scrub and trim. Shows the microphone to a
       file and back
 - [ ] **compass**: a compass and a spirit level, and the air pressure where there is a sensor for

@@ -13,9 +13,12 @@ $(foreach g,$(goals),$(if $(before),$(eval $(g): | $(before)))$(eval before := $
 
 # WAKE := 1: an alarm can start the app again after Android killed it (capk_wake_at in capk.h).
 # The APK then has a classes.dex, with the one class that loads libmain.so for the broadcast.
+# PLAY := 1: it plays on in the background (capk_media in capk.h), with three classes of its own.
 WAKE     ?=
-DEX      := $(if $(WAKE),$(OUT)/classes.dex)
-RUNTIME  += $(if $(WAKE),wake.c)
+PLAY     ?=
+CLASSES  := $(if $(WAKE),wake) $(if $(PLAY),play)
+DEX      := $(if $(strip $(CLASSES)),$(OUT)/classes.dex)
+RUNTIME  += $(CLASSES:%=%.c)
 vpath %.c $(sort $(dir $(SRCS)))
 
 # Every file under the app's assets/ goes into the APK at the same path (no dotfiles; names
@@ -62,8 +65,8 @@ $(foreach a,$(ABIS),$(eval $(call abi_rules,$(a))))
 $(OUT)/AndroidManifest.bin: AndroidManifest.xml $(T)/axml $(ARSC) | $(OUT)
 	$(T)/axml $(if $(ARSC),-r $(OUT)/res.ids) $< $@
 
-$(OUT)/classes.dex: $(T)/mkdex | $(OUT)
-	$< $@
+$(OUT)/classes.dex: $(T)/mkdex Makefile | $(OUT)
+	$< $@ $(CLASSES)
 
 # icon: 432 px is 108dp at xxxhdpi, the largest density; Android scales it down
 $(OUT)/mkicon: icon.c $(TOP)/tools/mkicon.c $(ICONOBJS) $(TOP)/tools/png.h $(TOP)/runtime/capk.h | $(OUT)

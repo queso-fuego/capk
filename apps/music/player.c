@@ -22,11 +22,13 @@ static uint64_t written, played;        /* frames ever: the decoding thread's, t
 static uint64_t skip_to;                /* the decoding thread's: frames before this are not played */
 static int ring_rate, out_rate;         /* the rate the ring is at; and that of the stream */
 static int running;                     /* the main thread's */
+static int quiet;                       /* the main thread's too */
 static unsigned wanted, ready;          /* the turn of the last song asked for, and of what is in the ring: the
                                            old sound is not heard while a new one opens */
 
-/* what went out, in mono, for the spectrum */
-static float heard[2 * PLAYER_HEARD];
+/* what went out, in mono, for the spectrum: a while of it, since it is heard only later */
+#define HEARD 32768                     /* a power of two */
+static float heard[HEARD];
 static uint32_t nheard;
 
 /* ------------------------------------------------------------------ the audio thread */
@@ -40,11 +42,13 @@ static void fill(void *user, float *out, int frames, int channels, int rate)
     uint64_t r = played, w = GET(&written), skip = GET(&skip_to);       /* after ready, which is set after them */
     int broken = skip > r;              /* the sound does not go on from what was last played */
     if (broken) r = skip;
+    float top = GET(&quiet) ? 0.25f : 1;
     float step = 100.0f / (float)rate, fade = 1 - 400.0f / (float)rate;     /* 10 ms up or down; off goes in 2.5 ms */
     uint32_t h = nheard;
     for (int i = 0; i < frames; i++, out += channels) {
         float x[2] = { 0, 0 };
-        gain = on ? (gain + step < 1 ? gain + step : 1) : (gain - step > 0 ? gain - step : 0);
+        float to = on ? top : 0;
+        gain = gain < to ? (gain + step < to ? gain + step : to) : (gain - step > to ? gain - step : to);
         if (on || gain > 0) {
             int none = r >= w;
             if (none != dry) { dry = none; broken = 1; }
@@ -64,7 +68,7 @@ static void fill(void *user, float *out, int frames, int channels, int rate)
         broken = 0;
         for (int k = 0; k < channels; k++) out[k] = channels == 1 ? (x[0] + x[1]) / 2 : k < 2 ? x[k] : 0;
         float mono = (x[0] + x[1]) / 2;
-        __atomic_store(&heard[h++ % (2 * PLAYER_HEARD)], &mono, __ATOMIC_RELAXED);
+        __atomic_store(&heard[h++ % HEARD], &mono, __ATOMIC_RELAXED);
     }
     PUT(&nheard, h);
     PUT(&played, r);
@@ -196,6 +200,7 @@ int player_run(capk_app *a, int on)
     app = a;
     if (on) {
         capk_timer_stop(&closing);
+        capk_audio_relaxed(1);
         if (!stream && (stream = capk_audio_start(a, 2, fill, NULL)) <= 0) { stream = 0; return -1; }
     } else if (stream) {
         capk_timer_start(&closing, 500, on_closing, NULL);
@@ -204,6 +209,8 @@ int player_run(capk_app *a, int on)
     if (on && requests[0] >= 0) send((request){ .kind = WAKE, .fd = -1 });
     return 0;
 }
+
+void player_quiet(int on) { PUT(&quiet, on); }
 
 void player_play(capk_app *a, int fd, int id, int64_t ms, int on)
 {
@@ -234,10 +241,12 @@ void player_now(player_state *st)
 
 int player_heard(float *out, int n)
 {
-    uint32_t h = GET(&nheard);
     int rate = GET(&out_rate);
     if (!rate) return 0;
+    int64_t late = (int64_t)capk_audio_latency() * rate / 1000;
+    if (late > HEARD - 2 * PLAYER_HEARD) late = HEARD - 2 * PLAYER_HEARD;   /* what is older is written over */
+    uint32_t h = GET(&nheard) - (uint32_t)late;
     for (int i = 0; i < n; i++)
-        __atomic_load(&heard[(h - (uint32_t)n + (uint32_t)i) % (2 * PLAYER_HEARD)], &out[i], __ATOMIC_RELAXED);
+        __atomic_load(&heard[(h - (uint32_t)n + (uint32_t)i) % HEARD], &out[i], __ATOMIC_RELAXED);
     return rate;
 }

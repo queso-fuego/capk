@@ -7,7 +7,7 @@ whose code is one C shared library. Every APK step is a small C program:
 |---|---|
 | `tools/axml.c` | aapt2's manifest compilation (text XML -> Android binary XML) |
 | `tools/arsc.c` | aapt2's resource table (`resources.arsc`), for the launcher icon |
-| `tools/mkdex.c` | javac and d8, for the one class an app can need (see "Waking the app" below) |
+| `tools/mkdex.c` | javac and d8, for the few classes an app can need (see "Waking the app" and "Playing in the background" below) |
 | `tools/mkicon.c` (+ `png.c`) | an image editor: draws the launcher icon with capk's renderer and saves a PNG |
 | `tools/apkzip.c` | zip + zipalign (stored entries, `.so` 16 KiB-aligned) |
 | `tools/apksign.c` (+ `sha256.c`, `rsa.c`) | apksigner (APK Signature Scheme v2, own SHA-256 and RSA) |
@@ -209,17 +209,20 @@ draws the QR code of any text. A picture opened with the app, such as a screensh
 `apps/music` plays the MP3, FLAC, Ogg Vorbis, Opus, M4A and WAV files on the phone. The list is by
 title, artist or album; the song that plays has its cover, a spectrum, a bar to move in it, and
 SHUFFLE and REPEAT. The next song follows without a gap. A song opened from another app, such as
-Files, plays too, and a headset's or a keyboard's keys work.
+Files, plays too, and a headset's or a keyboard's keys work. It plays on when you leave the app,
+close it or turn the screen off, with the system's own player (cover, buttons and a seek bar) in
+the notifications and on the lock screen.
 - Android's codecs decode (`capk_decode_open`). One thread decodes ahead into a ring of 0.7
   seconds of sound that the audio callback plays from, with no locks (`player.c`); a pause or a jump
   fades within a few milliseconds, so that it does not click.
 - The tags and covers are read in C (`tags.c`), and kept in a file with the size and date of each
   song's, so that only new files are read at the next start.
 - It asks for access to music only (`READ_MEDIA_AUDIO`). When it starts to play, other players
-  pause (`capk_audio_focus`).
-- Not done: playing on in the background or with the screen off, which takes a foreground service
-  (while it plays, the screen stays on); pausing when another player starts; a search and
-  playlists; titles in scripts that the phone's Roboto font lacks, such as Japanese.
+  pause, and it pauses for them, for a call (and goes on after it) and when headphones are
+  unplugged; it gets quieter while directions are spoken (`capk_media`).
+- Held for ten minutes, or swiped off the recents while held, it lets go of the notification.
+- Not done: a search and playlists; starting from a headset's key when the app is not running;
+  titles in scripts that the phone's Roboto font lacks, such as Japanese.
 
 ![music](docs/music.png)
 
@@ -560,8 +563,20 @@ What the runtime offers, and an app that shows each:
   FLAC, Ogg, M4A or WAV file, and `capk_decode_read` gives it as floats at that rate, the one that
   `capk_audio_start` returned: Android's codec decodes, and capk resamples and mixes the channels.
   `capk_decode_seek` goes to a millisecond, `capk_decode_about` says what the file is. It blocks, so
-  it belongs on a thread of the app's, which `capk_thread` starts. `apps/music` uses it, and
-  `capk_audio_focus`, which makes other players pause.
+  it belongs on a thread of the app's, which `capk_thread` starts. `apps/music` uses it.
+- **Playing in the background**: Android freezes an app that left the screen, unless it has a
+  foreground service, which is a class, as are the listeners that hear of buttons and of other
+  players. `capk_media(a, playing, ms, fn)` starts and runs all of it: `fn` is told what to do
+  (`CAPK_PLAY`, `CAPK_PAUSE`, `CAPK_NEXT`, `CAPK_SEEK` ...), whether it was pressed in the
+  notification, on the lock screen or on a headset, or comes from a call or another player.
+  `capk_media_song` gives the title and cover.
+  - `PLAY := 1` in the app's Makefile puts three classes in the APK, written by `tools/mkdex.c`,
+    whose methods are in C (`runtime/play.c`): `capk.Play`, the service; `capk.Keys`, for the
+    media session and the audio focus; `capk.Noisy`, for headphones being unplugged. The
+    manifest declares the service and three permissions: see `capk.h` and `apps/music`.
+  - `capk_audio_relaxed(1)` before `capk_audio_start` asks for a stream without low latency: on a
+    Pixel 8 it calls `fill` 50 times a second, not 500, and is heard some 150 ms later, as
+    `capk_audio_latency` says.
 - **QR codes** (`runtime/qr.c`): `capk_qr_make(&qr, text)` makes the smallest one that holds the
   text, and `capk_qr_draw(c, &qr, box)` draws it, black on white with its margin. `apps/share` and
   `apps/scan` use them; reading them is in `apps/scan`.
@@ -616,9 +631,10 @@ What the runtime offers, and an app that shows each:
   each pause. The process can also outlive its activity (Back closes it): then `a->activity`
   is NULL, files still work, and so do notifications.
 - **Sound**: `capk_audio_start(a, channels, fill, user)` opens a low-latency AAudio stream;
-  `fill` writes float samples on AAudio's own thread. The runtime stops the stream on pause,
-  starts it on resume, and reopens it when the output device changes. `apps/keys` shows how to
-  share state with the audio thread. An app that never calls it does not link `libaaudio`.
+  `fill` writes float samples on AAudio's own thread. The runtime stops the stream on pause
+  (unless `capk_media` keeps it going), starts it on resume, and reopens it when the output
+  device changes. `apps/keys` shows how to share state with the audio thread. An app that never
+  calls it does not link `libaaudio`.
 - **Recording**: `capk_audio_record(a, channels, take, user)` opens an AAudio input stream the
   same way; `take` gets the microphone's float samples on AAudio's thread. It needs
   `RECORD_AUDIO` in the manifest. If the app does not hold it, the call asks for it and

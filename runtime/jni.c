@@ -731,20 +731,26 @@ int capk__display_rotation(capk_app *a)
 
 /* ------------------------------------------------------------------ audio focus */
 
+/* 1 if Android says yes. listener: what hears of other players later, or NULL */
+static int focus(jrun *r, jobject ctx, jobject listener, int on)
+{
+    jobject am = service(r, ctx, "audio");
+    jint ok = on ? jcall(r, am, "requestAudioFocus",
+                         "(Landroid/media/AudioManager$OnAudioFocusChangeListener;II)I",
+                         listener, (jint)3, (jint)1).i              /* STREAM_MUSIC, AUDIOFOCUS_GAIN */
+                 : jcall(r, am, "abandonAudioFocus",
+                         "(Landroid/media/AudioManager$OnAudioFocusChangeListener;)I", listener).i;
+    return r->ok && ok == 1;                                        /* AUDIOFOCUS_REQUEST_GRANTED */
+}
+
 int capk_audio_focus(capk_app *a, int on)
 {
     JNIEnv *env = begin(a);
     if (!env) return -1;
     jrun r = run(env);
-    jobject am = service(&r, a->activity->clazz, "audio");
-    /* a listener would tell when another player starts, but takes a class of the app's own */
-    jint ok = on ? jcall(&r, am, "requestAudioFocus",
-                         "(Landroid/media/AudioManager$OnAudioFocusChangeListener;II)I",
-                         (jobject)NULL, (jint)3, (jint)1).i         /* STREAM_MUSIC, AUDIOFOCUS_GAIN */
-                 : jcall(&r, am, "abandonAudioFocus",
-                         "(Landroid/media/AudioManager$OnAudioFocusChangeListener;)I", (jobject)NULL).i;
+    int ok = focus(&r, a->activity->clazz, NULL, on);
     end(env);
-    return r.ok && ok == 1 ? 0 : -1;                                /* AUDIOFOCUS_REQUEST_GRANTED */
+    return ok ? 0 : -1;
 }
 
 /* ------------------------------------------------------------------ permissions */
@@ -836,16 +842,9 @@ static void channel(jrun *r, jobject nm, int alert)
     jcall(r, nm, "createNotificationChannel", "(Landroid/app/NotificationChannel;)V", ch);
 }
 
-/* the small icon: the app's canvas (only its alpha counts), or the launcher icon */
-static jobject small_icon(jrun *r, jobject ctx, const capk_canvas *c)
+/* a canvas as a Bitmap */
+static jobject bitmap_of(jrun *r, const capk_canvas *c)
 {
-    const char *icon = "android/graphics/drawable/Icon";
-    if (!c) {
-        jobject ai = jcall(r, ctx, "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;").l;
-        jint res = jget_int(r, ai, "icon");
-        return jstatic(r, icon, "createWithResource",
-                       "(Landroid/content/Context;I)Landroid/graphics/drawable/Icon;", ctx, res).l;
-    }
     if (!r->ok) return NULL;
     JNIEnv *env = r->env;
     jint n = c->w * c->h;
@@ -861,11 +860,21 @@ static jobject small_icon(jrun *r, jobject ctx, const capk_canvas *c)
     free(argb);
     jobject config = jstatic_field(r, "android/graphics/Bitmap$Config", "ARGB_8888",
                                    "Landroid/graphics/Bitmap$Config;").l;
-    jobject bmp = jstatic(r, "android/graphics/Bitmap", "createBitmap",
-                          "([IIILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;",
-                          arr, (jint)c->w, (jint)c->h, config).l;
-    return jstatic(r, icon, "createWithBitmap", "(Landroid/graphics/Bitmap;)Landroid/graphics/drawable/Icon;",
-                   bmp).l;
+    return jstatic(r, "android/graphics/Bitmap", "createBitmap",
+                   "([IIILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;",
+                   arr, (jint)c->w, (jint)c->h, config).l;
+}
+
+/* the small icon: the app's canvas (only its alpha counts), or the launcher icon */
+static jobject small_icon(jrun *r, jobject ctx, const capk_canvas *c)
+{
+    const char *icon = "android/graphics/drawable/Icon";
+    if (c) return jstatic(r, icon, "createWithBitmap", "(Landroid/graphics/Bitmap;)Landroid/graphics/drawable/Icon;",
+                          bitmap_of(r, c)).l;
+    jobject ai = jcall(r, ctx, "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;").l;
+    jint res = jget_int(r, ai, "icon");
+    return jstatic(r, icon, "createWithResource",
+                   "(Landroid/content/Context;I)Landroid/graphics/drawable/Icon;", ctx, res).l;
 }
 
 /* a CLOCK_BOOTTIME time as wall-clock milliseconds, which notifications take */
@@ -933,6 +942,331 @@ void capk_notify_cancel(capk_app *a, int id)
     jrun r = run(env);
     jcall(&r, service(&r, ctx, "notification"), "cancel", "(I)V", (jint)id);
     end(env);
+}
+
+/* ------------------------------------------------------------------ playing in the background */
+
+/* Three classes that tools/mkdex.c writes call back here, by way of runtime/play.c: capk.Play,
+   the foreground service that keeps Android from freezing or killing the process; capk.Keys,
+   which the media session and the audio focus call; capk.Noisy, which hears of headphones being
+   unplugged. All of it is on the main thread. The service comes a moment after it is asked for,
+   with onStartCommand, and must then become a foreground one, whatever happened meanwhile. */
+#define PLAY_SERVICE "capk.Play"
+#define PLAY_NOTE 0x6b70                /* its notification's id; an app's own are small numbers */
+#define PLAY_IDLE (10 * 60 * 1000)      /* held for so long, it is over */
+
+static struct {
+    capk_app *app;
+    capk_media_fn *fn;
+    jobject session, keys, noisy, lock, service, icon;  /* global references; session NULL: it is off */
+    int asked;                          /* for the service, which is not there yet */
+    int playing;
+    int held;                           /* by a call, say: it goes on after that */
+    int quiet;                          /* CAPK_QUIET was sent */
+    char *title, *artist;
+    capk_timer idle;
+} media;
+
+static void drop(JNIEnv *env, jobject *o)
+{
+    if (*o) J(DeleteGlobalRef, *o);
+    *o = NULL;
+}
+static jobject keep(jrun *r, jobject o)
+{
+    return r->ok && o ? (*r->env)->NewGlobalRef(r->env, o) : NULL;
+}
+
+/* new capk.NAME(): FindClass does not see an app's own classes from a looper's callback */
+static jobject own_object(jrun *r, jobject ctx, const char *name)
+{
+    JNIEnv *env = r->env;
+    jobject loader = jcall(r, ctx, "getClassLoader", "()Ljava/lang/ClassLoader;").l;
+    jclass c = jcall(r, loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", jtext(r, name)).l;
+    if (!r->ok || !c) { LOGE("media: no class %s: is PLAY := 1 in the Makefile?", name); r->ok = 0; return NULL; }
+    jmethodID m = J(GetMethodID, c, "<init>", "()V");
+    jobject o = failed(r, name) ? NULL : J(NewObject, c, m);
+    return failed(r, name) ? NULL : o;
+}
+
+/* what a button of the notification sends: the service gets it in onStartCommand */
+static jobject media_intent(jrun *r, jobject ctx, const char *action)
+{
+    return jstatic(r, "android/app/PendingIntent", "getService",
+                   "(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;",
+                   ctx, (jint)0, intent_for(r, ctx, action, PLAY_SERVICE), (jint)PI_FLAGS).l;
+}
+
+/* The notification. From Android 13 on its buttons are the session's actions, and those here are
+   for older ones. */
+static jobject media_note(jrun *r, jobject ctx)
+{
+    JNIEnv *env = r->env;
+    channel(r, service(r, ctx, "notification"), 0);
+    jobject b = jnew(r, "android/app/Notification$Builder", "(Landroid/content/Context;Ljava/lang/String;)V",
+                     ctx, jtext(r, "capk.running"));
+#define B(name, sig, ...) jcall(r, b, name, "(" sig ")Landroid/app/Notification$Builder;", __VA_ARGS__)
+    B("setSmallIcon", "Landroid/graphics/drawable/Icon;", media.icon ? media.icon : small_icon(r, ctx, NULL));
+    B("setContentTitle", "Ljava/lang/CharSequence;", jtext(r, media.title ? media.title : ""));
+    B("setContentText", "Ljava/lang/CharSequence;", jtext(r, media.artist ? media.artist : ""));
+    B("setContentIntent", "Landroid/app/PendingIntent;", open_app(r, ctx));
+    B("setDeleteIntent", "Landroid/app/PendingIntent;", media_intent(r, ctx, "stop"));
+    B("setVisibility", "I", (jint)1);           /* VISIBILITY_PUBLIC */
+    B("setShowWhen", "Z", (jboolean)0);
+    B("setOnlyAlertOnce", "Z", (jboolean)1);
+    B("setOngoing", "Z", (jboolean)media.playing);
+    const char *const buttons[3] = { "previous", media.playing ? "pause" : "play", "next" };
+    const char *const names[3] = { "Previous", media.playing ? "Pause" : "Play", "Next" };
+    jobject res = jstatic(r, "android/content/res/Resources", "getSystem", "()Landroid/content/res/Resources;").l;
+    for (int i = 0; i < 3; i++) {
+        char icon[32];
+        snprintf(icon, sizeof icon, "ic_media_%s", buttons[i]);
+        jint id = jcall(r, res, "getIdentifier", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I",
+                        jtext(r, icon), jtext(r, "drawable"), jtext(r, "android")).i;
+        jobject ab = jnew(r, "android/app/Notification$Action$Builder",
+                          "(Landroid/graphics/drawable/Icon;Ljava/lang/CharSequence;Landroid/app/PendingIntent;)V",
+                          jstatic(r, "android/graphics/drawable/Icon", "createWithResource",
+                                  "(Ljava/lang/String;I)Landroid/graphics/drawable/Icon;", jtext(r, "android"), id).l,
+                          jtext(r, names[i]), media_intent(r, ctx, buttons[i]));
+        B("addAction", "Landroid/app/Notification$Action;",
+          jcall(r, ab, "build", "()Landroid/app/Notification$Action;").l);
+    }
+    if (media.session && r->ok) {
+        static const jint all[3] = { 0, 1, 2 };
+        jintArray compact = J(NewIntArray, 3);
+        if (failed(r, "NewIntArray")) return NULL;
+        J(SetIntArrayRegion, compact, 0, 3, all);
+        jobject style = jnew(r, "android/app/Notification$MediaStyle", "()V");
+        jcall(r, style, "setMediaSession", "(Landroid/media/session/MediaSession$Token;)Landroid/app/Notification$MediaStyle;",
+              jcall(r, media.session, "getSessionToken", "()Landroid/media/session/MediaSession$Token;").l);
+        jcall(r, style, "setShowActionsInCompactView", "([I)Landroid/app/Notification$MediaStyle;", compact);
+        B("setStyle", "Landroid/app/Notification$Style;", style);
+    }
+#undef B
+    return jcall(r, b, "build", "()Landroid/app/Notification;").l;
+}
+
+static void show_note(jrun *r, jobject ctx)
+{
+    if (media.service)
+        jcall(r, media.service, "startForeground", "(ILandroid/app/Notification;I)V", (jint)PLAY_NOTE,
+              media_note(r, ctx), (jint)2);             /* FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK */
+}
+
+static int media_open(jrun *r, jobject ctx)
+{
+    if (media.session) return 0;
+    /* Android tells apps that want the audio focus apart by the hash code of what listens, and
+       two capk apps that start alike get the same one: neither would hear of the other. Each
+       hash code is made from the one before, so ask for as many as the process id says. */
+    JNIEnv *env = r->env;
+    for (int i = (int)(getpid() % 251); i > 0; i--) {
+        jobject o = jnew(r, "java/lang/Object", "()V");
+        jstatic(r, "java/lang/System", "identityHashCode", "(Ljava/lang/Object;)I", o);
+        J(DeleteLocalRef, o);
+    }
+    media.keys = keep(r, own_object(r, ctx, "capk.Keys"));
+    jobject s = jnew(r, "android/media/session/MediaSession", "(Landroid/content/Context;Ljava/lang/String;)V",
+                     ctx, jtext(r, "capk"));
+    jcall(r, s, "setCallback", "(Landroid/media/session/MediaSession$Callback;)V", media.keys);
+    jcall(r, s, "setSessionActivity", "(Landroid/app/PendingIntent;)V", open_app(r, ctx));
+    jcall(r, s, "setActive", "(Z)V", (jboolean)1);
+    media.session = keep(r, s);
+    return media.session ? 0 : -1;
+}
+
+/* what is there only while it plays: the processor stays awake with the screen off, and
+   unplugged headphones hold it */
+static void media_awake(jrun *r, jobject ctx, int on)
+{
+    if (on && !media.lock) {
+        media.lock = keep(r, jcall(r, service(r, ctx, "power"), "newWakeLock",
+                                   "(ILjava/lang/String;)Landroid/os/PowerManager$WakeLock;",
+                                   (jint)1, jtext(r, "capk:media")).l);         /* PARTIAL_WAKE_LOCK */
+        jcall(r, media.lock, "acquire", "()V");
+    } else if (!on && media.lock) {
+        jcall(r, media.lock, "release", "()V");
+        drop(r->env, &media.lock);
+    }
+    if (on && !media.noisy) {
+        media.noisy = keep(r, own_object(r, ctx, "capk.Noisy"));
+        jobject f = jnew(r, "android/content/IntentFilter", "(Ljava/lang/String;)V",
+                         jtext(r, "android.media.AUDIO_BECOMING_NOISY"));
+        jcall(r, ctx, "registerReceiver",
+              "(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;)Landroid/content/Intent;",
+              media.noisy, f);
+    } else if (!on && media.noisy) {
+        jcall(r, ctx, "unregisterReceiver", "(Landroid/content/BroadcastReceiver;)V", media.noisy);
+        drop(r->env, &media.noisy);
+    }
+}
+
+static void media_quiet(int on)
+{
+    if (media.quiet == on) return;
+    media.quiet = on;
+    if (media.fn) media.fn(media.app, CAPK_QUIET, on);
+}
+
+static void on_idle(void *data)
+{
+    (void)data;
+    LOGI("media: held for long");
+    capk_media_stop(media.app);
+}
+
+void capk_media_song(capk_app *a, const capk_song *s)
+{
+    jobject ctx;
+    JNIEnv *env = begin_ctx(a, &ctx);
+    if (!env) return;
+    jrun r = run(env);
+    if (media.session) {
+        const char *const text[3] = { s->title, s->artist, s->album };
+        static const char *const key[3] = { "android.media.metadata.TITLE", "android.media.metadata.ARTIST",
+                                            "android.media.metadata.ALBUM" };
+        jobject b = jnew(&r, "android/media/MediaMetadata$Builder", "()V");
+        for (int i = 0; i < 3; i++)
+            if (text[i]) jcall(&r, b, "putString", "(Ljava/lang/String;Ljava/lang/String;)Landroid/media/MediaMetadata$Builder;",
+                               jtext(&r, key[i]), jtext(&r, text[i]));
+        if (s->length) jcall(&r, b, "putLong", "(Ljava/lang/String;J)Landroid/media/MediaMetadata$Builder;",
+                             jtext(&r, "android.media.metadata.DURATION"), (jlong)s->length);
+        if (s->cover) jcall(&r, b, "putBitmap", "(Ljava/lang/String;Landroid/graphics/Bitmap;)Landroid/media/MediaMetadata$Builder;",
+                            jtext(&r, "android.media.metadata.ART"), bitmap_of(&r, s->cover));
+        jcall(&r, media.session, "setMetadata", "(Landroid/media/MediaMetadata;)V",
+              jcall(&r, b, "build", "()Landroid/media/MediaMetadata;").l);
+        drop(env, &media.icon);
+        media.icon = keep(&r, small_icon(&r, ctx, s->icon));
+        free(media.title);
+        free(media.artist);
+        media.title = s->title ? strdup(s->title) : NULL;
+        media.artist = s->artist ? strdup(s->artist) : NULL;
+        show_note(&r, ctx);
+    }
+    end(env);
+}
+
+int capk_media(capk_app *a, int playing, int64_t ms, capk_media_fn *fn)
+{
+    jobject ctx;
+    JNIEnv *env = begin_ctx(a, &ctx);
+    if (!env) return -1;
+    jrun r = run(env);
+    int was = media.playing;
+    playing = playing != 0;
+    if (!playing && !media.session) { end(env); return 0; }
+    media.app = a;
+    media.fn = fn;
+    int ok = !media_open(&r, ctx);
+    if (ok && playing && !was && !focus(&r, ctx, media.keys, 1)) { LOGI("media: no audio focus"); ok = 0; }
+    if (ok && playing && !media.service && !media.asked) {
+        /* refused if the app is in the background */
+        jcall(&r, ctx, "startForegroundService", "(Landroid/content/Intent;)Landroid/content/ComponentName;",
+              intent_for(&r, ctx, NULL, PLAY_SERVICE));
+        media.asked = ok = r.ok;
+    }
+    if (!ok) playing = 0;
+    r = run(env);                                       /* the rest also after a failure */
+    media.playing = playing;
+    if (playing) media.held = 0;
+    else media_quiet(0);                                /* nobody says so any more */
+    if (!playing && media.session && !media.held) focus(&r, ctx, media.keys, 0);
+    media_awake(&r, ctx, playing);
+    if (media.session) {
+        /* Android counts the time on from here; ACTION_STOP 1, PAUSE 2, PLAY 4, SKIP_TO_PREVIOUS 16,
+           SKIP_TO_NEXT 32, SEEK_TO 256, PLAY_PAUSE 512 */
+        jobject b = jnew(&r, "android/media/session/PlaybackState$Builder", "()V");
+        jcall(&r, b, "setActions", "(J)Landroid/media/session/PlaybackState$Builder;", (jlong)(1 | 2 | 4 | 16 | 32 | 256 | 512));
+        jcall(&r, b, "setState", "(IJF)Landroid/media/session/PlaybackState$Builder;",
+              (jint)(playing ? 3 : 2), (jlong)ms, playing ? 1.0 : 0.0);         /* STATE_PLAYING, STATE_PAUSED */
+        jcall(&r, media.session, "setPlaybackState", "(Landroid/media/session/PlaybackState;)V",
+              jcall(&r, b, "build", "()Landroid/media/session/PlaybackState;").l);
+        if (playing != was) show_note(&r, ctx);
+    }
+    if (media.service || media.asked) capk__background = 1;
+    if (playing) capk_timer_stop(&media.idle);
+    else if (was || !ok) capk_timer_start(&media.idle, PLAY_IDLE, on_idle, NULL);
+    end(env);
+    return ok ? 0 : -1;
+}
+
+void capk_media_stop(capk_app *a)
+{
+    jobject ctx;
+    JNIEnv *env = begin_ctx(a, &ctx);
+    if (!env || !media.session) { if (env) end(env); return; }
+    jrun r = run(env);
+    LOGI("media: over");
+    capk_timer_stop(&media.idle);
+    media.playing = media.held = 0;
+    capk__background = 0;
+    focus(&r, ctx, media.keys, 0);
+    media_awake(&r, ctx, 0);
+    r = run(env);
+    jcall(&r, media.session, "release", "()V");
+    drop(env, &media.session);
+    drop(env, &media.keys);
+    drop(env, &media.icon);
+    if (media.service) {                        /* else it stops when it comes */
+        jcall(&r, media.service, "stopForeground", "(I)V", (jint)1);            /* STOP_FOREGROUND_REMOVE */
+        jcall(&r, media.service, "stopSelf", "()V");
+        drop(env, &media.service);
+    }
+    end(env);
+}
+
+void capk__media_event(int what, int64_t arg)
+{
+    if (media.session && media.fn) media.fn(media.app, what, arg);
+}
+
+/* someone else plays (AudioManager.AUDIOFOCUS_*) */
+void capk__media_focus(int change)
+{
+    LOGI("media: audio focus %d", change);
+    if (change == 1) {                                  /* GAIN: it is ours again */
+        media_quiet(0);
+        if (media.held) capk__media_event(CAPK_PLAY, 0);
+    } else if (change == -3) {                          /* LOSS_TRANSIENT_CAN_DUCK */
+        media_quiet(1);
+    } else if (media.playing) {                         /* LOSS_TRANSIENT, or LOSS: for good */
+        media.held = change == -2;
+        capk__media_event(CAPK_PAUSE, 0);
+    }
+}
+
+/* the service has started, or a button of the notification was pressed */
+void capk__media_service(void *jnienv, void *service_object, void *intent)
+{
+    JNIEnv *env = jnienv;
+    jrun r = run(env);
+    if (!media.service) media.service = J(NewGlobalRef, service_object);
+    media.asked = 0;
+    show_note(&r, service_object);
+    if (!media.session) {                               /* it was over before this came */
+        r = run(env);
+        jcall(&r, media.service, "stopForeground", "(I)V", (jint)1);
+        jcall(&r, media.service, "stopSelf", "()V");
+        drop(env, &media.service);
+        return;
+    }
+    jstring js = intent ? jcall(&r, intent, "getAction", "()Ljava/lang/String;").l : NULL;
+    char *action = js ? cstr(env, js) : NULL;
+    if (!action) return;
+    static const struct { const char *name; int what; } actions[] = {
+        { "play", CAPK_PLAY }, { "pause", CAPK_PAUSE }, { "next", CAPK_NEXT }, { "previous", CAPK_PREVIOUS } };
+    for (size_t i = 0; i < sizeof actions / sizeof *actions; i++)
+        if (!strcmp(action, actions[i].name)) capk__media_event(actions[i].what, 0);
+    if (!strcmp(action, "stop")) capk__media_stop(0);
+    free(action);
+}
+
+/* it is to end, from outside; unless_playing: only if it is held */
+void capk__media_stop(int unless_playing)
+{
+    if (!media.session || (unless_playing && media.playing)) return;
+    if (media.playing) capk__media_event(CAPK_PAUSE, 0);
+    capk_media_stop(media.app);
 }
 
 /* ------------------------------------------------------------------ waking up */

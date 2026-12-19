@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Pure-C NativeActivity app: no Java, no classes.dex -->
+<!-- NativeActivity app in C; its classes.dex holds only the classes that capk_media needs,
+     written by tools/mkdex.c -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
           package="org.capk.music"
           android:versionCode="1"
@@ -8,7 +9,11 @@
     <!-- to list the music on the phone; a song opened from another app needs neither -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO"/>
-    <application android:label="C Music" android:icon="@mipmap/icon" android:hasCode="false" android:debuggable="true"
+    <!-- to play on in the background -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <application android:label="C Music" android:icon="@mipmap/icon" android:hasCode="true" android:debuggable="true"
                  android:extractNativeLibs="false">
         <activity android:name="android.app.NativeActivity"
                   android:exported="true"
@@ -28,5 +33,7 @@
                 <data android:mimeType="application/ogg"/>
             </intent-filter>
         </activity>
+        <service android:name="capk.Play" android:exported="false"
+                 android:foregroundServiceType="mediaPlayback"/>
     </application>
 </manifest>

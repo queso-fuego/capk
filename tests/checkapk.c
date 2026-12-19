@@ -12,9 +12,10 @@
  *   v2-sig    APK Signing Block parsed, content digest recomputed (chunked SHA-256),
  *             RSA PKCS#1 v1.5 signature over signed-data verified, cert key == signer key
  *   manifest  binary XML decoded: package, NativeActivity, lib_name=main, MAIN; hasCode=false,
- *             or with a classes.dex true, and the receiver capk.Wake declared
- *   dex       classes.dex, if there is one: header, size and checksum, the one class
- *             capk.Wake in it, its native method exported by each libmain.so
+ *             or with a classes.dex true, and its receiver capk.Wake and service capk.Play
+ *             declared
+ *   dex       classes.dex, if there is one: header, size and checksum, only capk's classes in
+ *             it, their native methods exported by each libmain.so
  *   res       resources.arsc (needed if the manifest has android:icon): chunks nest inside
  *             their parents, and every value that names a res/ file is an entry of the APK
  *   elf       each lib/ABI/libmain.so (at least one; ABI arm64-v8a or x86_64): ET_DYN for
@@ -319,7 +320,7 @@ static int check_v2(P d, size_t len)
 #define MAXAT 16
 static char *strs[MAXSTR];
 static int nstrs;
-typedef struct { const char *name; int bool_, has_bool; const char *s; } attr;
+typedef struct { const char *name; int bool_, has_bool; uint32_t int_; int has_int; const char *s; } attr;
 typedef struct { const char *tag; attr a[MAXAT]; int na; } elem;
 static elem els[MAXEL];
 static int nels;
@@ -389,6 +390,8 @@ static int decode_axml(P b, size_t n)
                 uint32_t dval = u32(a + 16);
                 at->s = dtype == 0x03 ? S((int32_t)dval) : S((int32_t)u32(a + 8));
                 at->has_bool = dtype == 0x12;
+                at->has_int = dtype == 0x10 || dtype == 0x11;
+                at->int_ = dval;
                 at->bool_ = dval != 0;
             }
         }
@@ -415,23 +418,83 @@ static const elem *findel(const char *tag, const char *key, const char *val)
     return NULL;
 }
 
-/* classes.dex holds the class capk.Wake and no other */
+/* the functions that each libmain.so must export: the classes' native methods */
+static char natives[32][64];
+static int nnatives;
+
+/* string i of classes.dex, or NULL; they are short enough for a length of one byte */
+static const char *dex_string(P b, size_t n, uint32_t i)
+{
+    uint32_t strs = u32(b + 60), nstr = u32(b + 56);
+    if (i >= nstr || strs + 4 * (uint64_t)nstr > n) return NULL;
+    uint64_t at = u32(b + strs + 4 * i);
+    return at < n && b[at] < 0x80 && at + b[at] + 2 <= n && !b[at + b[at] + 1] ? (const char *)b + at + 1 : NULL;
+}
+static const char *dex_type(P b, size_t n, uint32_t i)
+{
+    uint32_t tys = u32(b + 68), nty = u32(b + 64);
+    return i < nty && tys + 4 * (uint64_t)nty <= n ? dex_string(b, n, u32(b + tys + 4 * i)) : NULL;
+}
+static uint32_t dex_uleb(P b, size_t n, size_t *at)
+{
+    uint32_t v = 0;
+    for (int shift = 0; *at < n && shift < 32; shift += 7) {
+        uint8_t c = b[(*at)++];
+        v |= (uint32_t)(c & 0x7f) << shift;
+        if (!(c & 0x80)) break;
+    }
+    return v;
+}
+
+/* classes.dex holds only the classes of tools/mkdex.c, those that the manifest has to declare
+   are there, and natives gets their methods */
 static int check_dex(P b, size_t n)
 {
-    NEED(n >= 0x70 && !memcmp(b, "dex\n035", 8), "classes.dex: not dex 035");
-    NEED(u32(b + 32) == n && u32(b + 36) == 0x70 && u32(b + 40) == 0x12345678, "classes.dex: bad header");
-    uint32_t lo = 1, hi = 0;                                  /* Adler-32 */
-    for (size_t i = 12; i < n; i++) { lo = (lo + b[i]) % 65521; hi = (hi + lo) % 65521; }
-    NEED(u32(b + 8) == (hi << 16 | lo), "classes.dex: checksum mismatch");
-    uint32_t strs = u32(b + 60), nstr = u32(b + 56), tys = u32(b + 68), nty = u32(b + 64), cls = u32(b + 100);
-    NEED(u32(b + 96) == 1 && cls + (uint64_t)32 <= n, "classes.dex: not one class");
-    uint32_t ty = u32(b + cls);
-    NEED(ty < nty && tys + 4 * (uint64_t)nty <= n, "classes.dex: bad type table");
-    uint32_t s = u32(b + tys + 4 * ty);
-    NEED(s < nstr && strs + 4 * (uint64_t)nstr <= n, "classes.dex: bad string table");
-    static const char name[] = "\x0bLcapk/Wake;";            /* its length, then its characters */
-    uint32_t at = u32(b + strs + 4 * s);
-    NEED(at + (uint64_t)sizeof name <= n && !memcmp(b + at, name, sizeof name), "classes.dex: the class is not capk.Wake");
+    static const struct { const char *type, *tag, *name; } known[] = {
+        { "Lcapk/Wake;", "receiver", "capk.Wake" }, { "Lcapk/Play;", "service", "capk.Play" },
+        { "Lcapk/Keys;", NULL, NULL }, { "Lcapk/Noisy;", NULL, NULL } };
+    enum { KNOWN = sizeof known / sizeof *known };
+    int has[KNOWN] = { 0 };
+    nnatives = 0;
+    if (b) {
+        NEED(n >= 0x70 && !memcmp(b, "dex\n035", 8), "classes.dex: not dex 035");
+        NEED(u32(b + 32) == n && u32(b + 36) == 0x70 && u32(b + 40) == 0x12345678, "classes.dex: bad header");
+        uint32_t lo = 1, hi = 0;                              /* Adler-32 */
+        for (size_t i = 12; i < n; i++) { lo = (lo + b[i]) % 65521; hi = (hi + lo) % 65521; }
+        NEED(u32(b + 8) == (hi << 16 | lo), "classes.dex: checksum mismatch");
+        uint32_t nm = u32(b + 88), ms = u32(b + 92), nc = u32(b + 96), cs = u32(b + 100);
+        NEED(nc && cs + 32 * (uint64_t)nc <= n && ms + 8 * (uint64_t)nm <= n, "classes.dex: bad tables");
+        for (uint32_t i = 0; i < nc; i++) {
+            const char *type = dex_type(b, n, u32(b + cs + 32 * i));
+            int k = 0;
+            while (type && k < KNOWN && strcmp(type, known[k].type)) k++;
+            NEED(type && k < KNOWN, "classes.dex: an unknown class %s", type ? type : "");
+            has[k] = 1;
+            size_t at = u32(b + cs + 32 * i + 24);
+            uint32_t count[4];
+            for (int f = 0; f < 4; f++) count[f] = dex_uleb(b, n, &at);
+            NEED(!count[0] && !count[1], "classes.dex: %s has fields", type);
+            for (int list = 2; list < 4; list++) {
+                for (uint32_t m = 0, c = 0; c < count[list]; c++) {
+                    m += dex_uleb(b, n, &at);
+                    uint32_t flags = dex_uleb(b, n, &at);
+                    (void)dex_uleb(b, n, &at);                /* its code */
+                    const char *name = m < nm ? dex_string(b, n, u32(b + ms + 8 * m + 4)) : NULL;
+                    NEED(name && nnatives < 32, "classes.dex: bad methods in %s", type);
+                    if (flags & 0x100)                        /* ACC_NATIVE */
+                        snprintf(natives[nnatives++], sizeof *natives, "Java_capk_%.*s_%s", (int)strlen(type) - 7, type + 6, name);
+                }
+            }
+        }
+    }
+    for (int k = 0; k < KNOWN; k++)
+        if (known[k].tag) NEED(!findel(known[k].tag, "name", known[k].name) == !has[k], "%s %s",
+                               known[k].name, has[k] ? "is in classes.dex, but not in the manifest"
+                                                     : "is in the manifest, but not in classes.dex");
+    if (has[1]) {
+        const attr *type = getattr(findel("service", "name", "capk.Play"), "foregroundServiceType");
+        NEED(type && type->has_int && type->int_ == 2, "capk.Play: foregroundServiceType is not mediaPlayback");
+    }
     return 0;
 }
 
@@ -446,15 +509,14 @@ static int check_manifest(P d)
     NEED(pkg && pkg->s && strchr(pkg->s, '.'), "bad or missing package");
     const zentry *dex = zfind("classes.dex");
     NEED(hc && hc->has_bool && !hc->bool_ == !dex, "application hasCode is not %s", dex ? "true" : "false");
-    NEED(!findel("receiver", "name", "capk.Wake") == !dex, "%s", dex ? "classes.dex, but no receiver capk.Wake"
-                                                                    : "receiver capk.Wake, but no classes.dex");
-    if (dex && check_dex(d + dex->off, dex->size)) return -1;
+    if (check_dex(dex ? d + dex->off : NULL, dex ? dex->size : 0)) return -1;
     NEED(findel("activity", "name", "android.app.NativeActivity"), "no android.app.NativeActivity");
     const elem *md = findel("meta-data", "name", "android.app.lib_name");
     const attr *v = md ? getattr(md, "value") : NULL;
     NEED(v && v->s && !strcmp(v->s, "main"), "android.app.lib_name is not \"main\"");
     NEED(findel("action", "name", "android.intent.action.MAIN"), "no MAIN intent action");
-    note("package %s, %d elements%s", pkg->s, nels, dex ? ", capk.Wake in classes.dex" : "");
+    note("package %s, %d elements", pkg->s, nels);
+    if (dex) note("classes.dex: %d native methods", nnatives);
     return 0;
 }
 
@@ -601,7 +663,7 @@ static int check_so(P so, size_t n, const char *abi, uint16_t machine, char *sum
         }
     }
     NEED(nsym && symoff + nsym * 24 <= n, "no .dynsym");
-    int exports = 0, oncreate = 0, wake = 0;
+    int exports = 0, oncreate = 0, methods = 0;
     for (uint64_t i = 1; i < nsym; i++) {
         P s = so + symoff + i * 24;
         int bind = s[4] >> 4;
@@ -609,10 +671,10 @@ static int check_so(P so, size_t n, const char *abi, uint16_t machine, char *sum
         NEED(CSTR_OK(u32(s)), "bad symbol name");
         exports++;
         oncreate |= !strcmp(CSTR(u32(s)), "ANativeActivity_onCreate");
-        wake |= !strcmp(CSTR(u32(s)), "Java_capk_Wake_onReceive");
+        for (int k = 0; k < nnatives; k++) methods += !strcmp(CSTR(u32(s)), natives[k]);
     }
     NEED(oncreate, "ANativeActivity_onCreate not exported");
-    NEED(wake || !zfind("classes.dex"), "classes.dex, but Java_capk_Wake_onReceive not exported");
+    NEED(methods == nnatives, "classes.dex has %d native methods, %d of them exported", nnatives, methods);
     size_t at = strlen(sum);
     snprintf(sum + at, sumsz - at, "%s%s: %zu bytes, %d export(s), needs %s", at ? "; " : "", abi, n,
              exports, libs);
