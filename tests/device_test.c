@@ -290,6 +290,9 @@ static int start(const char *name, screen *s)
     snprintf(pkg, sizeof pkg, "org.capk.%s", name);
     printf("%-7s ", name);
     fflush(stdout);
+    /* an app that is open while it is installed is started again by Android, in its old task: if
+       something else than the launcher opened that, restart would not come back to the same activity */
+    sh("shell am force-stop %s", pkg);
     if (sh("install -r %s/apps/%s/build/%s.apk", top, name, name)) {
         printf("\nFAIL %s: cannot install\n", name);
         fails++;
@@ -307,6 +310,20 @@ static int start(const char *name, screen *s)
     return -1;
 }
 
+/* Android has the app's saved state. The app logs that it saved it up to a second before that, and what
+   is killed in between starts afresh. */
+static int state_kept(int ms)
+{
+    for (int t = 0; t < ms; t += 200) {
+        char *d = out(NULL, "shell dumpsys activity activities | grep -A60 'Hist.*%s/' | grep -m1 -o 'mHaveState=[a-z]*'", pkg);
+        int have = !strncmp(d, "mHaveState=true", 15);
+        free(d);
+        if (have) return 1;
+        msleep(200);
+    }
+    return 0;
+}
+
 /* Home, the process killed in the background, then started again from the launcher:
    Android restarts it with its saved state */
 static int restart(screen *s)
@@ -314,7 +331,7 @@ static int restart(screen *s)
     if (stopped) return list(s);
     sh("logcat -c");
     sh("shell input keyevent HOME");
-    int saved = wait_log("onSaveInstanceState", 5000);
+    int saved = wait_log("onSaveInstanceState", 5000) && state_kept(5000);
     sh("shell am kill %s", pkg);
     msleep(500);
     char *pid = out(NULL, "shell pidof %s", pkg);
@@ -722,7 +739,7 @@ static void test_rotation(void)
     static const char *const apps[] = { "hello", "bounce", "paint", "tilt", "keys", "pad",
                                          "fetch", "devinfo", "timer", "calc", "snake", "tuner",
                                          "view", "camera", "fonts", "gltests", "notes",
-                                         "read", "share", "scan", "music", "video" };
+                                         "read", "share", "scan", "music", "video", "compass" };
     char *was = out(NULL, "shell wm user-rotation");               /* "lock 0" or "free" */
     was[strcspn(was, "\r\n")] = 0;
     sh("shell wm user-rotation lock 0");
@@ -1944,6 +1961,60 @@ static void test_video(void)
     if (!allowed) let_read("VIDEO", 0);
 }
 
+/* the log's first "compass: KEY NUMBER" within ms, or -1 */
+static double sensed(const char *key, int ms)
+{
+    char text[64], value[32];
+    snprintf(text, sizeof text, "compass: %s", key);
+    return wait_log(text, ms) && log_value(text, " ,\n", value, sizeof value) ? atof(value) : -1;
+}
+
+/* a phone has the sensors, Waydroid none: what they say here is not known, only what it can be. How it
+   is worked out from a known attitude is the host test's (compass_test.c). */
+static void test_compass(void)
+{
+    screen s;
+    if (start("compass", &s)) return;
+    int none = log_has("compass: tab COMPASS, no sensor");
+    if (none) {
+        printf("(no sensors) ");
+        CHECK(!button_now("MARK") && !button_now("AIR"), "buttons with no sensor for them");
+        NEED(press("LEVEL"), "no LEVEL tab");
+        CHECK(wait_log("compass: tab LEVEL, no sensor", 3000) && !button_now("SET ZERO"), "LEVEL without a sensor");
+    } else {
+        double b = sensed("heading ", 3000), f = sensed("field ", 3000);
+        CHECK(b >= 0 && b <= 360, "heading %.0f", b);
+        CHECK(f > 1 && f < 2000, "a field of %.0f uT", f);
+        printf("(heading %.0f, %.0f uT", b, f);
+        msleep(300);
+        NEED(press("MARK") && wait_log("compass: COMPASS marked", 3000), "no MARK button");
+        NEED(press("CLEAR MARK") && wait_log("compass: COMPASS mark cleared", 3000), "no CLEAR MARK button");
+        sh("logcat -c");
+        NEED(press("LEVEL"), "no LEVEL tab");
+        double l = sensed("level ", 3000);
+        CHECK(l >= 0 && l <= 90, "%.1f off level", l);
+        printf(", %.1f off level", l);
+        msleep(1000);
+        NEED(press("SET ZERO") && wait_log("compass: LEVEL marked", 3000), "no SET ZERO button");
+        if (button_now("AIR")) {
+            sh("logcat -c");
+            NEED(press("AIR"), "no AIR tab");
+            double p = sensed("pressure ", 3000);
+            CHECK(p > 300 && p < 1100, "a pressure of %.0f hPa", p);
+            printf(", %.1f hPa", p);
+        }
+        printf(") ");
+    }
+    int air = button_now("AIR");
+    restart(&s);
+    const char *want = air ? "AIR" : none ? "LEVEL, no sensor" : "LEVEL";
+    char tab[40] = "nothing";
+    log_value("compass: tab ", "\r\n", tab, sizeof tab);
+    CHECK(!strcmp(tab, want), "started again, it shows %s, not %s", tab, want);
+    check_theme(&s, dp(&s, 3), s.h / 2);
+    finish();
+}
+
 static void test_fonts(void)
 {
     screen s;
@@ -2514,6 +2585,7 @@ int main(int argc, char **argv)
         { "camera", test_camera }, { "fonts", test_fonts }, { "gltests", test_gltests },
         { "notes", test_notes }, { "read", test_read }, { "share", test_share },
         { "scan", test_scan }, { "music", test_music }, { "video", test_video },
+        { "compass", test_compass },
         { "sound", test_sound }, { "rotation", test_rotation },
     };
     asked = argv + 2;

@@ -18,11 +18,13 @@ enum {
     ASENSOR_TYPE_PROXIMITY = 8,             /* cm, in u.data[0] */
     ASENSOR_TYPE_GRAVITY = 9,               /* m/s^2 */
     ASENSOR_TYPE_LINEAR_ACCELERATION = 10,  /* m/s^2, without gravity */
-    ASENSOR_TYPE_ROTATION_VECTOR = 11,
+    ASENSOR_TYPE_ROTATION_VECTOR = 11,      /* a quaternion x, y, z, w in u.data: the device's axes to
+                                               east, north, up; then the heading's error, rad, or -1 */
     ASENSOR_TYPE_RELATIVE_HUMIDITY = 12,
     ASENSOR_TYPE_AMBIENT_TEMPERATURE = 13,
     ASENSOR_TYPE_GAME_ROTATION_VECTOR = 15,
-    ASENSOR_TYPE_STEP_COUNTER = 19          /* in u.u64[0] */
+    ASENSOR_TYPE_STEP_COUNTER = 19,         /* in u.u64[0] */
+    ASENSOR_TYPE_GEOMAGNETIC_ROTATION_VECTOR = 20   /* the same without a gyroscope */
 };
 enum { ASENSOR_STATUS_NO_CONTACT = -1, ASENSOR_STATUS_UNRELIABLE = 0,
        ASENSOR_STATUS_ACCURACY_LOW = 1, ASENSOR_STATUS_ACCURACY_MEDIUM = 2,

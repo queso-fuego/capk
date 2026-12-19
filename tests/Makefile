@@ -14,6 +14,9 @@
 #             seeks, closing at any moment, stills; ASan + UBSan, then TSan
 #   scan      runtime/qr.c's QR codes against another encoder's, and apps/scan reading them and
 #             barcodes in pictures drawn here as a camera would take them: ASan + UBSan
+#   compass   all of apps/compass with the sensors faked, ASan + UBSan: the phone held in every way on a
+#             screen turned each way, the marks, the smooth shapes. Its screens are left in
+#             tests/build/compass/*.png (without the DejaVu fonts: with the 5x7 font)
 #   files     runtime/files.c on the host under ASan + UBSan (assets faked from a directory)
 #   epub      apps/read's zip, XHTML, EPUB and page layout under ASan + UBSan, on books made here
 #             and on damaged copies of them (needs the DejaVu fonts, as read does)
@@ -49,7 +52,7 @@ CHECK := $(B)/checkapk
 HAVE_CLANG := $(shell command -v clang)
 HAVE_GCC   := $(shell command -v gcc)
 
-check: kat gfx font edit files net share decode music video scan png tuner epub read platform runtime $(APPS:%=app-%) tamper keygen
+check: kat gfx font edit files net share decode music video scan png tuner compass epub read platform runtime $(APPS:%=app-%) tamper keygen
 	@echo "all tests passed"
 
 keygen: $(CHECK) | shared
@@ -203,6 +206,16 @@ $(B)/tuner_test: tuner_test.c check.h $(TOP)/apps/tuner/main.c $(TOP)/runtime/gf
 	$(HOSTTEST) $(ASAN) -D_DEFAULT_SOURCE -o $@ tuner_test.c $(TOP)/runtime/gfx.c $(TOP)/runtime/ui.c -lm
 tuner: $(B)/tuner_test
 	@$<
+
+# the compass: its main.c with the sensors faked, and its screens in build/compass/*.png
+COMPASS := $(TOP)/apps/compass
+$(B)/compass_test: compass_test.c check.h $(wildcard $(COMPASS)/*.[ch]) $(addprefix $(TOP)/runtime/,gfx.c ui.c font.c capk.h) \
+                   $(TOP)/tools/png.c $(TOP)/tools/png.h | $(B)
+	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -o $@ $< $(addprefix $(COMPASS)/,sense.c shapes.c) \
+	    $(addprefix $(TOP)/runtime/,gfx.c ui.c font.c) $(TOP)/tools/png.c -lm
+compass: $(B)/compass_test
+	@rm -rf $(B)/compass && mkdir -p $(B)/compass
+	@$< $(B)/compass $(FONTS)/DejaVuSans.ttf $(FONTS)/DejaVuSans-Bold.ttf
 
 # ---- platform headers + stubs
 HEADERS := $(sort $(patsubst $(PLATFORM)/include/%,%,$(wildcard $(PLATFORM)/include/*.h \

@@ -242,6 +242,21 @@ the screen down when the phone is kept upright. One opened from another app play
 
 ![video](docs/video.png)
 
+`apps/compass` shows where north is, what is level, and the air pressure. COMPASS turns a dial; held
+upright, it shows where the phone's back points. LEVEL is a round bubble while the phone lies, and a
+glass of liquid while it stands on any edge. AIR has the pressure, the height it stands for and the last
+five minutes of it, on a phone with a barometer. One button marks the bearing, the attitude or the
+height as it is now, and the app then tells how far from it you are.
+- The dial follows Android's rotation vector, made of the magnetometer, the accelerometer and the
+  gyroscope; the magnetometer itself, read beside it, tells when a magnet or iron spoils the bearing.
+- The height is worked out from the pressure at sea level, which changes with the weather: set it with
+  - and + (a weather report has it). A difference in height, such as a climb since the mark, needs none
+  of that.
+- A phone's accelerometer may be off by half a degree: SET ZERO on something known to be level.
+- It shows magnetic north. Not done: true north, which takes the place on the earth.
+
+![compass](docs/compass.png)
+
 Each app draws its own launcher icon in C (`icon.c`), at build time:
 
 ![the launcher icons](docs/icons.png)
@@ -408,6 +423,9 @@ it, and delete the two overlay files.
   `apps/scan`'s reading under ASan/UBSan: codes of every size, damaged ones, and pictures drawn as a
   camera would take them, turned, tilted, blurred, noisy and unevenly lit, with one code, three, or
   none, where it must find none
+- `tests/compass_test.c` runs all of `apps/compass` under ASan/UBSan with the sensors faked: a phone
+  held in known ways, on a screen turned each way, must give that bearing and that lean; and the marks,
+  the smooth shapes' areas, and screens of five sizes, left in `tests/build/compass/`
 - `tests/decode_test.c` runs `runtime/decode.c` under ASan/UBSan with the phone's codec faked: each
   sample that comes out, at other rates, from every sample format and after seeks, is compared with
   the one worked out
@@ -683,7 +701,8 @@ What the runtime offers, and an app that shows each:
   with each sensor event on the main thread, only while the app is resumed (the sensor is off
   while paused). It returns -1 if the device has no such sensor. `<android/sensor.h>` follows
   the NDK, except that C99 has no anonymous unions: the NDK's `e->acceleration.x` is
-  `e->u.vector.x` in capk.
+  `e->u.vector.x` in capk. A sensor's axes are the device's, however the screen is turned:
+  `capk_rotation` says how it is. `apps/compass` runs several sensors at once.
 - **The launcher icon**: an `icon.c` next to `main.c` that defines `app_icon(c)`.
   - It draws on a canvas, like `app_draw`, but on the build machine. `tools/mkicon.c` renders
     it at 4x and scales it down, which smooths the edges, then writes

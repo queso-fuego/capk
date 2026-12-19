@@ -154,12 +154,12 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       pictures drawn by the GPU without a copy (`capk_video_open`, on `AImageReader` and
       `AHardwareBuffer`), in step with the sound.
       Not done: subtitles, other speeds, a choice of sound tracks, picture in picture
+- [x] **compass**: a compass that also works upright, a spirit level for lying and standing, and the
+      air pressure with the height and a graph, where there is a sensor for it. Shows several sensors
+      at once, on a turned screen (`capk_rotation`).
+      Not done: true north (it takes the place on the earth), the pressure while the app is closed
 
 Not made yet, the first ones first:
-- [ ] **recorder**: voice memos, with a waveform to scrub and trim. Shows the microphone to a
-      file and back
-- [ ] **compass**: a compass and a spirit level, and the air pressure where there is a sensor for
-      it. Shows several sensors at once
 - [ ] **a 3D game**, such as a marble maze that the phone's tilt rolls a lit marble through, with
       sound effects. Shows GL, sensors, sound and vibration together
 

@@ -742,10 +742,8 @@ int capk_orientation(capk_app *a, int how)
     return r.ok ? 0 : -1;
 }
 
-/* how far the screen is turned from the device's natural orientation: getDisplay().
-   getRotation(). Turning a phone straight from one landscape to the other changes neither the
-   size nor the configuration, so ask each time. */
-int capk__display_rotation(capk_app *a)
+/* getDisplay().getRotation() */
+int capk_rotation(capk_app *a)
 {
     JNIEnv *env = begin(a);
     if (!env) return -1;

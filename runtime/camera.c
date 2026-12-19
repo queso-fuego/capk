@@ -181,7 +181,7 @@ static int pick_sizes(const camera *c, int max_w, int max_h)
    plus it */
 static int turn_for(const camera *c)
 {
-    int d = capk__display_rotation(app);
+    int d = capk_rotation(app);
     if (d < 0) d = 0;
     return c->facing == CAPK_FACING_FRONT ? (c->orientation + d) % 360
                                          : (c->orientation - d + 360) % 360;

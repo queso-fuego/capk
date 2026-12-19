@@ -542,6 +542,11 @@ int   capk_fullscreen(capk_app *a, int on);
 /* keep the activity upright or lying down, however the phone is held, or (0) as the phone has it */
 enum { CAPK_AS_HELD, CAPK_UPRIGHT, CAPK_LYING };
 int   capk_orientation(capk_app *a, int how);
+/* how far the screen is turned from the way the device is made to be held, in degrees: 0, 90 (a phone
+   lying on its left side: its right edge is up), 180 or 270; -1 if unknown. A sensor's x and y stay
+   the device's own, so this says where they are on the screen. Turning a phone from one side straight
+   to the other changes neither the size nor the configuration: ask again now and then. */
+int   capk_rotation(capk_app *a);
 
 /* HTTP (runtime/net.c): capk_http_get fetches an http:// or https:// URL on a worker thread,
    and calls fn on the main thread with the response, which is valid until fn returns. https
@@ -700,7 +705,6 @@ void capk__edit_typed(capk_app *a, capk_edit *e, int from, int to, const char *s
 int  capk__read_insets(capk_app *a);
 int  capk__light_bars(capk_app *a, int light);           /* jni.c: dark icons on the bars */
 int  capk__read_config(capk_app *a, AConfiguration *cfg);  /* jni.c: the current one; 0 or -1 */
-int  capk__display_rotation(capk_app *a);     /* jni.c: degrees, 0 90 180 270; -1 */
 /* jni.c: https for net.c, through Android's TLS, on its worker thread (attached from open to
    close); errors are put in err */
 typedef struct capk__tls capk__tls;
