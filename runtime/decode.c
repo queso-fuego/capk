@@ -8,12 +8,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 /* Resampling: each output sample is a sum of the input's around it, weighted by a sinc, which
    ZEROS zero crossings to either side a Kaiser window has brought to 0. */
 #define ZEROS 32
-#define FINE 256                        /* steps of the table from one zero crossing to the next */
+#define FINE 256                        /* steps from one zero crossing to the next, and from one input frame */
 #define PASS 0.96                       /* how much of the band is kept: it takes some to fade out */
 #define CHUNK 4096                      /* frames taken in at a time */
 
@@ -34,7 +33,9 @@ struct capk_decoder {
     int left;
 
     /* the resampler, in use when the rates differ */
-    float *table;                       /* half of the windowed sinc */
+    float *rows;                        /* the weights of the input around a place, for each of FINE places
+                                           from one frame to the next; made for rows_rate */
+    int rows_rate;
     float *in;                          /* input frames, n of them, the first ones silence */
     int n, cap, half, done;             /* half: frames needed on each side; done: the last ones are in */
     double cut;                         /* the cutoff, 1: the input's whole band */
@@ -105,23 +106,6 @@ static void read_format(capk_decoder *d)
     if (rate != d->src_rate) resampler_reset(d);
 }
 
-/* compressed samples into each input buffer that is free */
-static void feed(capk_decoder *d)
-{
-    while (!d->fed) {
-        ssize_t i = AMediaCodec_dequeueInputBuffer(d->codec, 0);
-        if (i < 0) return;
-        size_t room = 0;
-        uint8_t *buf = AMediaCodec_getInputBuffer(d->codec, (size_t)i, &room);
-        ssize_t n = buf ? AMediaExtractor_readSampleData(d->ex, buf, room) : -1;
-        int64_t t = n < 0 ? 0 : AMediaExtractor_getSampleTime(d->ex);
-        d->fed = n < 0;
-        AMediaCodec_queueInputBuffer(d->codec, (size_t)i, 0, n < 0 ? 0 : (size_t)n, (uint64_t)(t < 0 ? 0 : t),
-                                     d->fed ? AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM : 0);
-        if (!d->fed) AMediaExtractor_advance(d->ex);
-    }
-}
-
 /* hold an output buffer that has frames left to read: 1, or 0 at the end, or -1 */
 static int hold(capk_decoder *d)
 {
@@ -130,7 +114,7 @@ static int hold(capk_decoder *d)
         let_go(d);
         if (d->failed) return -1;
         if (d->ended) return 0;
-        feed(d);
+        capk__codec_feed(d->ex, d->codec, &d->fed);
         AMediaCodecBufferInfo b;
         ssize_t i = AMediaCodec_dequeueOutputBuffer(d->codec, &b, 10000);
         if (i == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) { read_format(d); continue; }
@@ -168,15 +152,25 @@ static double bessel0(double x)                 /* the Kaiser window's I0 */
     return sum;
 }
 
-static int make_table(capk_decoder *d)
+static int make_rows(capk_decoder *d)
 {
     const double pi = 3.14159265358979323846, beta = 8;
-    d->table = calloc((ZEROS + 2) * FINE + 2, sizeof *d->table);
-    if (!d->table) return -1;
+    int n = 2 * d->half;
+    double *sinc = calloc((ZEROS + 2) * FINE + 2, sizeof *sinc);        /* half of it, windowed */
+    float *more = realloc(d->rows, (size_t)(FINE + 1) * (size_t)n * sizeof *more);
+    if (more) d->rows = more;
+    if (!sinc || !more) { free(sinc); return -1; }
     for (int i = 0; i < ZEROS * FINE; i++) {
         double x = (double)i / FINE, r = x / ZEROS;
-        d->table[i] = (float)((i ? sin(pi * x) / (pi * x) : 1) * bessel0(beta * sqrt(1 - r * r)) / bessel0(beta));
+        sinc[i] = (i ? sin(pi * x) / (pi * x) : 1) * bessel0(beta * sqrt(1 - r * r)) / bessel0(beta);
     }
+    for (int i = 0; i <= FINE; i++) for (int k = 0; k < n; k++) {
+        double x = fabs(k - d->half + 1 - (double)i / FINE) * d->cut * FINE;
+        int j = (int)x;
+        d->rows[i * n + k] = (float)((sinc[j] + (sinc[j + 1] - sinc[j]) * (x - j)) * d->cut);
+    }
+    free(sinc);
+    d->rows_rate = d->src_rate;
     return 0;
 }
 
@@ -195,14 +189,14 @@ static void resampler_reset(capk_decoder *d)
         d->in = more;
         d->cap = cap;
     }
-    if (!d->table && make_table(d)) { d->failed = 1; return; }
+    if (d->rows_rate != d->src_rate && make_rows(d)) { d->failed = 1; return; }
     memset(d->in, 0, (size_t)d->half * (size_t)d->channels * sizeof *d->in);
     d->n = d->half;
     d->pos = (uint64_t)d->half << 32;
 }
 
-/* more input: 0, or -1 */
-static int more_in(capk_decoder *d)
+/* more input, or failed is set */
+static void more_in(capk_decoder *d)
 {
     int ch = d->channels, old = (int)(d->pos >> 32) - d->half;
     if (old > 0) {                              /* what no output needs any more */
@@ -212,34 +206,40 @@ static int more_in(capk_decoder *d)
         d->pos -= (uint64_t)old << 32;
     }
     int got = hold(d);
-    if (got < 0 || d->src_rate == d->rate) return got < 0 ? -1 : 0;     /* the rate may have changed */
+    if (got < 0 || d->src_rate == d->rate) return;      /* the rate may have changed */
     if (!got) {                                 /* silence after the last frame */
         memset(d->in + d->n * ch, 0, (size_t)d->half * (size_t)ch * sizeof *d->in);
         d->n += d->half;
         d->done = 1;
-        return 0;
+        return;
     }
     int n = d->cap - d->half - d->n;
     if (n > d->left) n = d->left;
     take(d, d->in + d->n * ch, n);
     d->n += n;
-    return 0;
 }
 
 /* the output frame at pos */
 static void resample(capk_decoder *d, float *out)
 {
-    int ch = d->channels, i = (int)(d->pos >> 32);
-    float frac = (float)((double)(d->pos & 0xffffffff) / 4294967296.0), cut = (float)d->cut;
-    float sum[CAPK_DECODE_CHANNELS] = { 0 };
-    const float *p = d->in + (i - d->half + 1) * ch;
-    for (int k = -d->half + 1; k <= d->half; k++, p += ch) {
-        float x = fabsf((float)k - frac) * cut * FINE;
-        int j = (int)x;
-        float w = d->table[j] + (d->table[j + 1] - d->table[j]) * (x - (float)j);
-        for (int c = 0; c < ch; c++) sum[c] += w * p[c];
+    enum { STEP = (1 << 30) / FINE * 4 };       /* of pos, from one of the rows to the next */
+    int ch = d->channels, n = 2 * d->half;
+    uint32_t frac = (uint32_t)d->pos;
+    const float *a = d->rows + (size_t)(frac / STEP) * (size_t)n, *b = a + n, *p = d->in + ((int)(d->pos >> 32) - d->half + 1) * ch;
+    float f = (float)(frac % STEP) / STEP;
+    if (ch == 2) {                              /* what is asked for mostly: written out, it is much faster */
+        float l = 0, r = 0;
+        for (int k = 0; k < n; k++) {
+            float w = a[k] + (b[k] - a[k]) * f;
+            l += w * p[2 * k];
+            r += w * p[2 * k + 1];
+        }
+        out[0] = l;
+        out[1] = r;
+    } else {
+        for (int c = 0; c < ch; c++) out[c] = 0;
+        for (int k = 0; k < n; k++) for (int c = 0; c < ch; c++) out[c] += (a[k] + (b[k] - a[k]) * f) * p[k * ch + c];
     }
-    for (int c = 0; c < ch; c++) out[c] = sum[c] * cut;
     d->pos += d->step;
 }
 
@@ -252,7 +252,8 @@ int capk_decode_read(capk_decoder *d, float *out, int frames)
         if (d->failed) return made ? made : -1;
         if (d->src_rate == d->rate) {
             int got = hold(d);
-            if (got <= 0) return made || !got ? made : -1;
+            if (got < 0) continue;                      /* failed is set */
+            if (!got) break;
             if (d->src_rate != d->rate) continue;       /* the codec's format came only now */
             int n = frames - made < d->left ? frames - made : d->left;
             take(d, out + made * d->channels, n);
@@ -263,7 +264,7 @@ int capk_decode_read(capk_decoder *d, float *out, int frames)
         } else if (d->done) {
             break;
         } else {
-            more_in(d);                                 /* sets failed */
+            more_in(d);
         }
     }
     return made;
@@ -294,7 +295,7 @@ void capk_decode_close(capk_decoder *d)
     let_go(d);
     if (d->codec) { AMediaCodec_stop(d->codec); AMediaCodec_delete(d->codec); }
     if (d->ex) AMediaExtractor_delete(d->ex);
-    free(d->table);
+    free(d->rows);
     free(d->in);
     free(d);
 }
@@ -318,22 +319,23 @@ static AMediaFormat *pick_track(capk_decoder *d)
 
 capk_decoder *capk_decode_open(int fd, int rate, int channels)
 {
-    off_t size = fd < 0 ? -1 : lseek(fd, 0, SEEK_END);
-    int ok = rate > 0 && channels > 0 && channels <= CAPK_DECODE_CHANNELS && size > 0;
+    int64_t size;
+    AMediaExtractor *ex = capk__codec_file(fd, &size);
+    int ok = ex && rate > 0 && channels > 0 && channels <= CAPK_DECODE_CHANNELS;
     capk_decoder *d = ok ? calloc(1, sizeof *d) : NULL;
     AMediaFormat *f = NULL;
-    const char *what = "not a file";
+    const char *what = "not a sound file";
     if (d) {
         d->rate = rate;
         d->channels = channels;
         d->held = -1;
         d->from_us = -1;
         d->pcm = PCM_16;
-        what = "not a sound file";
-        d->ex = AMediaExtractor_new();
-        if (d->ex && AMediaExtractor_setDataSourceFd(d->ex, fd, 0, size) == AMEDIA_OK) f = pick_track(d);
+        d->ex = ex;
+        f = pick_track(d);
+    } else if (ex) {
+        AMediaExtractor_delete(ex);
     }
-    if (fd >= 0) close(fd);
     if (f) {
         char mime[sizeof d->info.codec + 8];
         int32_t v = 0;
@@ -343,7 +345,7 @@ capk_decoder *capk_decode_open(int fd, int rate, int channels)
         if (AMediaFormat_getInt32(f, AMEDIAFORMAT_KEY_CHANNEL_COUNT, &v)) d->src_channels = v;
         if (AMediaFormat_getInt64(f, AMEDIAFORMAT_KEY_DURATION, &us) && us > 0) d->info.ms = us / 1000;
         if (AMediaFormat_getInt32(f, AMEDIAFORMAT_KEY_BIT_RATE, &v) && v > 0) d->info.kbps = v / 1000;
-        else if (d->info.ms) d->info.kbps = (int)((int64_t)size * 8 / d->info.ms);
+        else if (d->info.ms) d->info.kbps = (int)(size * 8 / d->info.ms);
         d->info.rate = d->src_rate;
         d->info.channels = d->src_channels;
         /* floats keep what a 24-bit file has; a codec that cannot do that gives 16 bits. For

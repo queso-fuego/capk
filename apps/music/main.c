@@ -2,6 +2,7 @@
  * artist or album; and the song that plays, with its cover, a spectrum and a bar to move in it.
  * Android's codecs decode (capk_decode_open); player.c keeps the sound going, library.c the list. */
 #include "capk.h"
+#include "controls.h"
 #include "library.h"
 #include "player.h"
 #include "spectrum.h"
@@ -34,6 +35,7 @@ static struct {                         /* from one time to the next, in a file 
 static capk_app *app;
 static capk_font *font, *bold;          /* NULL: the 5x7 font */
 static int allowed;                     /* may read the phone's music */
+#define MAY_READ "android.permission.READ_MEDIA_AUDIO"
 
 static song **list;                     /* as shown */
 static int nlist;
@@ -52,6 +54,7 @@ static int failures;                    /* songs in a row that did not play */
 static capk_timer tick;                 /* while it plays */
 static int bars_up;                     /* the spectrum has not come to rest */
 static float moving = -1;               /* 0..1: where a finger holds the seek bar */
+static capk_scroll scroll;              /* the list */
 
 static void on_tick(void *data);
 static void tell_song(void);
@@ -185,13 +188,13 @@ static const capk_canvas *status_icon(void)
 }
 
 /* the song and its cover, for the notification and the lock screen */
-static int told;                                /* 0: it has not heard of any */
+static int told;                                /* 0: they have not heard of any */
 static void tell_song(void)
 {
     static int64_t ms;
     static const uint32_t *px;
     const capk_canvas *c = now && cover_id == now->id && cover.px ? &cover : NULL;
-    if (!now || (told == now->id && ms == length && px == (c ? c->px : NULL))) return;
+    if (!now || (told == now->id && llabs(ms - length) < 1000 && px == (c ? c->px : NULL))) return;
     told = now->id;
     ms = length;
     px = c ? c->px : NULL;
@@ -215,7 +218,6 @@ static void run(int on)                         /* what the sound needs besides 
         capk_media(app, 0, now_ms, on_media);
     }
     if (on != playing) LOGI("music: %s at %lld ms", on ? "playing" : "held", (long long)now_ms);
-    if (on && !playing) told = 0;
     playing = on;
     capk_timer_start(&tick, 0, on_tick, NULL);
     capk_redraw(app);
@@ -407,8 +409,10 @@ static void set_repeat(int how)
     if (loaded && coming >= 0) seek(now_ms);
 }
 
-static void on_library(capk_app *a)             /* songs came or went */
+static void on_library(capk_app *a, int news)   /* they were looked for; news: songs came or went */
 {
+    capk_redraw(a);
+    if (!news) return;
     song **was = list;
     int n = nlist;
     list = NULL;
@@ -419,7 +423,6 @@ static void on_library(capk_app *a)             /* songs came or went */
         song *s = library_path(state.path);
         if (s && s->here) { set_now(s, state.ms); make_queue(); }
     }
-    capk_redraw(a);
 }
 
 static void sort(int by)
@@ -454,7 +457,7 @@ typedef struct {
     capk_box back, art, name, bars, seek, track, keys;      /* the player; track: the line in seek */
 } layout;
 
-static layout lay(capk_app *a)
+static layout lay_for(capk_app *a, int has_cover)
 {
     layout L;
     capk_box S = capk_safe(a);
@@ -483,8 +486,8 @@ static layout lay(capk_app *a)
     L.keys = (capk_box){ P.x, y -= kh, P.w, kh };
     L.seek = (capk_box){ P.x, y -= sh, P.w, sh };
     L.track = (capk_box){ P.x + capk_dp(a, 8), y + capk_dp(a, 14), P.w - capk_dp(a, 16), capk_dp(a, 4) };
-    int rest = y - P.y, has = cover.px != NULL;
-    int bars = wide || !has ? rest - nh - m : rest * 22 / 100;
+    int rest = y - P.y;
+    int bars = wide || !has_cover ? rest - nh - m : rest * 22 / 100;
     if (bars > capk_dp(a, 220)) bars = capk_dp(a, 220);
     if (bars < 0) bars = 0;
     L.bars = (capk_box){ P.x, y - bars, P.w, bars };
@@ -495,25 +498,11 @@ static layout lay(capk_app *a)
     return L;
 }
 
+static layout lay(capk_app *a) { return lay_for(a, cover.px != NULL); }
+
 static capk_box tab(const layout *L, capk_app *a, int i) { return capk_cell(L->tabs, i, 3, capk_dp(a, 6)); }
 
-static void clamp(capk_app *a, const layout *L)
-{
-    int foot = now ? 0 : a->height - capk_bottom(a);        /* the last row can come out from under the system's bar */
-    float most = (float)(nlist * row_h(a) + foot - L->rows.h);
-    if (kept.y > most) kept.y = most;
-    if (kept.y < 0) kept.y = 0;
-}
-
 /* ------------------------------------------------------------------ drawing */
-
-static void triangle(capk_canvas *c, int x, int y, int w, int h, int left, uint32_t color)  /* pointing right or left */
-{
-    for (int i = 0; i < h; i++) {
-        int d = i < h / 2 ? i : h - 1 - i, n = (2 * d + 1) * w / h;
-        capk_rect(c, left ? x + w - n : x, y + i, n, 1, color);
-    }
-}
 
 enum { SHUFFLE, PREV, PLAY, NEXT, REPEAT, KEYS };
 
@@ -522,20 +511,17 @@ static void key_button(capk_canvas *c, capk_app *a, capk_box b, int what, const 
 {
     static const char *const labels[KEYS] = { "SHUFFLE", "PREV", "PLAY", "NEXT", "REPEAT" };
     int on = (what == SHUFFLE && state.shuffle) || (what == REPEAT && state.repeat), main = what == PLAY;
-    uint32_t bg = main ? p->accent : p->bg, ink = main ? p->on_accent : on ? p->accent : what == SHUFFLE || what == REPEAT ? p->dim : p->ink;
+    uint32_t ink = main ? p->on_accent : on ? p->accent : what == SHUFFLE || what == REPEAT ? p->dim : p->ink;
     int u = (b.h < b.w ? b.h : b.w) / 2, cx = b.x + b.w / 2, cy = b.y + b.h / 2, t = capk_dp(a, 2);
     int most = capk_dp(a, main ? 34 : 26);
     if (u > most) u = most;
     capk_box face = main ? (capk_box){ cx - u, cy - u, 2 * u, 2 * u } : b;
     uint32_t behind = main && kept.screen == LIST ? p->bar : p->bg;
     capk_button(c, face, 1, behind, behind, what == PLAY && playing ? "PAUSE" : labels[what]);
-    if (main) capk_circle(c, cx, cy, u, bg);
+    if (main) capk_circle(c, cx, cy, u, p->accent);
     int h = u * 7 / 10, w = h * 9 / 10, e = u / 3;
-    if (what == PLAY && playing) {
-        capk_rect(c, cx - w / 2, cy - h / 2, w * 2 / 5, h, ink);
-        capk_rect(c, cx + w / 2 - w * 2 / 5, cy - h / 2, w * 2 / 5, h, ink);
-    } else if (what == PLAY) {
-        triangle(c, cx - w / 2 + w / 8, cy - h / 2, w, h, 0, ink);
+    if (what == PLAY) {
+        play_sign(c, cx, cy, u, playing, ink);
     } else if (what == PREV || what == NEXT) {
         int left = what == PREV, bar = w / 5 + 1;
         triangle(c, cx - w / 2 + (left ? bar : -bar) / 2, cy - h / 2, w, h, left, ink);
@@ -574,23 +560,10 @@ static const char *kind_text(void)
     return dot && !strcasecmp(dot, ".flac") ? "FLAC" : dot && !strcasecmp(dot, ".wav") ? "WAV" : "PCM";
 }
 
-static const char *clock_text(char *d, size_t n, int64_t ms)
-{
-    int s = (int)(ms / 1000);
-    if (s < 3600) snprintf(d, n, "%d:%02d", s / 60, s % 60);
-    else snprintf(d, n, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60);
-    return d;
-}
-
 static void below_text(char *d, size_t n, const song *s, int album_first)      /* the line under a title */
 {
     const char *x = album_first ? s->album : s->artist, *y = album_first ? s->artist : s->album;
     snprintf(d, n, "%s%s%s", x, *x && *y ? "  \302\267  " : "", y);             /* a middle dot */
-}
-
-static void fit_button(capk_canvas *c, capk_app *a, capk_box b, uint32_t bg, uint32_t fg, const char *s)
-{
-    capk_button(c, b, capk_text_fit(scale(a), 1, b.w - capk_dp(a, 6), s), bg, fg, s);
 }
 
 static void text_at(capk_canvas *c, capk_font *f, int px, int x, int y, int w, uint32_t color, const char *s, int center)
@@ -625,14 +598,11 @@ static void draw_rows(capk_canvas *c, capk_app *a, const layout *L, const palett
         capk_font_cut(c, font, x, ty + bl, w - lw, small, p->dim, text);
         capk_rect(c, x, y + rh - 1, w, 1, p->line);
     }
-    int all = nlist * rh;                       /* how far down this is */
-    if (all > L->rows.h) {
-        int h = (int)((int64_t)L->rows.h * L->rows.h / all), least = capk_dp(a, 24);
-        if (h < least) h = least;
-        capk_rect(c, S.x + S.w - capk_dp(a, 4), L->rows.y + (int)(kept.y / (float)(all - L->rows.h) * (float)(L->rows.h - h)),
-                  capk_dp(a, 3), h, p->key);
-    }
+    capk_scroll_bar(c, a, kept.y, nlist * rh, L->rows, p->key);
 }
+
+static capk_timer count;
+static void on_count(void *data) { (void)data; capk_redraw(app); }
 
 static void draw_list(capk_canvas *c, capk_app *a, const layout *L, const palette *p)
 {
@@ -647,17 +617,17 @@ static void draw_list(capk_canvas *c, capk_app *a, const layout *L, const palett
     else if (scanning && !nlist && of) snprintf(text, sizeof text, "Reading %d of %d", done, of);
     else if (scanning && !nlist) snprintf(text, sizeof text, "Looking for music");
     else snprintf(text, sizeof text, "%d song%s", nlist, nlist == 1 ? "" : "s");
-    if (scanning && !nlist) capk_redraw(a);
+    if (scanning && !nlist) capk_timer_start(&count, 200, on_count, NULL);      /* how many were read by then */
     capk_font_cut(c, bold, S.x + m, S.y + (L->bar.h - S.y - capk_font_line(bold, px)) / 2, L->theme.x - S.x - 2 * m, px, p->ink, text);
     capk_theme_button(c, a, L->theme, scale(a), p->key, p->ink);
     if (nlist) for (int i = 0; i < 3; i++) {
         int on = state.sort == i;
-        fit_button(c, a, capk_inset(tab(L, a, i), capk_dp(a, 4)), on ? p->accent : p->key, on ? p->on_accent : p->ink, tabs[i]);
+        capk_button_fit(c, a, capk_inset(tab(L, a, i), capk_dp(a, 4)), scale(a), on ? p->accent : p->key, on ? p->on_accent : p->ink, tabs[i]);
     }
     if (!allowed) {
         capk_box b = { S.x + 2 * m, L->allow.y - capk_dp(a, 96), S.w - 4 * m, capk_dp(a, 90) };
         capk_font_wrap(c, font, b, px_big(a), p->dim, "To list the music on this phone, the app needs the permission to read it.", NULL, NULL);
-        fit_button(c, a, L->allow, p->accent, p->on_accent, "ALLOW");
+        capk_button_fit(c, a, L->allow, scale(a), p->accent, p->on_accent, "ALLOW");
     } else if (!nlist && !scanning) {
         capk_box b = { S.x + 2 * m, S.y + S.h / 3, S.w - 4 * m, S.h / 2 };
         capk_font_wrap(c, font, b, px_big(a), p->dim, "There is no music on this phone yet. MP3, FLAC, Ogg, Opus, M4A and WAV files "
@@ -706,15 +676,13 @@ static void draw_player(capk_canvas *c, capk_app *a, const palette *p)
     int art = L.art.w < L.art.h ? L.art.w : L.art.h;
     /* asked for at the size it has when there is one, so that it comes once */
     if (now && !cover.px && cover_id != now->id) {
-        cover.px = (uint32_t *)&art;            /* as if there were one */
-        layout with = lay(a);
-        cover.px = NULL;
+        layout with = lay_for(a, 1);
         want_cover(with.art.w < with.art.h ? with.art.w : with.art.h);
     } else if (cover.px) {
         want_cover(art);
     }
     capk_rect(c, L.bar.x, L.bar.y, L.bar.w, L.bar.h, p->bar);
-    fit_button(c, a, L.back, p->key, p->ink, "LIST");
+    capk_button_fit(c, a, L.back, scale(a), p->key, p->ink, "LIST");
     capk_theme_button(c, a, L.theme, scale(a), p->key, p->ink);
     if (!now) return;
 
@@ -753,10 +721,8 @@ static void draw_player(capk_canvas *c, capk_app *a, const palette *p)
 
     /* the seek bar, the times under it */
     float f = moving >= 0 ? moving : length ? (float)now_ms / (float)length : 0;
-    int cy = L.track.y + L.track.h / 2, x = L.track.x + (int)(f * (float)L.track.w), ty = L.track.y + capk_dp(a, 14);
-    capk_rect(c, L.track.x, L.track.y, L.track.w, L.track.h, p->key);
-    capk_rect(c, L.track.x, L.track.y, x - L.track.x, L.track.h, p->accent);
-    capk_circle(c, x, cy, capk_dp(a, moving >= 0 ? 11 : 8), p->accent);
+    int ty = L.track.y + capk_dp(a, 14);
+    seek_bar(c, a, L.track, f, moving >= 0, p->key, p->accent);
     capk_font_text(c, font, L.track.x, ty, px_small(a), p->dim, clock_text(t, sizeof t, moving >= 0 ? (int64_t)(moving * (float)length) : now_ms));
     if (length) {
         clock_text(t, sizeof t, length);
@@ -769,8 +735,6 @@ static void draw_player(capk_canvas *c, capk_app *a, const palette *p)
     for (int i = 0; i < KEYS; i++) key_button(c, a, capk_cell(L.keys, i, KEYS, 0), i, p);
 }
 
-static float fling;                             /* of the list, pixels a second */
-
 void app_draw(capk_app *a, capk_canvas *c)
 {
     const palette *p = a->dark ? &dark : &light;
@@ -778,13 +742,8 @@ void app_draw(capk_app *a, capk_canvas *c)
     follow();
     if (kept.screen == PLAYER) { draw_player(c, a, p); return; }
     layout L = lay(a);
-    if (fling != 0) {
-        kept.y -= fling * a->dt;
-        fling *= expf(-a->dt * 2.5f);
-        if (fabsf(fling) < (float)capk_dp(a, 30)) fling = 0;
-    }
-    clamp(a, &L);
-    if (fling == 0) capk_animate(a, 0);
+    int foot = now ? 0 : a->height - capk_bottom(a);        /* the last row can come out from under the system's bar */
+    capk_scroll_move(a, &scroll, &kept.y, nlist * row_h(a) + foot - L.rows.h);
     draw_list(c, a, &L, p);
 }
 
@@ -793,16 +752,11 @@ void app_draw(capk_app *a, capk_canvas *c)
 static void show(capk_app *a, int screen)
 {
     kept.screen = screen;
-    fling = 0;
+    scroll = (capk_scroll){ 0 };
     moving = -1;
     capk_animate(a, 0);
     capk_timer_start(&tick, 0, on_tick, NULL);
     capk_redraw(a);
-}
-
-static const char *permission(capk_app *a)
-{
-    return a->activity->sdkVersion >= 33 ? "android.permission.READ_MEDIA_AUDIO" : "android.permission.READ_EXTERNAL_STORAGE";
 }
 
 static void press_player(capk_app *a, const layout *L, float x, float y)
@@ -825,7 +779,7 @@ static void press_list(capk_app *a, const layout *L, float x, float y)
         if (capk_inside(L->mini_play, x, y)) toggle();
         else show(a, PLAYER);
     } else if (!allowed && capk_inside(L->allow, x, y)) {
-        capk_permission(a, permission(a), 1);
+        capk_permission(a, MAY_READ, 1);
     }
     for (int i = 0; i < 3 && nlist; i++) if (capk_inside(tab(L, a, i), x, y)) sort(i);
     capk_redraw(a);
@@ -833,67 +787,29 @@ static void press_list(capk_app *a, const layout *L, float x, float y)
 
 static int touch(capk_app *a, const AInputEvent *e)
 {
-    static int on, moved;                       /* on the rows; it scrolls */
-    static float y0, last, speed;
-    static int64_t lt;
     float x = AMotionEvent_getX(e, 0), y = AMotionEvent_getY(e, 0);
-    int64_t t = AMotionEvent_getEventTime(e);
+    int what = AMotionEvent_getAction(e) & AMOTION_EVENT_ACTION_MASK;
     layout L = lay(a);
-    switch (AMotionEvent_getAction(e) & AMOTION_EVENT_ACTION_MASK) {
-    case AMOTION_EVENT_ACTION_SCROLL:
-        if (kept.screen == LIST) kept.y -= AMotionEvent_getAxisValue(e, AMOTION_EVENT_AXIS_VSCROLL, 0) * (float)row_h(a);
-        break;
-    case AMOTION_EVENT_ACTION_DOWN:
-        moved = fling != 0;                     /* a finger that stops the list picks nothing */
-        fling = speed = 0;
-        y0 = last = y;
-        lt = t;
-        on = 0;
+    if (kept.screen == LIST && capk_scroll_input(a, &scroll, &kept.y, e, allowed || nlist ? L.rows : (capk_box){ 0, 0, 0, 0 }, row_h(a))) {
+        int i = (int)((y - (float)L.rows.y + kept.y) / (float)row_h(a));
+        if (i >= 0 && i < nlist) {
+            if (list[i] == now && loaded) { if (!playing) run(1); }
+            else pick(list[i]);
+            show(a, PLAYER);
+        }
+        return 1;
+    }
+    if (what == AMOTION_EVENT_ACTION_DOWN) {
         moving = -1;
         if (capk_inside(L.theme, x, y)) capk_set_theme(a, a->theme + 1);
-        else if (kept.screen == LIST) {
-            on = (allowed || nlist) && capk_inside(L.rows, x, y);
-            if (!on) press_list(a, &L, x, y);
-        } else if (now && length && capk_inside(L.seek, x, y)) {
-            moving = 0;                         /* set below */
-        } else {
-            press_player(a, &L, x, y);
-        }
-        break;
-    case AMOTION_EVENT_ACTION_MOVE:
-        if (!on) break;
-        if (!moved && fabsf(y - y0) < (float)capk_dp(a, 8)) return 1;
-        if (!moved) { moved = 1; last = y; lt = t; return 1; }
-        if (t > lt) speed = speed * 0.4f + (y - last) / ((float)(t - lt) / 1e9f) * 0.6f;
-        kept.y -= y - last;
-        last = y;
-        lt = t;
-        break;
-    case AMOTION_EVENT_ACTION_UP:
-        if (on && !moved) {
-            int i = (int)((y - (float)L.rows.y + kept.y) / (float)row_h(a));
-            if (i >= 0 && i < nlist) {
-                if (list[i] == now && loaded) { if (!playing) run(1); }
-                else pick(list[i]);
-                show(a, PLAYER);
-            }
-        } else if (on && t - lt < 80000000 && fabsf(speed) > (float)capk_dp(a, 200)) {
-            fling = speed;
-            capk_animate(a, 1);
-        }
-        if (moving >= 0) seek((int64_t)((double)moving * (double)length));
-        on = 0;
-        moving = -1;
-        break;
-    case AMOTION_EVENT_ACTION_CANCEL:
-        on = 0;
-        moving = -1;
-        break;
+        else if (kept.screen == LIST) { if (!scroll.on) press_list(a, &L, x, y); }
+        else if (now && length && capk_inside(L.seek, x, y)) moving = 0;        /* set below */
+        else press_player(a, &L, x, y);
+        capk_redraw(a);
     }
-    if (moving >= 0) {
-        float f = (x - (float)L.track.x) / (float)L.track.w;
-        moving = f < 0 ? 0 : f > 1 ? 1 : f;
-    }
+    if (moving < 0) return 1;
+    if (what == AMOTION_EVENT_ACTION_UP) seek((int64_t)((double)moving * (double)length));
+    moving = what == AMOTION_EVENT_ACTION_UP || what == AMOTION_EVENT_ACTION_CANCEL ? -1 : seek_at(L.track, x);
     capk_redraw(a);
     return 1;
 }
@@ -935,7 +851,7 @@ static void on_life(int resumed)
         save_state();
         return;
     }
-    allowed = capk_permission(app, permission(app), 0);
+    allowed = capk_permission(app, MAY_READ, 0);
     LOGI("music: %s", allowed ? "may read the music" : "no permission to read the music");
     if (allowed) library_scan(app, on_library);
     capk_redraw(app);
@@ -951,15 +867,13 @@ void app_init(capk_app *a)
         font = capk_font_system("sans-serif");
         bold = capk_font_system_style("sans-serif", 1, 0);
         if (!bold) bold = font;
-        int layout_of_file = state.version;
-        if (capk_load_into(a, "music.state", &state, sizeof state) && state.version != layout_of_file)
-            memset(&state, 0, sizeof state);
+        if (capk_load_into(a, "music.state", &state, sizeof state) && state.version != STATE) memset(&state, 0, sizeof state);
         state.version = STATE;
         state.path[sizeof state.path - 1] = 0;
         if (state.sort < 0 || state.sort > BY_ALBUM) state.sort = BY_TITLE;
         if (state.repeat < 0 || state.repeat > ONE) state.repeat = OFF;
         library_load(a);
-        on_library(a);
+        on_library(a, 1);
     }
     int restored = capk_keep(a, &kept, sizeof kept);
     capk_on_lifecycle(on_life);

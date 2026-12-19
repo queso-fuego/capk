@@ -1,4 +1,5 @@
 #include "tags.h"
+#include "capk.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,19 +46,6 @@ static uint32_t safe32(const uint8_t *p)            /* ID3's: 7 bits in each byt
 
 /* ------------------------------------------------------------------ text */
 
-static size_t put_utf8(char *d, uint32_t c)
-{
-    if (c < 0x80) { d[0] = (char)c; return 1; }
-    if (c < 0x800) { d[0] = (char)(0xc0 | c >> 6); d[1] = (char)(0x80 | (c & 63)); return 2; }
-    if (c < 0x10000) {
-        d[0] = (char)(0xe0 | c >> 12); d[1] = (char)(0x80 | (c >> 6 & 63)); d[2] = (char)(0x80 | (c & 63));
-        return 3;
-    }
-    d[0] = (char)(0xf0 | c >> 18); d[1] = (char)(0x80 | (c >> 12 & 63));
-    d[2] = (char)(0x80 | (c >> 6 & 63)); d[3] = (char)(0x80 | (c & 63));
-    return 4;
-}
-
 enum { LATIN1, UTF16, UTF16BE, UTF8 };              /* as ID3 numbers them */
 
 /* text as one line of UTF-8, malloc'd, without spaces around it; NULL if nothing is left. Where
@@ -78,12 +66,12 @@ static char *text(const uint8_t *p, size_t n, int coding)
                 if (low >= 0xdc00 && low < 0xe000) { c = 0x10000 + ((c - 0xd800) << 10) + (low - 0xdc00); i += 2; }
             }
             if (c >= 0xd800 && c < 0xe000) c = 0xfffd;
-            o += put_utf8(o, c);
+            o += capk_utf8_put(o, c);
         }
     } else {
         for (size_t i = 0; i < n && p[i]; i++) {
             if (coding == UTF8) *o++ = (char)p[i];
-            else o += put_utf8(o, p[i]);
+            else o += capk_utf8_put(o, p[i]);
         }
     }
     *o = 0;
@@ -114,6 +102,14 @@ static void keep_number(int *to, char *s)
     free(s);
 }
 
+enum { TITLE, ARTIST, ALBUM, TRACK, DISC, COVER, KINDS };      /* the order of each names[] below */
+
+static void said(tags *t, int k, char *v)           /* v, malloc'd or NULL, is the file's TITLE..DISC */
+{
+    if (k < TRACK) keep(k == TITLE ? &t->title : k == ARTIST ? &t->artist : &t->album, v);
+    else keep_number(k == TRACK ? &t->track : &t->disc, v);
+}
+
 static void keep_cover(tags *t, const source *s, int64_t at, int64_t n)
 {
     if (t->cover || n < 8 || n > MAX_COVER) return;
@@ -126,25 +122,18 @@ static void keep_cover(tags *t, const source *s, int64_t at, int64_t n)
 /* one frame, its body at at..at + n of s */
 static void id3_frame(const source *s, const char *name, int64_t at, int64_t n, int cover, tags *t)
 {
-    static const char *const names[6][2] = {
+    static const char *const names[KINDS][2] = {
         { "TIT2", "TT2" }, { "TPE1", "TP1" }, { "TALB", "TAL" }, { "TRCK", "TRK" }, { "TPOS", "TPA" }, { "APIC", "PIC" }
     };
     int k = 0;
-    while (k < 6 && strcmp(name, names[k][0]) && strcmp(name, names[k][1])) k++;
-    if (k == 6 || n < 2) return;
+    while (k < KINDS && strcmp(name, names[k][0]) && strcmp(name, names[k][1])) k++;
+    if (k == KINDS || n < 2 || (k == COVER && !cover)) return;
     uint8_t d[MAX_TEXT + 1];
     size_t got = get(s, at, d, n < (int64_t)sizeof d ? (size_t)n : sizeof d);
     if (got < 2 || d[0] > UTF8) return;
-    if (k < 5) {
-        char *v = text(d + 1, got - 1, d[0]);
-        if (!v) return;
-        if (k < 3) keep(k == 0 ? &t->title : k == 1 ? &t->artist : &t->album, v);
-        else keep_number(k == 3 ? &t->track : &t->disc, v);
-        return;
-    }
+    if (k != COVER) { said(t, k, text(d + 1, got - 1, d[0])); return; }
     /* a picture: its type of file, what it shows (a byte), a description, and the file */
     size_t i = 1;
-    if (!cover) return;
     if (name[3]) { while (i < got && d[i]) i++; i++; }
     else i += 3;
     i++;
@@ -315,14 +304,13 @@ static void comments(const source *s, int64_t at, int64_t n, int cover, tags *t)
         int64_t len = le32(b);
         p += 4;
         if (len > end - p) return;
-        static const char *const names[6] = { "TITLE=", "ARTIST=", "ALBUM=", "TRACKNUMBER=", "DISCNUMBER=", "METADATA_BLOCK_PICTURE=" };
+        static const char *const names[KINDS] = { "TITLE=", "ARTIST=", "ALBUM=", "TRACKNUMBER=", "DISCNUMBER=", "METADATA_BLOCK_PICTURE=" };
         size_t got = get(s, p, b, len < (int64_t)sizeof b - 1 ? (size_t)len : sizeof b - 1);
         b[got] = 0;
-        for (int k = 0; k < 6; k++) {
+        for (int k = 0; k < KINDS; k++) {
             size_t w = strlen(names[k]);
             if (got < w || strncasecmp((char *)b, names[k], w)) continue;
-            if (k < 3) keep(k == 0 ? &t->title : k == 1 ? &t->artist : &t->album, text(b + w, got - w, UTF8));
-            else if (k < 5) keep_number(k == 3 ? &t->track : &t->disc, text(b + w, got - w, UTF8));
+            if (k != COVER) said(t, k, text(b + w, got - w, UTF8));
             else if (cover && !t->cover && len <= MAX_PACKET) {
                 uint8_t *d = copy(s, p + (int64_t)w, (size_t)len - w);
                 if (!d) continue;
@@ -361,7 +349,7 @@ static int flac(const source *s, int64_t at, int cover, tags *t)
 
 /* ------------------------------------------------------------------ Ogg */
 
-/* The second packet of the stream that starts at 0, malloc'd, put together from its pages. */
+/* The second packet of the stream that starts at at, malloc'd, put together from its pages. */
 static uint8_t *second_packet(const source *s, int64_t at, size_t *size)
 {
     uint8_t h[27 + 255], *d = NULL;
@@ -371,22 +359,27 @@ static uint8_t *second_packet(const source *s, int64_t at, size_t *size)
     for (int page = 0; page < 5000 && packet < 2; page++) {
         size_t got = get(s, at, h, sizeof h), lace;
         if (got < 27 || memcmp(h, "OggS", 4) || got < 27 + (lace = h[26])) break;
-        int64_t body = at + 27 + (int64_t)lace, all = 0;
+        int64_t body = at + 27 + (int64_t)lace, all = 0, from = -1;      /* from: where the packet is in this page */
+        size_t some = 0;                            /* and how much of it */
         if (!page) serial = le32(h + 14);
         int ours = le32(h + 14) == serial;
         for (size_t i = 0; i < lace; i++) {
             size_t k = h[27 + i];
             if (ours && packet == 1) {
-                if (n + k + 1 > cap) {
-                    uint8_t *more = n + k < MAX_PACKET ? realloc(d, cap = 2 * cap + 65536) : NULL;
-                    if (!more) { free(d); return NULL; }
-                    d = more;
-                }
-                if (get(s, body + all, d + n, k) < k) { free(d); return NULL; }
-                n += k;
+                if (from < 0) from = all;
+                some += k;
             }
             all += (int64_t)k;
             if (ours && k < 255) packet++;
+        }
+        if (from >= 0) {
+            if (n + some + 1 > cap) {               /* a page has less than 65536 */
+                uint8_t *more = n + some < MAX_PACKET ? realloc(d, cap = 2 * cap + 65536) : NULL;
+                if (!more) { free(d); return NULL; }
+                d = more;
+            }
+            if (get(s, body + from, d + n, some) < some) { free(d); return NULL; }
+            n += some;
         }
         at = body + all;
     }
@@ -455,15 +448,15 @@ static int mp4(const source *s, int cover, tags *t)
     int64_t list = atom(s, moov, end, "udta", &end);
     if (list >= 0) list = atom(s, list, end, "meta", &end);
     if (list >= 0) list = atom(s, list + 4, end, "ilst", &end);
-    static const char *const names[6] = { "\251nam", "\251ART", "\251alb", "trkn", "disk", "covr" };
-    for (int k = 0; list >= 0 && k < (cover ? 6 : 5); k++) {
+    static const char *const names[KINDS] = { "\251nam", "\251ART", "\251alb", "trkn", "disk", "covr" };
+    for (int k = 0; list >= 0 && k < (cover ? KINDS : COVER); k++) {
         uint8_t b[MAX_TEXT];
         if ((p = atom(s, list, end, names[k], &e)) < 0 || (p = atom(s, p, e, "data", &e)) < 0) continue;
         p += 8;                                     /* what kind of data, and the country */
-        if (k == 5) { keep_cover(t, s, p, e - p); continue; }
+        if (k == COVER) { keep_cover(t, s, p, e - p); continue; }
         size_t n = e > p ? get(s, p, b, e - p < (int64_t)sizeof b ? (size_t)(e - p) : sizeof b) : 0;
-        if (k < 3) keep(k == 0 ? &t->title : k == 1 ? &t->artist : &t->album, text(b, n, UTF8));
-        else if (n >= 4) *(k == 3 ? &t->track : &t->disc) = (int)be16(b + 2);
+        if (k < TRACK) said(t, k, text(b, n, UTF8));
+        else if (n >= 4) *(k == TRACK ? &t->track : &t->disc) = (int)be16(b + 2);
     }
     return 0;
 }

@@ -19,10 +19,8 @@
  * onReceive is Java_capk_Wake_onReceive in runtime/wake.c; those of play are in runtime/play.c.
  * Format: https://source.android.com/docs/core/runtime/dex-format (version 035).
  */
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+#define TOOL "mkdex"
+#include "util.h"
 
 /* ------------------------------------------------------------------ the classes */
 
@@ -32,7 +30,7 @@
 typedef struct { const char *name, *sig; } method;      /* sig as in JNI */
 typedef struct {
     const char *option, *name, *super, *interface;      /* interface may be NULL */
-    method native[8];
+    method native[9];
 } class;
 static const class classes[] = {
     { "wake", "Lcapk/Wake;", "Landroid/content/BroadcastReceiver;", NULL,
@@ -45,7 +43,8 @@ static const class classes[] = {
     { "play", "Lcapk/Keys;", "Landroid/media/session/MediaSession$Callback;",
       "Landroid/media/AudioManager$OnAudioFocusChangeListener;",
       { { "onAudioFocusChange", "(I)V" }, { "onPause", "()V" }, { "onPlay", "()V" }, { "onSeekTo", "(J)V" },
-        { "onSkipToNext", "()V" }, { "onSkipToPrevious", "()V" }, { "onStop", "()V" } } },
+        { "onSkipToNext", "()V" }, { "onSkipToPrevious", "()V" }, { "onStop", "()V" },
+        { "toString", "()Ljava/lang/String;" } } },
     /* headphones unplugged */
     { "play", "Lcapk/Noisy;", "Landroid/content/BroadcastReceiver;", NULL,
       { { "onReceive", "(" CONTEXT INTENT ")V" } } },
@@ -66,20 +65,18 @@ static proto protos[MAX];
 static member methods[MAX];
 static uint32_t nstrings, ntypes, nprotos, nmethods;
 
-static void die(const char *what) { fprintf(stderr, "mkdex: %s\n", what); exit(1); }
-
 static uint32_t string(const char *s)                   /* its place, where it is already */
 {
     for (uint32_t i = 0; i < nstrings; i++) if (!strcmp(strings[i], s)) return i;
-    die("a string is missing");
+    die("a string is missing", NULL);
     return 0;
 }
 static void add_string(const char *s)
 {
     for (uint32_t i = 0; i < nstrings; i++) if (!strcmp(strings[i], s)) return;
-    if (nstrings == MAX) die("too many strings");
+    if (nstrings == MAX) die("too many strings", NULL);
     char *copy = malloc(strlen(s) + 1);
-    if (!copy) die("no memory");
+    if (!copy) die("no memory", NULL);
     strings[nstrings++] = strcpy(copy, s);
 }
 static int by_string(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
@@ -97,7 +94,7 @@ static int cut(const char *sig, char out[5][80])
         if (*s == ')') { e = s + 1; continue; }
         e = *s == 'L' ? strchr(s, ';') + 1 : s + 1;     /* no arrays here */
         int k = s > sig + 1 && s[-1] == ')' ? 0 : n++;
-        if (n > 5 || e - s >= 80) die("a signature is too long");
+        if (n > 5 || e - s >= 80) die("a signature is too long", NULL);
         memcpy(out[k], s, (size_t)(e - s));
         out[k][e - s] = 0;
     }
@@ -116,7 +113,7 @@ static const char *shorty(char t[5][80], int n)
 static uint32_t type(const char *s)
 {
     for (uint32_t i = 0, k = string(s); i < ntypes; i++) if (types[i] == k) return i;
-    die("a type is missing");
+    die("a type is missing", NULL);
     return 0;
 }
 
@@ -141,7 +138,7 @@ static member member_of(const char *cls, const char *name, const char *sig)
 {
     proto p = proto_of(sig);
     for (uint32_t i = 0; i < nprotos; i++) if (!by_proto(&protos[i], &p)) return (member){ type(cls), i, string(name) };
-    die("a prototype is missing");
+    die("a prototype is missing", NULL);
     return (member){ 0, 0, 0 };
 }
 static int by_member(const void *a, const void *b)
@@ -155,7 +152,7 @@ static uint32_t place(const char *cls, const char *name, const char *sig)
 {
     member m = member_of(cls, name, sig);
     for (uint32_t i = 0; i < nmethods; i++) if (!by_member(&methods[i], &m)) return i;
-    die("a method is missing");
+    die("a method is missing", NULL);
     return 0;
 }
 
@@ -208,7 +205,7 @@ static void take_method(const char *cls, const char *name, const char *sig)
 {
     member m = member_of(cls, name, sig);
     for (uint32_t i = 0; i < nmethods; i++) if (!by_member(&methods[i], &m)) return;
-    if (nmethods == MAX) die("too many methods");
+    if (nmethods == MAX) die("too many methods", NULL);
     methods[nmethods++] = m;
 }
 
@@ -232,12 +229,11 @@ static void fill_tables(void)
 static uint8_t dex[8192];              /* with every class it is under 3 KiB */
 static uint32_t pos;
 
-static void p8(uint32_t v) { if (pos == sizeof dex) die("the file is too large"); dex[pos++] = (uint8_t)v; }
+static void p8(uint32_t v) { if (pos == sizeof dex) die("the file is too large", NULL); dex[pos++] = (uint8_t)v; }
 static void p16(uint32_t v) { p8(v); p8(v >> 8); }
 static void p32(uint32_t v) { p16(v); p16(v >> 16); }
 static void uleb(uint32_t v) { for (; v > 0x7f; v >>= 7) p8(v | 0x80); p8(v); }
 static void align4(void) { while (pos & 3) p8(0); }
-static void set32(uint32_t at, uint32_t v) { for (int i = 0; i < 4; i++) dex[at + (uint32_t)i] = (uint8_t)(v >> 8 * i); }
 
 enum { ACC_PUBLIC = 1, ACC_STATIC = 8, ACC_FINAL = 0x10, ACC_NATIVE = 0x100, ACC_CONSTRUCTOR = 0x10000 };
 #define NO_INDEX 0xffffffffu
@@ -391,12 +387,9 @@ int main(int argc, char **argv)
     p32(0); p32(0);                                           /* no fields */
     p32(nmethods); p32(method_ids); p32(nchosen); p32(class_defs); p32(size - data); p32(data);
     sha1(dex + 32, size - 32, dex + 12);
-    set32(8, adler32(dex + 12, size - 12));
+    pos = 8;
+    p32(adler32(dex + 12, size - 12));
 
-    FILE *f = fopen(argv[1], "wb");
-    if (!f || fwrite(dex, 1, size, f) != size || fclose(f)) {
-        fprintf(stderr, "mkdex: cannot write %s\n", argv[1]);
-        return 1;
-    }
+    write_file(argv[1], dex, size);
     return 0;
 }

@@ -41,6 +41,7 @@ typedef struct { entry *e; int n; } list;
 static list pics;                       /* the images of kept.folder */
 static list rows;                       /* the browser's: folders first, then images */
 static int allowed;                     /* holds the permission to read the user's images */
+#define MAY_READ "android.permission.READ_MEDIA_IMAGES"
 
 /* ------------------------------------------------------------------ layout */
 
@@ -292,12 +293,6 @@ static void open_folder(capk_app *a, const char *folder, const char *name)
 
 /* ------------------------------------------------------------------ the browser */
 
-static const char *permission(capk_app *a)
-{
-    return a->activity->sdkVersion >= 33 ? "android.permission.READ_MEDIA_IMAGES"
-                                         : "android.permission.READ_EXTERNAL_STORAGE";
-}
-
 static int visible_rows(capk_app *a) { return view(a).h / row_h(a); }
 
 static void clamp_scroll(capk_app *a)
@@ -315,7 +310,7 @@ static void browse(capk_app *a, const char *dir)
     if (strcmp(d, kept.dir)) kept.scroll = 0;
     snprintf(kept.dir, sizeof kept.dir, "%s", d);
     kept.browsing = 1;
-    allowed = capk_permission(a, permission(a), 0);
+    allowed = capk_permission(a, MAY_READ, 0);
     if (scan(kept.dir, 1, &rows) < 0 && strcmp(kept.dir, STORAGE)) {     /* gone: the top */
         snprintf(kept.dir, sizeof kept.dir, "%s", STORAGE);
         kept.scroll = 0;
@@ -575,7 +570,7 @@ static void toggle_zoom(capk_app *a, float x, float y)     /* FIT, 1:1, double t
 static void open_browser(capk_app *a)          /* OPEN: where the image is, or was last */
 {
     browse(a, kept.folder[0] ? kept.folder : kept.dir[0] ? kept.dir : STORAGE);
-    if (!allowed) capk_permission(a, permission(a), 1);
+    if (!allowed) capk_permission(a, MAY_READ, 1);
 }
 
 static void scroll_by(capk_app *a, float rows_down)
@@ -656,7 +651,7 @@ static int browser_input(capk_app *a, const AInputEvent *e)
         else if (capk_inside(button(a, 0, 3), x, y)) { if (strcmp(kept.dir, STORAGE)) up(a); }
         else if (capk_inside(button(a, 1, 3), x, y)) { kept.browsing = 0; open_folder(a, "", ""); }
         else if (capk_inside(button(a, 2, 3), x, y)) close_browser(a);
-        else if (!allowed) { if (capk_inside(allow_box(a), x, y)) capk_permission(a, permission(a), 1); }
+        else if (!allowed) { if (capk_inside(allow_box(a), x, y)) capk_permission(a, MAY_READ, 1); }
         else if (capk_inside(view(a), x, y)) { g.on = 1; g.moved = 0; g.start_y = g.last_y = y; }
         return 1;
     }

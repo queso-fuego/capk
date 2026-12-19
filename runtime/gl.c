@@ -272,7 +272,8 @@ static void lay_ui(capk_app *a)
     glBindTexture(GL_TEXTURE_2D, ui_tex);
     glBindSampler(0, 0);
     glUniform1i(glGetUniformLocation(ui_prog, "layer"), 0);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
+    /* a layer with nothing on it, as over a video, would still take the GPU the whole screen's pixels */
+    if (memchr(ui_old_rows, 1, (size_t)ui_h)) glDrawArrays(GL_TRIANGLES, 0, 3);
 }
 
 /* ------------------------------------------------------------------ hooks for capk.c */

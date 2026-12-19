@@ -196,20 +196,6 @@ static layout lay(capk_app *a)
     return L;
 }
 
-/* img as large as fits in b, keeping its shape, centered */
-static capk_box fit(const capk_canvas *img, capk_box b)
-{
-    capk_box r = b;
-    if ((int64_t)img->w * b.h > (int64_t)img->h * b.w) {
-        r.h = (int)((int64_t)img->h * b.w / img->w);
-        r.y = b.y + (b.h - r.h) / 2;
-    } else {
-        r.w = (int)((int64_t)img->w * b.h / img->h);
-        r.x = b.x + (b.w - r.w) / 2;
-    }
-    return r;
-}
-
 static void say(capk_canvas *c, capk_app *a, capk_box b, uint32_t color, const char *s, int dy)
 {
     capk_box t = { b.x, b.y + b.h / 2 + dy, b.w, 7 * scale(a) };
@@ -227,7 +213,7 @@ void app_draw(capk_app *a, capk_canvas *c)
     int s = scale(a);
     if (reviewing) {                /* the last photo, whole: a tap goes back */
         capk_clear(c, RGB(0, 0, 0));
-        capk_box b = fit(&whole, (capk_box){ 0, 0, c->w, c->h });
+        capk_box b = capk_fit((capk_box){ 0, 0, c->w, c->h }, whole.w, whole.h, 0);
         capk_image_draw(c, &whole, b.x, b.y, b.w, b.h);
         return;
     }
@@ -240,7 +226,7 @@ void app_draw(capk_app *a, capk_canvas *c)
     int st = capk_camera_state(a);
     const capk_canvas *f = capk_camera_frame(a);
     if (f && st == CAPK_CAMERA_ON) {
-        capk_box v = fit(f, L.view);
+        capk_box v = capk_fit(L.view, f->w, f->h, 0);
         capk_image_draw(c, f, v.x, v.y, v.w, v.h);
         if (capk_now_ns() < flash_until) capk_rect(c, v.x, v.y, v.w, v.h, RGB(255, 255, 255));
     } else if (st == CAPK_CAMERA_WAITING) {
@@ -267,7 +253,7 @@ void app_draw(capk_app *a, capk_canvas *c)
                 busy || st != CAPK_CAMERA_ON ? p->dim : p->ring);
     if (thumb.px) {
         capk_button(c, L.thumb, s, p->key, p->key, "LAST");
-        capk_box t = fit(&thumb, L.thumb);
+        capk_box t = capk_fit(L.thumb, thumb.w, thumb.h, 0);
         capk_image_draw(c, &thumb, t.x, t.y, t.w, t.h);
     }
     if (capk_camera_count(a) > 1)

@@ -25,7 +25,7 @@ typedef struct {
     int channels, rate;
     int wanted;                     /* between the start and the stop */
     /* output latency tuning, owned by the data callback once the stream is open */
-    int32_t xruns, grow_step;
+    int32_t xruns, grow_step;       /* grow_step 0: it stays as it is */
 } line;
 
 static line out = { .name = "audio", .direction = AAUDIO_DIRECTION_OUTPUT };
@@ -47,7 +47,7 @@ static aaudio_data_callback_result_t on_data(AAudioStream *s, void *user, void *
      * bursts would be safe everywhere but cost latency where the burst is not the mixer's
      * period: Waydroid's mixer takes 1024 frames, a burst is 960, and 1080 is enough. */
     int32_t x = AAudioStream_getXRunCount(s);
-    if (x > l->xruns && !relaxed) {
+    if (x > l->xruns && l->grow_step) {
         l->xruns = x;
         int32_t size = AAudioStream_getBufferSizeInFrames(s) + l->grow_step;
         if (size <= AAudioStream_getBufferCapacityInFrames(s))
@@ -123,7 +123,7 @@ static int open_stream(line *l, int channels)
     int burst = AAudioStream_getFramesPerBurst(l->stream);
     if (l->direction == AAUDIO_DIRECTION_OUTPUT) {
         l->xruns = AAudioStream_getXRunCount(l->stream);
-        l->grow_step = burst >= 8 ? burst / 8 : 1;
+        l->grow_step = relaxed ? 0 : burst >= 8 ? burst / 8 : 1;
         if (burst > 0 && !relaxed) AAudioStream_setBufferSizeInFrames(l->stream, burst);
     }
     LOGI("%s: %d Hz, %d channels, burst %d, buffer %d frames, %s", l->name, l->rate, channels,
@@ -210,9 +210,7 @@ int capk_audio_latency(void)
 {
     int64_t frame, ns;
     if (!out.stream || AAudioStream_getTimestamp(out.stream, CLOCK_MONOTONIC, &frame, &ns) != AAUDIO_OK) return 0;
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    double gone = (double)((int64_t)t.tv_sec * 1000000000 + t.tv_nsec - ns) / 1e6;      /* since that frame was heard */
+    double gone = (double)(capk_now_ns() - ns) / 1e6;      /* since that frame was heard */
     double ms = (double)(AAudioStream_getFramesWritten(out.stream) - frame) * 1000 / out.rate - gone;
     return ms > 0 && ms < 2000 ? (int)ms : 0;
 }

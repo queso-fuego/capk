@@ -491,8 +491,9 @@ static int check_dex(P b, size_t n)
         if (known[k].tag) NEED(!findel(known[k].tag, "name", known[k].name) == !has[k], "%s %s",
                                known[k].name, has[k] ? "is in classes.dex, but not in the manifest"
                                                      : "is in the manifest, but not in classes.dex");
-    if (has[1]) {
-        const attr *type = getattr(findel("service", "name", "capk.Play"), "foregroundServiceType");
+    const elem *play = findel("service", "name", "capk.Play");
+    if (play) {
+        const attr *type = getattr(play, "foregroundServiceType");
         NEED(type && type->has_int && type->int_ == 2, "capk.Play: foregroundServiceType is not mediaPlayback");
     }
     return 0;

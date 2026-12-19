@@ -26,9 +26,9 @@ extern song **songs;                    /* all ever seen, in no order */
 extern int nsongs;
 
 void  library_load(capk_app *a);        /* those known from last time */
-/* look for songs on a thread, reading the tags of new files; changed(app) is called when they
-   are in. Finds what the app has the permission to read. */
-void  library_scan(capk_app *a, void (*changed)(capk_app *a));
+/* look for songs on a thread, reading the tags of new files; changed(app, news) is called when they
+   are in, news 1 if any came, went or changed. Finds what the app has the permission to read. */
+void  library_scan(capk_app *a, void (*changed)(capk_app *a, int news));
 int   library_scanning(int *done, int *of);     /* 1 while it does; files read so far, and how many there are */
 song *library_path(const char *path);   /* the one there, or NULL */
 song *library_given(int fd, const char *name);  /* a song for a file without a path; fd stays open */

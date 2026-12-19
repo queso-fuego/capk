@@ -48,6 +48,14 @@ METHOD(void, Keys_onAudioFocusChange)(JNIEnv *env, jobject self, jint change)
     capk__media_focus(change);
 }
 
+/* Android tells those who want the audio focus apart by AudioManager.toString() + this: the default,
+   the class and a hash code, can be the same in two capk apps, and neither would hear of the other */
+METHOD(jstring, Keys_toString)(JNIEnv *env, jobject self)
+{
+    (void)self;
+    return (*env)->NewStringUTF(env, capk__data_dir());     /* it has the package's name in it */
+}
+
 /* headphones unplugged: the rest is not for the whole room */
 METHOD(void, Noisy_onReceive)(JNIEnv *env, jobject self, jobject context, jobject intent)
 {

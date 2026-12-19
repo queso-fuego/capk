@@ -212,7 +212,7 @@ SHUFFLE and REPEAT. The next song follows without a gap. A song opened from anot
 Files, plays too, and a headset's or a keyboard's keys work. It plays on when you leave the app,
 close it or turn the screen off, with the system's own player (cover, buttons and a seek bar) in
 the notifications and on the lock screen.
-- Android's codecs decode (`capk_decode_open`). One thread decodes ahead into a ring of 0.7
+- Android's codecs decode (`capk_decode_open`). One thread decodes ahead into a ring of 1.4
   seconds of sound that the audio callback plays from, with no locks (`player.c`); a pause or a jump
   fades within a few milliseconds, so that it does not click.
 - The tags and covers are read in C (`tags.c`), and kept in a file with the size and date of each
@@ -470,16 +470,22 @@ it; on Waydroid, whose camera fails, it checks that the app says so.
 
 What the runtime offers, and an app that shows each:
 
-- **UI helpers** (`runtime/ui.c`): `capk_dp` (dp to pixels), a `capk_box` type with
-  `capk_inside` for hit-testing, `capk_safe` (the screen inside the system bars and the camera
-  cutout), `capk_bottom` (where that ends, or the on-screen keyboard starts) and `capk_inset`
-  (a box with a margin taken off), `capk_cell` (the i-th of n cells
-  across a row), `capk_button`, `capk_text_center` and `capk_text_right`, `capk_text_fit`
-  (the largest scale at which text fits a width), and `capk_text_wrap` (word-wrapped text in a
-  box, which reports where a cursor goes). They keep no state: work out the boxes from the
-  screen size when drawing, and again when a touch comes in. `capk_text` takes UTF-8 and draws
-  a hollow box for what the 5x7 font lacks; `capk_utf8_next`, `capk_utf8_put` and
-  `capk_utf8_start` read, write and find the start of a character. `apps/pad` and `apps/keys` show the pattern.
+- **UI helpers** (`runtime/ui.c`): `capk_dp` (dp to pixels), a `capk_box` type with `capk_inside`
+  for hit-testing, `capk_safe` (the screen inside the system bars and the camera cutout),
+  `capk_bottom` (where that ends, or the on-screen keyboard starts) and `capk_inset` (a box with
+  a margin taken off), `capk_cell` (the i-th of n cells across a row), `capk_fit` (a picture's
+  box, its shape kept), `capk_button` and `capk_button_fit`, `capk_text_center` and
+  `capk_text_right`, `capk_text_fit` (the largest scale at which text fits a width), and
+  `capk_text_wrap` (word-wrapped text in a box, which reports where a cursor goes). They keep no
+  state: work out the boxes from the screen size when drawing, and again when a touch comes in.
+  `capk_text` takes UTF-8 and draws a hollow box for what the 5x7 font lacks; `capk_utf8_next`,
+  `capk_utf8_put` and `capk_utf8_start` read, write and find the start of a character. `apps/pad`
+  and `apps/keys` show the pattern.
+- **Lists that scroll** (`runtime/scroll.c`): `capk_scroll_input` takes the touches and the mouse's
+  wheel, and says when one was a tap; `capk_scroll_move` lets a quick swipe run on; `capk_scroll_bar`
+  shows how far down it is. `apps/music` and `apps/video` use them.
+- **The phone's files** (`runtime/walk.c`): `capk_walk` finds all those of a kind in shared storage,
+  as music, video and read do.
 - **TrueType text** (`runtime/font.c`), for text to read rather than labels: the 5x7 font
   stays the one for buttons. `capk_font_system("sans-serif")` (or `"serif"`, `"monospace"`)
   opens the phone's font, as libandroid's font matcher picks it, and `capk_font_file` /

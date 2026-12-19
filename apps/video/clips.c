@@ -1,14 +1,11 @@
 #include "clips.h"
-#include <dirent.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 #define MAX_FOUND 20000                 /* videos */
-#define MAX_DEPTH 24                    /* folders in folders */
 #define STILLS 80                       /* pictures kept */
 
 clip **list;
@@ -25,20 +22,6 @@ static int is_video(const char *name)
     const char *dot = strrchr(name, '.');
     for (size_t i = 0; dot && i < sizeof ends / sizeof *ends; i++) if (!strcasecmp(dot, ends[i])) return 1;
     return 0;
-}
-
-static char *name_of(const char *path)
-{
-    const char *s = strrchr(path, '/'), *dot;
-    s = s ? s + 1 : path;
-    dot = strrchr(s, '.');
-    return strndup(s, dot && dot > s ? (size_t)(dot - s) : strlen(s));
-}
-
-clip *clips_path(const char *path)
-{
-    for (int i = 0; i < nall; i++) if (!strcmp(all[i]->path, path)) return all[i];
-    return NULL;
 }
 
 /* ------------------------------------------------------------------ in order */
@@ -69,40 +52,25 @@ typedef struct { char *path; int64_t size, changed; } found;
 typedef struct { found *f; int n, cap, folders, ms; } search;
 static int scanning;
 
-static void look_in(search *s, char *path, size_t len, int depth)
+static int on_found(void *data, const char *path, int64_t size, int64_t changed)
 {
-    DIR *d = opendir(path);
-    if (!d) return;
-    s->folders++;
-    for (struct dirent *de; (de = readdir(d)) && s->n < MAX_FOUND; ) {
-        size_t n = strlen(de->d_name);
-        if (de->d_name[0] == '.' || len + n + 2 > PATH || (!depth && !strcmp(de->d_name, "Android"))) continue;
-        path[len] = '/';
-        memcpy(path + len + 1, de->d_name, n + 1);
-        int wanted = is_video(de->d_name);
-        struct statx st;
-        if (de->d_type == DT_DIR || (de->d_type == DT_UNKNOWN && !wanted)) {
-            if (depth < MAX_DEPTH) look_in(s, path, len + 1 + n, depth + 1);
-        } else if (wanted && !statx(AT_FDCWD, path, 0, STATX_TYPE | STATX_SIZE | STATX_MTIME, &st) && S_ISREG(st.stx_mode)) {
-            if (s->n == s->cap) {
-                found *more = realloc(s->f, (size_t)(s->cap = 2 * s->cap + 64) * sizeof *more);
-                if (!more) { s->cap = s->n; break; }
-                s->f = more;
-            }
-            found f = { strdup(path), (int64_t)st.stx_size, st.stx_mtime.tv_sec };
-            if (f.path) s->f[s->n++] = f;
-        }
+    search *s = data;
+    if (s->n == s->cap) {
+        found *more = realloc(s->f, (size_t)(s->cap = 2 * s->cap + 64) * sizeof *more);
+        if (!more) { s->cap = s->n; return 1; }
+        s->f = more;
     }
-    path[len] = 0;
-    closedir(d);
+    found f = { strdup(path), size, changed };
+    if (f.path) s->f[s->n++] = f;
+    return s->n == MAX_FOUND;
 }
 
 static void scan_work(void *arg)
 {
     search *s = arg;
     int64_t t0 = capk_now_ns();
-    char path[PATH] = STORAGE;
-    look_in(s, path, strlen(path), 0);
+    static const char *const not[] = { "Android", NULL };
+    s->folders = capk_walk(STORAGE, not, is_video, on_found, s);
     s->ms = (int)((capk_now_ns() - t0) / 1000000);
 }
 
@@ -125,7 +93,7 @@ static void on_scan(void *data)
         if (!c) {
             clip **more = realloc(all, (size_t)(nall + 1) * sizeof *more);
             if (more) all = more;
-            char *name = more ? name_of(f->path) : NULL;
+            char *name = more ? capk_file_title(f->path) : NULL;
             c = name ? calloc(1, sizeof *c) : NULL;
             if (!c) { free(name); free(f->path); continue; }
             c->path = f->path;

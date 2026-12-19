@@ -124,6 +124,8 @@ int      capk_inside(capk_box b, float x, float y);
 /* the i-th of n equal cells across row, gap pixels apart; together they fill the row */
 capk_box capk_cell(capk_box row, int i, int n, int gap);
 capk_box capk_inset(capk_box b, int d);         /* d pixels smaller on every side */
+/* where a w x h picture goes in b, centered: as big as fits, or (fill) so that none of b is left */
+capk_box capk_fit(capk_box b, int w, int h, int fill);
 /* the screen inside the system bars and the camera cutout (a->safe_*): where buttons and text
    can go. capk_inset(capk_safe(a), m) adds a margin. */
 capk_box capk_safe(const capk_app *a);
@@ -136,6 +138,9 @@ int      capk_text_fit(int max, int min, int w, const char *s);
 /* a filled box with its label centered */
 void     capk_button(capk_canvas *c, capk_box b, int scale, uint32_t bg, uint32_t fg,
                      const char *label);
+/* the same, with the label smaller if it would not fit */
+void     capk_button_fit(capk_canvas *c, const capk_app *a, capk_box b, int scale, uint32_t bg,
+                         uint32_t fg, const char *label);
 /* the theme button (see capk_set_theme): a half-filled circle and AUTO, LIGHT or DARK, its
    label for tests too. At scale it needs CAPK_THEME_W * scale pixels across; in a narrower box
    it draws smaller. */
@@ -153,6 +158,21 @@ const char *capk_theme_name(const capk_app *a);       /* "AUTO", "LIGHT" or "DAR
 #define CAPK_LINE 10
 const char *capk_text_wrap(capk_canvas *c, capk_box b, int scale, uint32_t color, const char *s,
                            int *cx, int *cy);
+
+/* A list that scrolls (runtime/scroll.c): a finger moves it, and a quick one leaves it moving for a
+   while. y is how far down it is, in pixels, which the app keeps; the rest is in a capk_scroll,
+   all 0 at first, and all 0 again to stop it, with capk_animate(a, 0).
+   capk_scroll_input takes the motion events; view is where the list is (w 0: nothing to touch
+   now), and a notch of a mouse's wheel moves it by so many pixels. It returns 1 for a tap: on
+   what the app has at the event's place.
+   capk_scroll_move, in app_draw before y is used, moves it on and keeps it in 0..most.
+   capk_scroll_bar shows how far down it is, if the list, all pixels high, is higher than view. */
+typedef struct { float fling, speed, y0, last; int64_t t; int on, moved; } capk_scroll;
+int      capk_scroll_input(capk_app *a, capk_scroll *s, float *y, const AInputEvent *e, capk_box view,
+                           int notch);
+void     capk_scroll_move(capk_app *a, capk_scroll *s, float *y, int most);
+void     capk_scroll_bar(capk_canvas *c, const capk_app *a, float y, int all, capk_box view,
+                         uint32_t color);
 
 /* TrueType text (runtime/font.c), beside the 5x7 font, which stays the one for buttons and
    labels: for text to read, in lower case and with accents. capk reads TrueType outlines
@@ -410,8 +430,7 @@ int  capk_audio_focus(capk_app *a, int on);
    ms, fn) when it holds; again when it moves in the song. -1: it must not play now, as during a
    call. capk_audio_start's stream then goes on when the activity pauses, and also after Back
    closed it (a->activity is NULL then). The system shows a notification with buttons and a bar
-   to seek in, and the song: tell it which with capk_media_song, after each start and when it
-   changes. fn gets what is pressed there or on a headset. It is also told to hold (CAPK_PAUSE)
+   to seek in, and the song: tell it which with capk_media_song, when it changes. fn gets what is pressed there or on a headset. It is also told to hold (CAPK_PAUSE)
    when another player starts, when headphones are unplugged, and for a call, after which
    CAPK_PLAY follows; capk_audio_focus is not needed. The notification goes when it is held for
    ten minutes, swiped off the recents while held, or with capk_media_stop.
@@ -474,7 +493,9 @@ int   capk_splice(char *text, size_t size, int from, int to, const char *utf8);
 
 /* 1 if the app holds permission `name` ("android.permission.POST_NOTIFICATIONS"). If not and
    ask is set, Android asks the user; the answer is not reported, so check again later (at the
-   next resume, say). The permission must be in the manifest too. */
+   next resume, say). The permission must be in the manifest too. Before Android 13,
+   READ_MEDIA_IMAGES, _VIDEO and _AUDIO are all READ_EXTERNAL_STORAGE: ask for the new one, and
+   have both in the manifest. */
 int   capk_permission(capk_app *a, const char *name, int ask);
 
 /* A notification, which the system draws, so it stays right while the app is frozen in the
@@ -644,6 +665,14 @@ int   capk_pdf_finds(const capk_app *a);
 int   capk_pdf_find(capk_pdf *p, const char *text, int first);
 void  capk_pdf_close(capk_pdf *p);       /* fn is not called again; NULL is fine */
 
+/* Look for files (runtime/walk.c): found gets each one in dir, and in the folders in it, whose name
+   wanted takes (1), with its size in bytes and when it was changed, in seconds since 1970, until
+   it returns 1. Left out are what starts with a dot, and the folders right in dir that skip names
+   (NULL ends it). It may take seconds: call it on a thread. It returns how many folders there were. */
+typedef int capk_found(void *user, const char *path, int64_t size, int64_t changed);
+int   capk_walk(const char *dir, const char *const *skip, int (*wanted)(const char *name), capk_found *found, void *user);
+char *capk_file_title(const char *path);      /* the file's name without its folder and ending, malloc'd */
+
 /* 1 if the app may read all of shared storage ("All files access"). Android shows an app only the
    pictures, sound and video there otherwise, not PDFs or other files. If not and ask is set, it opens the
    page in Settings where the user allows it: check again at the next resume. It needs
@@ -658,7 +687,7 @@ int   capk_opened_file(capk_app *a, char *name, size_t size);
 /* internal */
 const char *capk__data_dir(void);                         /* internalDataPath, kept */
 void capk__wake(void *env, void *context);                /* from wake.c: the alarm came */
-extern int capk__background;                              /* jni.c: capk_media keeps the sound going */
+extern int capk__background;                              /* set by jni.c: capk_media keeps the sound going */
 void capk__media_event(int what, int64_t arg);            /* from play.c, these four */
 void capk__media_focus(int change);
 void capk__media_service(void *env, void *service, void *intent);
@@ -717,6 +746,12 @@ int      capk__qr_mask(int mask, int x, int y);           /* 1: mask 0..7 turns 
 unsigned capk__qr_format_bits(int level, int mask);
 void     capk__qr_format_at(int size, int copy, int i, int *x, int *y);
 void     capk__qr_format(uint8_t *m, int size, unsigned bits);
+/* codec.c, for decode.c and video.c: the file in fd, which is closed, and its size: NULL if Android
+   cannot read it; and what comes next of it into each input buffer that is free: 1 if there was one */
+struct AMediaExtractor;
+struct AMediaCodec;
+struct AMediaExtractor *capk__codec_file(int fd, int64_t *size);
+int  capk__codec_feed(struct AMediaExtractor *ex, struct AMediaCodec *codec, int *fed);  /* *fed: the last of it is in */
 /* gl.c, set by capk_gl: capk.c draws through these (so an app without capk_gl links no GL) */
 typedef struct {
     int  (*frame)(capk_app *a, int ui);    /* ui: app_draw must run; 0 if nothing was drawn */

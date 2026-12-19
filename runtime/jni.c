@@ -788,6 +788,8 @@ int capk_permission(capk_app *a, const char *name, int ask)
     JNIEnv *env = begin_ctx(a, &ctx);
     if (!env) return 0;
     jrun r = run(env);
+    /* before Android 13, one permission is for all of them */
+    if (sdk < 33 && !strncmp(name, "android.permission.READ_MEDIA_", 30)) name = "android.permission.READ_EXTERNAL_STORAGE";
     jstring s = jtext(&r, name);
     jint state = jcall(&r, ctx, "checkSelfPermission", "(Ljava/lang/String;)I", s).i;
     int granted = r.ok && state == 0;                          /* PERMISSION_GRANTED */
@@ -985,7 +987,8 @@ void capk_notify_cancel(capk_app *a, int id)
 static struct {
     capk_app *app;
     capk_media_fn *fn;
-    jobject session, keys, noisy, lock, service, icon;  /* global references; session NULL: it is off */
+    jobject session, keys, noisy, lock, service;        /* global references; session NULL: it is off */
+    jobject song, icon;                 /* also global: a MediaMetadata and an Icon, the last song's */
     int asked;                          /* for the service, which is not there yet */
     int playing;
     int held;                           /* by a call, say: it goes on after that */
@@ -1083,20 +1086,12 @@ static void show_note(jrun *r, jobject ctx)
 static int media_open(jrun *r, jobject ctx)
 {
     if (media.session) return 0;
-    /* Android tells apps that want the audio focus apart by the hash code of what listens, and
-       two capk apps that start alike get the same one: neither would hear of the other. Each
-       hash code is made from the one before, so ask for as many as the process id says. */
-    JNIEnv *env = r->env;
-    for (int i = (int)(getpid() % 251); i > 0; i--) {
-        jobject o = jnew(r, "java/lang/Object", "()V");
-        jstatic(r, "java/lang/System", "identityHashCode", "(Ljava/lang/Object;)I", o);
-        J(DeleteLocalRef, o);
-    }
     media.keys = keep(r, own_object(r, ctx, "capk.Keys"));
     jobject s = jnew(r, "android/media/session/MediaSession", "(Landroid/content/Context;Ljava/lang/String;)V",
                      ctx, jtext(r, "capk"));
     jcall(r, s, "setCallback", "(Landroid/media/session/MediaSession$Callback;)V", media.keys);
     jcall(r, s, "setSessionActivity", "(Landroid/app/PendingIntent;)V", open_app(r, ctx));
+    if (media.song) jcall(r, s, "setMetadata", "(Landroid/media/MediaMetadata;)V", media.song);
     jcall(r, s, "setActive", "(Z)V", (jboolean)1);
     media.session = keep(r, s);
     return media.session ? 0 : -1;
@@ -1128,6 +1123,13 @@ static void media_awake(jrun *r, jobject ctx, int on)
     }
 }
 
+static void end_service(jrun *r)
+{
+    jcall(r, media.service, "stopForeground", "(I)V", (jint)1);                 /* STOP_FOREGROUND_REMOVE */
+    jcall(r, media.service, "stopSelf", "()V");
+    drop(r->env, &media.service);
+}
+
 static void media_quiet(int on)
 {
     if (media.quiet == on) return;
@@ -1148,26 +1150,27 @@ void capk_media_song(capk_app *a, const capk_song *s)
     JNIEnv *env = begin_ctx(a, &ctx);
     if (!env) return;
     jrun r = run(env);
+    const char *const text[3] = { s->title, s->artist, s->album };
+    static const char *const key[3] = { "android.media.metadata.TITLE", "android.media.metadata.ARTIST",
+                                        "android.media.metadata.ALBUM" };
+    jobject b = jnew(&r, "android/media/MediaMetadata$Builder", "()V");
+    for (int i = 0; i < 3; i++)
+        if (text[i]) jcall(&r, b, "putString", "(Ljava/lang/String;Ljava/lang/String;)Landroid/media/MediaMetadata$Builder;",
+                           jtext(&r, key[i]), jtext(&r, text[i]));
+    if (s->length) jcall(&r, b, "putLong", "(Ljava/lang/String;J)Landroid/media/MediaMetadata$Builder;",
+                         jtext(&r, "android.media.metadata.DURATION"), (jlong)s->length);
+    if (s->cover) jcall(&r, b, "putBitmap", "(Ljava/lang/String;Landroid/graphics/Bitmap;)Landroid/media/MediaMetadata$Builder;",
+                        jtext(&r, "android.media.metadata.ART"), bitmap_of(&r, s->cover));
+    drop(env, &media.song);                     /* kept also for a session that starts later */
+    media.song = keep(&r, jcall(&r, b, "build", "()Landroid/media/MediaMetadata;").l);
+    drop(env, &media.icon);
+    media.icon = keep(&r, small_icon(&r, ctx, s->icon));
+    free(media.title);
+    free(media.artist);
+    media.title = s->title ? strdup(s->title) : NULL;
+    media.artist = s->artist ? strdup(s->artist) : NULL;
     if (media.session) {
-        const char *const text[3] = { s->title, s->artist, s->album };
-        static const char *const key[3] = { "android.media.metadata.TITLE", "android.media.metadata.ARTIST",
-                                            "android.media.metadata.ALBUM" };
-        jobject b = jnew(&r, "android/media/MediaMetadata$Builder", "()V");
-        for (int i = 0; i < 3; i++)
-            if (text[i]) jcall(&r, b, "putString", "(Ljava/lang/String;Ljava/lang/String;)Landroid/media/MediaMetadata$Builder;",
-                               jtext(&r, key[i]), jtext(&r, text[i]));
-        if (s->length) jcall(&r, b, "putLong", "(Ljava/lang/String;J)Landroid/media/MediaMetadata$Builder;",
-                             jtext(&r, "android.media.metadata.DURATION"), (jlong)s->length);
-        if (s->cover) jcall(&r, b, "putBitmap", "(Ljava/lang/String;Landroid/graphics/Bitmap;)Landroid/media/MediaMetadata$Builder;",
-                            jtext(&r, "android.media.metadata.ART"), bitmap_of(&r, s->cover));
-        jcall(&r, media.session, "setMetadata", "(Landroid/media/MediaMetadata;)V",
-              jcall(&r, b, "build", "()Landroid/media/MediaMetadata;").l);
-        drop(env, &media.icon);
-        media.icon = keep(&r, small_icon(&r, ctx, s->icon));
-        free(media.title);
-        free(media.artist);
-        media.title = s->title ? strdup(s->title) : NULL;
-        media.artist = s->artist ? strdup(s->artist) : NULL;
+        jcall(&r, media.session, "setMetadata", "(Landroid/media/MediaMetadata;)V", media.song);
         show_note(&r, ctx);
     }
     end(env);
@@ -1175,13 +1178,13 @@ void capk_media_song(capk_app *a, const capk_song *s)
 
 int capk_media(capk_app *a, int playing, int64_t ms, capk_media_fn *fn)
 {
+    if (!playing && !media.session) return 0;
     jobject ctx;
     JNIEnv *env = begin_ctx(a, &ctx);
     if (!env) return -1;
     jrun r = run(env);
     int was = media.playing;
     playing = playing != 0;
-    if (!playing && !media.session) { end(env); return 0; }
     media.app = a;
     media.fn = fn;
     int ok = !media_open(&r, ctx);
@@ -1219,9 +1222,10 @@ int capk_media(capk_app *a, int playing, int64_t ms, capk_media_fn *fn)
 
 void capk_media_stop(capk_app *a)
 {
+    if (!media.session) return;
     jobject ctx;
     JNIEnv *env = begin_ctx(a, &ctx);
-    if (!env || !media.session) { if (env) end(env); return; }
+    if (!env) return;
     jrun r = run(env);
     LOGI("media: over");
     capk_timer_stop(&media.idle);
@@ -1233,12 +1237,7 @@ void capk_media_stop(capk_app *a)
     jcall(&r, media.session, "release", "()V");
     drop(env, &media.session);
     drop(env, &media.keys);
-    drop(env, &media.icon);
-    if (media.service) {                        /* else it stops when it comes */
-        jcall(&r, media.service, "stopForeground", "(I)V", (jint)1);            /* STOP_FOREGROUND_REMOVE */
-        jcall(&r, media.service, "stopSelf", "()V");
-        drop(env, &media.service);
-    }
+    if (media.service) end_service(&r);         /* else it stops when it comes */
     end(env);
 }
 
@@ -1272,9 +1271,7 @@ void capk__media_service(void *jnienv, void *service_object, void *intent)
     show_note(&r, service_object);
     if (!media.session) {                               /* it was over before this came */
         r = run(env);
-        jcall(&r, media.service, "stopForeground", "(I)V", (jint)1);
-        jcall(&r, media.service, "stopSelf", "()V");
-        drop(env, &media.service);
+        end_service(&r);
         return;
     }
     jstring js = intent ? jcall(&r, intent, "getAction", "()Ljava/lang/String;").l : NULL;
@@ -1298,8 +1295,7 @@ void capk__media_stop(int unless_playing)
 
 /* ------------------------------------------------------------------ waking up */
 
-/* The receiver, the one Java class an app can have: tools/mkdex.c writes it, and it calls
-   capk__wake. The broadcast thaws a frozen process, whose looper then runs, and starts a new
+/* The receiver: tools/mkdex.c writes its class, which calls capk__wake. The broadcast thaws a frozen process, whose looper then runs, and starts a new
    one if Android killed it. */
 #define WAKE_RECEIVER "capk.Wake"
 

@@ -1,17 +1,14 @@
 #include "library.h"
 #include "tags.h"
-#include <dirent.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 #define FILE_NAME "library.txt"
 #define FIRST_LINE "capk-music 1"
 #define MAX_FOUND 50000                 /* songs */
-#define MAX_DEPTH 24                    /* folders in folders */
 
 song **songs;
 int nsongs;
@@ -24,13 +21,10 @@ int is_song(const char *name)
     return 0;
 }
 
-/* the file's name without its folder and ending, malloc'd */
+/* the file's name as a title, malloc'd */
 static char *name_of(const char *path)
 {
-    const char *s = strrchr(path, '/');
-    s = s ? s + 1 : path;
-    const char *dot = strrchr(s, '.');
-    char *d = strndup(s, dot && dot > s ? (size_t)(dot - s) : strlen(s));
+    char *d = capk_file_title(path);
     for (char *p = d; p && *p; p++) if (*p == '_') *p = ' ';
     return d;
 }
@@ -67,11 +61,11 @@ song *library_path(const char *path)
     return NULL;
 }
 
-static void describe(song *s, const tags *t)
+static void describe(song *s, const char *name, const tags *t)
 {
-    char *name = name_of(s->path);
-    set(&s->title, t->title ? t->title : name);
-    free(name);
+    char *title = t->title ? NULL : name_of(name);
+    set(&s->title, t->title ? t->title : title);
+    free(title);
     set(&s->artist, t->artist);
     set(&s->album, t->album);
     s->disc = t->disc;
@@ -84,10 +78,7 @@ song *library_given(int fd, const char *name)
     tags t;
     song *s = add(NULL, name);
     if (s && !tags_read(fd, 0, &t)) {
-        if (t.title) set(&s->title, t.title);
-        set(&s->artist, t.artist);
-        set(&s->album, t.album);
-        s->ms = t.ms;
+        describe(s, name, &t);
         tags_free(&t);
     }
     return s;
@@ -189,47 +180,29 @@ typedef struct { known f; tags t; int fresh; } found;
 typedef struct { known *k; int nk; found *f; int n, cap, folders, read, ms; } search;
 static int scanning, files, files_read;         /* the last two are the search's thread's, read atomically */
 static capk_app *app;
-static void (*on_change)(capk_app *a);
+static void (*on_change)(capk_app *a, int news);
 
 static int by_path(const void *x, const void *y) { return strcmp(((const known *)x)->path, ((const known *)y)->path); }
 
-static void look_in(search *s, char *path, size_t len, int depth)
+static int on_found(void *data, const char *path, int64_t size, int64_t changed)
 {
-    DIR *d = opendir(path);
-    if (!d) return;
-    s->folders++;
-    for (struct dirent *de; (de = readdir(d)) && s->n < MAX_FOUND; ) {
-        static const char *const not[] = { "Android", "Ringtones", "Notifications", "Alarms" };
-        size_t n = strlen(de->d_name);
-        int skip = de->d_name[0] == '.' || len + n + 2 > PATH;
-        for (size_t i = 0; depth == 0 && i < sizeof not / sizeof *not; i++) skip |= !strcmp(de->d_name, not[i]);
-        if (skip) continue;
-        path[len] = '/';
-        memcpy(path + len + 1, de->d_name, n + 1);
-        int wanted = is_song(de->d_name);
-        struct statx st;
-        if (de->d_type == DT_DIR || (de->d_type == DT_UNKNOWN && !wanted)) {
-            if (depth < MAX_DEPTH) look_in(s, path, len + 1 + n, depth + 1);
-        } else if (wanted && !statx(AT_FDCWD, path, 0, STATX_TYPE | STATX_SIZE | STATX_MTIME, &st) && S_ISREG(st.stx_mode)) {
-            if (s->n == s->cap) {
-                found *more = realloc(s->f, (size_t)(s->cap = 2 * s->cap + 64) * sizeof *more);
-                if (!more) { s->cap = s->n; break; }
-                s->f = more;
-            }
-            found f = { .f = { strdup(path), (int64_t)st.stx_size, st.stx_mtime.tv_sec } };
-            if (f.f.path) s->f[s->n++] = f;
-        }
+    search *s = data;
+    if (s->n == s->cap) {
+        found *more = realloc(s->f, (size_t)(s->cap = 2 * s->cap + 64) * sizeof *more);
+        if (!more) { s->cap = s->n; return 1; }
+        s->f = more;
     }
-    path[len] = 0;
-    closedir(d);
+    found f = { .f = { strdup(path), size, changed } };
+    if (f.f.path) s->f[s->n++] = f;
+    return s->n == MAX_FOUND;
 }
 
 static void scan_work(void *arg)
 {
     search *s = arg;
     int64_t t0 = capk_now_ns();
-    char path[PATH] = STORAGE;
-    look_in(s, path, strlen(path), 0);
+    static const char *const not[] = { "Android", "Ringtones", "Notifications", "Alarms", NULL };
+    s->folders = capk_walk(STORAGE, not, is_song, on_found, s);
     __atomic_store_n(&files, s->n, __ATOMIC_RELAXED);
     if (s->nk) qsort(s->k, (size_t)s->nk, sizeof *s->k, by_path);
     for (int i = 0; i < s->n; i++) {
@@ -255,14 +228,14 @@ static int songs_by_path(const void *x, const void *y)
 static void on_scan(void *data)
 {
     search *s = data;
-    int before = 0, same = 0;
+    enum { WAS = -1 };                          /* here: it was, before this search */
+    int news = 0;
     scanning = 0;
     song **sorted = malloc((size_t)(nsongs + 1) * sizeof *sorted);      /* to find them by: there may be thousands */
     int n = 0;
     for (int i = 0; i < nsongs && sorted; i++) {
         if (!songs[i]->path) continue;
-        before += songs[i]->here;
-        songs[i]->here = 0;
+        songs[i]->here = songs[i]->here ? WAS : 0;
         sorted[n++] = songs[i];
     }
     if (n) qsort(sorted, (size_t)n, sizeof *sorted, songs_by_path);
@@ -272,27 +245,27 @@ static void on_scan(void *data)
         song **at = n ? bsearch(&pk, sorted, (size_t)n, sizeof *sorted, songs_by_path) : NULL;
         song *g = at ? *at : add(f->f.path, f->f.path);
         if (g) {
+            news |= g->here != WAS || f->fresh;
             g->here = 1;
-            same += !f->fresh;
             g->size = f->f.size;
             g->changed = f->f.changed;
-            if (f->fresh) { describe(g, &f->t); g->bad = 0; }
+            if (f->fresh) { describe(g, g->path, &f->t); g->bad = 0; }
         }
         free(f->f.path);
         tags_free(&f->t);
     }
+    for (int i = 0; i < nsongs; i++) if (songs[i]->here == WAS) { songs[i]->here = 0; news = 1; }     /* gone */
     free(sorted);
     for (int i = 0; i < s->nk; i++) free(s->k[i].path);
-    int news = s->read || same != before;
     LOGI("music: found %d songs in %d folders, read %d, in %d ms", s->n, s->folders, s->read, s->ms);
     free(s->k);
     free(s->f);
     free(s);
     if (news) save(app);
-    if (on_change) on_change(app);
+    if (on_change) on_change(app, news);
 }
 
-void library_scan(capk_app *a, void (*changed)(capk_app *a))
+void library_scan(capk_app *a, void (*changed)(capk_app *a, int news))
 {
     app = a;
     on_change = changed;

@@ -25,7 +25,6 @@ extern int nlist;
 void  clips_scan(capk_app *a, void (*changed)(capk_app *a));    /* look for them, on a thread */
 int   clips_scanning(void);
 void  clips_sort(int by);
-clip *clips_path(const char *path);     /* the one there, or NULL */
 /* c is on the screen: get its picture, at most max pixels big, on a thread, one after another;
    changed(app) is called when it is there */
 void  clips_show(clip *c, int max);

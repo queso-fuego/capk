@@ -337,7 +337,8 @@ static void put_song(const char *path, const char *title, const char *artist, co
 }
 
 static int changes;
-static void on_changed(capk_app *a) { (void)a; changes++; }
+static int news;
+static void on_changed(capk_app *a, int any) { (void)a; news = any; changes++; }
 static void scan(void)
 {
     int was = changes;
@@ -372,16 +373,18 @@ static void test_library(void)
     CHECK(!strcmp(titles(BY_TITLE), "Alpha,Bravo,charlie,delta,no tags here"), "by title: %s", titles(BY_TITLE));
     CHECK(!strcmp(titles(BY_ARTIST), "charlie,Bravo,Alpha,delta,no tags here"), "by artist: %s", titles(BY_ARTIST));
     CHECK(!strcmp(titles(BY_ALBUM), "charlie,Alpha,delta,Bravo,no tags here"), "by album: %s", titles(BY_ALBUM));
-    CHECK(strstr(logged, "read 5,"), "the first time: %s", logged);
+    CHECK(strstr(logged, "read 5,") && news, "the first time: %s", logged);
     song *kept = list[1];
     scan();
-    CHECK(strstr(logged, "read 0,"), "the second time: %s", logged);
+    CHECK(strstr(logged, "read 0,") && !news, "the second time: %s", logged);
     put_song("Music/2.MP3", "Alpha, longer now", "bob", "Second", 1);
     snprintf(p, sizeof p, "%s/Music/1.mp3", STORAGE);
     unlink(p);
+    scan();
+    CHECK(news && strstr(logged, "read 1,"), "a song is gone: %s", logged);
     put_song("Music/9.mp3", "new", NULL, NULL, 0);
     scan();
-    CHECK(strstr(logged, "read 2,") && !strcmp(titles(BY_TITLE), "Alpha, longer now,Bravo,charlie,new,no tags here"), "after changes: %s", titles(BY_TITLE));
+    CHECK(strstr(logged, "read 1,") && news && !strcmp(titles(BY_TITLE), "Alpha, longer now,Bravo,charlie,new,no tags here"), "after changes: %s", titles(BY_TITLE));
     CHECK(list[0] == kept && kept->track == 1 && kept->ms == 130, "a song is another one after a search (%lld ms)", (long long)kept->ms);
     /* as at the next start: all of it from the file */
     static song **before;
@@ -657,6 +660,8 @@ static void test_player(void)
     CHECK(until(at_100), "no sound");
     __atomic_store_n(&phone_rate, 44100, __ATOMIC_RELAXED);
     NEED(until(is_lost), "the new rate goes unnoticed");
+    player_play(NULL, song_file(4, 400000, 0), 4, 0, 1);
+    CHECK(until(at_100) && !st.lost, "started again, it does not play at the new rate");
     capk_audio_stop(NULL);
     static float all[4096];
     player_heard(all, 4096);

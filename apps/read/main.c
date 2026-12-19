@@ -631,11 +631,6 @@ static void draw_choices(capk_app *a, capk_canvas *c, const palette *p)
     }
 }
 
-static void fit_button(capk_app *a, capk_canvas *c, capk_box b, uint32_t bg, uint32_t fg, const char *s)
-{
-    capk_button(c, b, capk_text_fit(scale(a), 1, b.w - capk_dp(a, 6), s), bg, fg, s);
-}
-
 static int at_permille(void) { return now->pdf ? pdfview_permille() : epubview_permille(); }
 static int slider_page(int permille) { int n = pdfview_pages(); return n > 1 ? (permille * (n - 1) + 500) / 1000 : 0; }
 
@@ -644,12 +639,12 @@ static void draw_bars(capk_app *a, capk_canvas *c, const palette *p)
     capk_box t = top_bar(a), b = bottom_bar(a), safe = capk_safe(a);
     int m = margin(a), px = px_small(a);
     capk_rect(c, t.x, t.y, t.w, t.h, p->bar);
-    fit_button(a, c, top_button(a, 0, 0, 92), p->key, p->ink, "LIBRARY");
+    capk_button_fit(c, a, top_button(a, 0, 0, 92), scale(a), p->key, p->ink, "LIBRARY");
     text_cut(c, px, safe.x + m, t.h - capk_dp(a, 28), safe.w - 2 * m, p->ink, now->title);
     if (broken()) return;
     int on = marked_here() >= 0;
-    fit_button(a, c, top_button(a, 1, 0, 84), on ? p->accent : p->key, on ? p->on_accent : p->ink, on ? "MARKED" : "MARK");
-    if (can_find(a)) fit_button(a, c, top_button(a, 1, 1, 84), p->key, p->ink, "SEARCH");
+    capk_button_fit(c, a, top_button(a, 1, 0, 84), scale(a), on ? p->accent : p->key, on ? p->on_accent : p->ink, on ? "MARKED" : "MARK");
+    if (can_find(a)) capk_button_fit(c, a, top_button(a, 1, 1, 84), scale(a), p->key, p->ink, "SEARCH");
     capk_rect(c, b.x, b.y, b.w, b.h, p->bar);
     if (panel == LOOK) { draw_choices(a, c, p); return; }
     capk_box r = slider_box(a);
@@ -661,8 +656,8 @@ static void draw_bars(capk_app *a, capk_canvas *c, const palette *p)
     capk_rect(c, r.x, y - thick / 2, w * v / 1000, thick, p->accent);
     capk_circle(c, r.x + w * v / 1000, y, capk_dp(a, 9), p->accent);
     text_at(c, px, r.x + r.w - text_w(px, label), y - line_h(px) / 2, p->ink, label);
-    fit_button(a, c, button(a, 0, 2), p->key, p->ink, now->pdf ? "BOOKMARKS" : "CONTENTS");
-    fit_button(a, c, button(a, 1, 2), p->key, p->ink, "SETTINGS");
+    capk_button_fit(c, a, button(a, 0, 2), scale(a), p->key, p->ink, now->pdf ? "BOOKMARKS" : "CONTENTS");
+    capk_button_fit(c, a, button(a, 1, 2), scale(a), p->key, p->ink, "SETTINGS");
 }
 
 static void draw_book(capk_app *a, capk_canvas *c, const palette *p)
@@ -713,10 +708,10 @@ static void draw_lists(capk_app *a, capk_canvas *c, const palette *p)
         text_cut(c, px, safe.x + m, ty, theme_box(a).x - safe.x - 2 * m, p->ink, text);
         capk_theme_button(c, a, theme_box(a), s, p->key, p->ink);
         if (!allowed) {
-            fit_button(a, c, button(a, 0, 2), p->key, p->ink, dir ? "LIBRARY" : "FOLDERS");
-            fit_button(a, c, button(a, 1, 2), p->accent, p->on_accent, "ALLOW FILES");
+            capk_button_fit(c, a, button(a, 0, 2), scale(a), p->key, p->ink, dir ? "LIBRARY" : "FOLDERS");
+            capk_button_fit(c, a, button(a, 1, 2), scale(a), p->accent, p->on_accent, "ALLOW FILES");
         } else {
-            fit_button(a, c, button(a, 0, 1), p->key, p->ink, dir ? "LIBRARY" : "FOLDERS");
+            capk_button_fit(c, a, button(a, 0, 1), scale(a), p->key, p->ink, dir ? "LIBRARY" : "FOLDERS");
         }
         if (!n && !library_scanning()) {
             capk_box w = capk_inset(v, 2 * m);
@@ -728,7 +723,7 @@ static void draw_lists(capk_app *a, capk_canvas *c, const palette *p)
         }
         return;
     }
-    fit_button(a, c, top_button(a, 0, 0, 72), p->key, p->ink, "BACK");
+    capk_button_fit(c, a, top_button(a, 0, 0, 72), scale(a), p->key, p->ink, "BACK");
     int x = top_button(a, 0, 1, 72).x + m / 2;
     const char *none = NULL;
     if (panel == FIND) {
@@ -738,7 +733,7 @@ static void draw_lists(capk_app *a, capk_canvas *c, const palette *p)
         if (!*query) text_at(c, px, x + capk_dp(a, 4), ty, p->dim, "Find in the book");
         capk_edit_draw(a, c, &edit, p->ink, p->accent, !asked || a->keyboard_up);
         capk_rect(c, x, ty + line_h(px) + capk_dp(a, 2), query_box(a).w, capk_dp(a, 1), p->dim);
-        fit_button(a, c, go_box, *query ? p->accent : p->key, *query ? p->on_accent : p->ink, "FIND");
+        capk_button_fit(c, a, go_box, scale(a), *query ? p->accent : p->key, *query ? p->on_accent : p->ink, "FIND");
         if (asked && !n) none = (now->pdf ? pdfview_searching() : epubview_searching()) ? "SEARCHING" : "NOTHING FOUND";
     } else {
         text_at(c, px, x, ty, p->ink, panel == CONTENTS ? "Contents" : "Bookmarks");
@@ -746,7 +741,7 @@ static void draw_lists(capk_app *a, capk_canvas *c, const palette *p)
         if (!now->pdf) {
             for (int i = 0; i < 2; i++) {
                 int on = panel == (i ? MARKS : CONTENTS);
-                fit_button(a, c, button(a, i, 2), on ? p->accent : p->key, on ? p->on_accent : p->ink, i ? "BOOKMARKS" : "CHAPTERS");
+                capk_button_fit(c, a, button(a, i, 2), scale(a), on ? p->accent : p->key, on ? p->on_accent : p->ink, i ? "BOOKMARKS" : "CHAPTERS");
             }
         }
     }

@@ -394,20 +394,6 @@ static const palette dark = {
     RGB(116, 144, 232), RGB(10, 14, 26), RGB(90, 230, 180), RGB(30, 34, 46),
 };
 
-/* img as large as fits in b, keeping its shape, centered */
-static capk_box fit(const capk_canvas *img, capk_box b)
-{
-    capk_box r = b;
-    if ((int64_t)img->w * b.h > (int64_t)img->h * b.w) {
-        r.h = (int)((int64_t)img->h * b.w / img->w);
-        r.y = b.y + (b.h - r.h) / 2;
-    } else {
-        r.w = (int)((int64_t)img->w * b.h / img->h);
-        r.x = b.x + (b.w - r.w) / 2;
-    }
-    return r;
-}
-
 static const capk_canvas *picture(capk_app *a)
 {
     if (still.px) return &still;
@@ -419,7 +405,7 @@ static int outline(capk_app *a, int i, spot at[4])
 {
     const capk_canvas *f = picture(a);
     if (!f || f->w != seen_w || f->h != seen_h) return 0;
-    capk_box v = fit(f, view_box(a));
+    capk_box v = capk_fit(view_box(a), f->w, f->h, 0);
     for (int k = 0; k < 4; k++)
         at[k] = (spot){ (float)v.x + seen[i].at[k].x * (float)v.w / (float)f->w,
                         (float)v.y + seen[i].at[k].y * (float)v.h / (float)f->h };
@@ -441,7 +427,7 @@ static void draw_picture(capk_app *a, capk_canvas *c, const palette *p)
         if (st == CAPK_CAMERA_WAITING) capk_button(c, middle_button(a), s, p->key_on, p->on_ink, "ALLOW");
         return;
     }
-    capk_box at = fit(f, v);
+    capk_box at = capk_fit(v, f->w, f->h, 0);
     capk_image_draw(c, f, at.x, at.y, at.w, at.h);
     if (!still.px) start_look(f, look.negative);
     for (int i = 0; i < nseen; i++) {

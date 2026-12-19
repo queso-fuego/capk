@@ -50,6 +50,14 @@ void capk_text_right(capk_canvas *c, capk_box b, int scale, uint32_t color, cons
     capk_text(c, b.x + b.w - capk_text_width(scale, s), b.y, scale, color, s);
 }
 
+capk_box capk_fit(capk_box b, int w, int h, int fill)
+{
+    if (w < 1 || h < 1) return b;
+    int high = (int64_t)b.w * h > (int64_t)b.h * w;     /* at b's width it is higher than b */
+    int W = high != fill ? (int)((int64_t)b.h * w / h) : b.w, H = high != fill ? b.h : (int)((int64_t)b.w * h / w);
+    return (capk_box){ b.x + (b.w - W) / 2, b.y + (b.h - H) / 2, W, H };
+}
+
 int capk_text_fit(int max, int min, int w, const char *s)
 {
     int scale = max;
@@ -89,6 +97,11 @@ void capk_button(capk_canvas *c, capk_box b, int scale, uint32_t bg, uint32_t fg
     capk__ui_note(b, label);
     capk_rect(c, b.x, b.y, b.w, b.h, bg);
     capk_text_center(c, b, scale, fg, label);
+}
+
+void capk_button_fit(capk_canvas *c, const capk_app *a, capk_box b, int scale, uint32_t bg, uint32_t fg, const char *label)
+{
+    capk_button(c, b, capk_text_fit(scale, 1, b.w - capk_dp(a, 6), label), bg, fg, label);
 }
 
 const char *capk_theme_name(const capk_app *a)

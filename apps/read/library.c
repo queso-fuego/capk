@@ -1,6 +1,5 @@
 #include "library.h"
 #include "epub.h"
-#include <dirent.h>
 #include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -10,7 +9,6 @@
 
 #define FILE_NAME "library.txt"
 #define MAX_FOUND 20000                 /* books */
-#define MAX_DEPTH 24                    /* folders in folders */
 
 book **books;
 int nbooks;
@@ -34,12 +32,10 @@ static const char *last_name(const char *path)
     return s ? s + 1 : path;
 }
 
-/* the file's name without its folder and ending, malloc'd */
+/* the file's name as a title, malloc'd */
 static char *name_of(const char *path)
 {
-    const char *s = last_name(path);
-    const char *dot = strrchr(s, '.');
-    char *d = strndup(s, dot && dot > s ? (size_t)(dot - s) : strlen(s));
+    char *d = capk_file_title(path);
     for (char *p = d; p && *p; p++) if (*p == '_') *p = ' ';
     return d;
 }
@@ -254,40 +250,28 @@ static int64_t file_size(const char *path)
     return n;
 }
 
-static void look_in(search *s, char *path, size_t len, int depth)
+static int on_found(void *data, const char *path, int64_t statx_size, int64_t changed)
 {
-    DIR *d = opendir(path);
-    if (!d) return;
-    s->folders++;
-    for (struct dirent *de; (de = readdir(d)) && s->n < MAX_FOUND; ) {
-        size_t n = strlen(de->d_name);
-        if (de->d_name[0] == '.' || len + n + 2 > PATH) continue;
-        if (depth == 0 && !strcmp(de->d_name, "Android")) continue;     /* the apps' own files */
-        path[len] = '/';
-        memcpy(path + len + 1, de->d_name, n + 1);
-        int kind = is_book(de->d_name);
-        if (de->d_type == DT_DIR || (de->d_type == DT_UNKNOWN && !kind)) {
-            if (depth < MAX_DEPTH) look_in(s, path, len + 1 + n, depth + 1);
-        } else if (kind) {
-            int64_t size = file_size(path);
-            if (size > 0 && s->n == s->cap) {
-                found *more = realloc(s->f, (size_t)(s->cap = 2 * s->cap + 64) * sizeof *more);
-                if (!more) break;
-                s->f = more;
-            }
-            if (size > 0) s->f[s->n++] = (found){ strdup(path), NULL, NULL, size, kind == 2 };
-        }
+    search *s = data;
+    int64_t size = file_size(path);             /* -1: it may not be read */
+    (void)statx_size; (void)changed;
+    if (size <= 0) return 0;
+    if (s->n == s->cap) {
+        found *more = realloc(s->f, (size_t)(s->cap = 2 * s->cap + 64) * sizeof *more);
+        if (!more) { s->cap = s->n; return 1; }
+        s->f = more;
     }
-    path[len] = 0;
-    closedir(d);
+    s->f[s->n++] = (found){ strdup(path), NULL, NULL, size, is_book(path) == 2 };
+    return s->n == MAX_FOUND;
 }
 
 static void scan_work(void *arg)
 {
     search *s = arg;
     int64_t t0 = capk_now_ns();
-    char path[PATH] = STORAGE, err[100];
-    look_in(s, path, strlen(path), 0);
+    static const char *const not[] = { "Android", NULL };       /* the apps' own files */
+    char err[100];
+    s->folders = capk_walk(STORAGE, not, is_book, on_found, s);
     for (int i = 0; i < s->n; i++) {            /* an EPUB's title and author; a PDF's are rarely right */
         if (s->f[i].pdf || !s->f[i].path) continue;
         epub *e = epub_open(s->f[i].path, err, sizeof err);

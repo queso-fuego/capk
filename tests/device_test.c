@@ -275,6 +275,13 @@ static box around(int x, int y, int r) { box b = { x - r, y - r, 2 * r, 2 * r };
 
 static char pkg[64];
 
+/* as the launcher starts the app under test, or brings it back */
+static void launch(void)
+{
+    sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
+       "-n %s/android.app.NativeActivity", pkg);
+}
+
 /* install and start an app afresh; its screen once it has drawn */
 static int start(const char *name, screen *s)
 {
@@ -290,8 +297,7 @@ static int start(const char *name, screen *s)
     }
     sh("shell am force-stop %s", pkg);
     sh("logcat -b all -c");
-    sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
-       "-n %s/android.app.NativeActivity", pkg);
+    launch();
     for (int t = 0; t < 10000; t += 500) {
         if (!list(s) && s->w > 0 && s->frames > 0) { msleep(500); return 0; }
         msleep(500);
@@ -314,8 +320,7 @@ static int restart(screen *s)
     char *pid = out(NULL, "shell pidof %s", pkg);
     int killed = !*pid;
     free(pid);
-    sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
-       "-n %s/android.app.NativeActivity", pkg);
+    launch();
     int restarted = wait_log("onCreate", 10000);
     NEED(saved && killed && restarted, "restart: saved %d, killed %d, restarted %d", saved,
           killed, restarted);
@@ -539,8 +544,7 @@ static void test_timer(void)
     free(notes);
     NEED(wait_log("timer: alert posted", 15000), "no alert at the end in the background");
     sh("logcat -c");
-    sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
-       "-n org.capk.timer/android.app.NativeActivity");
+    launch();
     CHECK(wait_log("timer: ringing", 5000), "back in the app, it does not ring");
     msleep(800);
     NEED(press("STOP"), "no STOP button after coming back");
@@ -561,8 +565,7 @@ static void test_timer(void)
     free(pid);
     NEED(wait_log("timer: alert posted", 15000), "killed, no alert at the end");
     CHECK(log_has("started by a broadcast"), "the alert is not from a new process");
-    sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
-       "-n org.capk.timer/android.app.NativeActivity");
+    launch();
     CHECK(wait_log("timer: ringing", 5000), "opened after the alert, it does not ring");
     msleep(800);
     NEED(press("STOP"), "no STOP button after the alarm started it");
@@ -1516,8 +1519,7 @@ static void test_read(void)
     NEED(press("LIBRARY"), "no LIBRARY");
     msleep(1500);                                   /* until it is saved */
     sh("shell am force-stop org.capk.read");
-    sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
-       "-n org.capk.read/android.app.NativeActivity");
+    launch();
     msleep(1000);
     NEED(press_row("The capk Reader"), "the library does not list it first");
     restart(&s);
@@ -1615,6 +1617,37 @@ static double top_bar(const screen *s)
     return most < dp(s, 24) ? -1 : (best + n / 2.0 - left) / (right - left);
 }
 
+/* For the players. The phone's sound off: the volume it had, for unmute, or -1 */
+static int mute(void)
+{
+    char *vol = out(NULL, "shell cmd media_session volume --stream 3 --get"), *is = strstr(vol, "volume is ");
+    int volume = is ? atoi(is + 10) : -1;
+    free(vol);
+    sh("shell cmd media_session volume --stream 3 --set 0");
+    return volume;
+}
+static void unmute(int volume)
+{
+    if (volume >= 0) sh("shell cmd media_session volume --stream 3 --set %d", volume);
+}
+/* may app read the phone's files of that kind ("AUDIO")? */
+static int may_read(const char *app, const char *kind)
+{
+    char *had = out(NULL, "shell dumpsys package org.capk.%s | grep -E 'READ_MEDIA_%s|READ_EXTERNAL_STORAGE'", app, kind);
+    int may = strstr(had, "granted=true") != NULL;
+    free(had);
+    return may;
+}
+static void let_read(const char *kind, int on)          /* the app under test */
+{
+    sh("shell pm %s %s android.permission.READ_MEDIA_%s", on ? "grant" : "revoke", pkg, kind);
+    sh("shell pm %s %s android.permission.READ_EXTERNAL_STORAGE", on ? "grant" : "revoke", pkg);
+}
+static void scroll_to(const screen *s, const char *row)
+{
+    for (int i = 0; i < 12 && !button_now(row); i++) sh("shell input swipe %d %d %d %d 300", s->w / 2, s->h * 3 / 4, s->w / 2, s->h / 3);
+}
+
 /* Tones of 1 kHz, a few seconds each and the last one a minute, in a folder of their own that is removed at the end. The
    phone's sound is off meanwhile, and its owner's music is neither played nor changed. */
 #define SONGS "/storage/emulated/0/Music/capk-test"
@@ -1636,8 +1669,7 @@ static int media_state(void)
 static int open_again(void)
 {
     sh("logcat -c");
-    sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
-       "-n org.capk.music/android.app.NativeActivity");
+    launch();
     msleep(1000);
     return media_state() == 3;
 }
@@ -1651,24 +1683,15 @@ static void test_music(void)
     screen s;
     box b = {0};
     char want[200];
-    char *vol = out(NULL, "shell cmd media_session volume --stream 3 --get");
-    char *is = strstr(vol, "volume is ");
-    int volume = is ? atoi(is + 10) : -1;
-    free(vol);
-    sh("shell cmd media_session volume --stream 3 --set 0");
+    int volume = mute(), allowed = may_read("music", "AUDIO");
     sh("shell mkdir -p " SONGS);
     for (int i = 0; i < 5; i++) sh("push %s/tests/sounds/t.%s " SONGS "/", top, kinds[i].end);
-    char *had = out(NULL, "shell dumpsys package org.capk.music | grep -E 'READ_MEDIA_AUDIO|READ_EXTERNAL_STORAGE'");
-    int allowed = strstr(had, "granted=true") != NULL;
-    free(had);
     if (start("music", &s)) return;
     if (!allowed) {
         NEED(button(&s, "ALLOW", &b), "nothing asks for the permission to read the music");
-        sh("shell pm grant org.capk.music android.permission.READ_MEDIA_AUDIO");
-        sh("shell pm grant org.capk.music android.permission.READ_EXTERNAL_STORAGE");
+        let_read("AUDIO", 1);
         sh("shell am force-stop org.capk.music");
-        sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
-           "-n org.capk.music/android.app.NativeActivity");
+        launch();
     }
     NEED(wait_log("music: found ", 20000), "it does not look for music");
     msleep(500);
@@ -1678,8 +1701,7 @@ static void test_music(void)
 
     /* one after another, by itself, each with its sound at 1 kHz */
     sh("logcat -c");
-    for (int i = 0; i < 12 && !button_now("capk-test flac"); i++)
-        sh("shell input swipe %d %d %d %d 300", s.w / 2, s.h * 3 / 4, s.w / 2, s.h / 3);
+    scroll_to(&s, "capk-test flac");
     NEED(press_row("capk-test flac") && button_now("PAUSE"), "the FLAC song is not listed, or a tap does not play it");
     for (int i = 0; i < 5; i++) {
         snprintf(want, sizeof want, "music: %s", kinds[i].codec);
@@ -1752,11 +1774,8 @@ static void test_music(void)
     CHECK(wait_log("music: given t.mp3", 5000) && wait_log("music: mpeg", 3000), "a song opened from another app does not play");
     finish();
     sh("shell rm -r " SONGS);
-    if (volume >= 0) sh("shell cmd media_session volume --stream 3 --set %d", volume);
-    if (!allowed) {
-        sh("shell pm revoke org.capk.music android.permission.READ_MEDIA_AUDIO");
-        sh("shell pm revoke org.capk.music android.permission.READ_EXTERNAL_STORAGE");
-    }
+    unmute(volume);
+    if (!allowed) let_read("AUDIO", 0);
 }
 
 /* Videos of ten seconds (tests/videos/make.sh), in a folder of their own that is removed at the
@@ -1818,32 +1837,22 @@ static void test_video(void)
     screen s;
     box b = {0};
     char is[5];
-    char *vol = out(NULL, "shell cmd media_session volume --stream 3 --get");
-    char *says = strstr(vol, "volume is ");
-    int volume = says ? atoi(says + 10) : -1;
-    free(vol);
-    sh("shell cmd media_session volume --stream 3 --set 0");
+    int volume = mute(), allowed = may_read("video", "VIDEO");
     sh("shell mkdir -p " VIDEOS);
     for (int i = 0; i < 3; i++) sh("push %s/tests/videos/%s " VIDEOS "/", top, names[i]);
-    char *had = out(NULL, "shell dumpsys package org.capk.video | grep -E 'READ_MEDIA_VIDEO|READ_EXTERNAL_STORAGE'");
-    int allowed = strstr(had, "granted=true") != NULL;
-    free(had);
     if (start("video", &s)) return;
     if (!allowed) {
         NEED(button(&s, "ALLOW", &b), "nothing asks for the permission to read the videos");
-        sh("shell pm grant org.capk.video android.permission.READ_MEDIA_VIDEO");
-        sh("shell pm grant org.capk.video android.permission.READ_EXTERNAL_STORAGE");
+        let_read("VIDEO", 1);
         sh("shell am force-stop org.capk.video");
-        sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
-           "-n org.capk.video/android.app.NativeActivity");
+        launch();
     }
     NEED(wait_log("video: found ", 20000), "it does not look for videos");
     msleep(1000);
     NEED(press("NAME") && wait_log("video: by name", 2000) && press("NEWEST") && wait_log("video: by date", 2000), "no NEWEST and NAME");
 
     /* from the list: played to its end, in its time */
-    for (int i = 0; i < 12 && !button_now("capk-test-avc"); i++)
-        sh("shell input swipe %d %d %d %d 300", s.w / 2, s.h * 3 / 4, s.w / 2, s.h / 3);
+    scroll_to(&s, "capk-test-avc");
     sh("logcat -c");
     NEED(press_row("capk-test-avc") && wait_log("video: avc, 320x180, turned 0, 30 fps, 10000 ms, with sound", 5000),
          "the video is not listed, or a tap does not open it");
@@ -1903,7 +1912,7 @@ static void test_video(void)
     sh("shell input keyevent HOME");
     ms = logged_ms("video: held at ");
     CHECK(ms > 4500, "it does not hold when it is left: %d", ms);
-    sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n org.capk.video/android.app.NativeActivity");
+    launch();
     msleep(800);
     CHECK(button_now("PLAY") && second_shown(16, 9, is) == ms / 1000, "opened again, it is not where it was");
     NEED(!restart(&s) && button(&s, "PLAY", &b), "a restart loses the video");
@@ -1931,11 +1940,8 @@ static void test_video(void)
     CHECK(wait_log("video: not does not play", 5000) && button_now("NEWEST"), "a file without pictures is not refused");
     finish();
     sh("shell rm -r " VIDEOS);
-    if (volume >= 0) sh("shell cmd media_session volume --stream 3 --set %d", volume);
-    if (!allowed) {
-        sh("shell pm revoke org.capk.video android.permission.READ_MEDIA_VIDEO");
-        sh("shell pm revoke org.capk.video android.permission.READ_EXTERNAL_STORAGE");
-    }
+    unmute(volume);
+    if (!allowed) let_read("VIDEO", 0);
 }
 
 static void test_fonts(void)
@@ -2060,8 +2066,7 @@ static void test_gltests(void)
     sh("logcat -c");                                /* home and back: the same context */
     sh("shell input keyevent HOME");
     CHECK(wait_log("window destroyed", 3000), "home: the window stays");
-    sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
-       "-n %s/android.app.NativeActivity", pkg);
+    launch();
     CHECK(wait_log("gl: surface on the window", 3000) && !log_has("gltests: new GL context"),
           "back: no surface, or a new context");
     msleep(500);

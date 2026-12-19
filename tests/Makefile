@@ -119,7 +119,7 @@ READ  := $(TOP)/apps/read
 READTEST := $(HOSTTEST) -D_GNU_SOURCE -I$(READ)
 READ_DEPS  := books.h $(wildcard $(READ)/*.[ch]) $(wildcard $(TOP)/runtime/*.[ch]) $(TOP)/tools/png.c $(TOP)/tools/png.h
 EPUB_SRCS  := $(addprefix $(READ)/,layout.c epub.c html.c zip.c) $(addprefix $(TOP)/runtime/,font.c gfx.c) $(TOP)/tools/png.c
-READ_SRCS  := $(EPUB_SRCS) $(addprefix $(READ)/,library.c pdfview.c epubview.c) $(addprefix $(TOP)/runtime/,pdf.c ui.c edit.c loop.c)
+READ_SRCS  := $(EPUB_SRCS) $(addprefix $(READ)/,library.c pdfview.c epubview.c) $(addprefix $(TOP)/runtime/,pdf.c ui.c edit.c loop.c walk.c)
 
 $(B)/epub_test: epub_test.c check.h $(READ_DEPS) | $(B)
 	$(READTEST) $(ASAN) -o $@ $< $(EPUB_SRCS) -lz -lm -lpthread
@@ -158,25 +158,25 @@ $(B)/share_test: share_test.c check.h $(wildcard $(TOP)/apps/share/server.[ch]) 
 share: $(B)/share_test
 	@rm -rf $(B)/share && mkdir -p $(B)/share && $< $(B)/share
 
-$(B)/decode_test: decode_test.c check.h $(TOP)/runtime/decode.c $(TOP)/runtime/capk.h | $(B)
+$(B)/decode_test: decode_test.c check.h $(addprefix $(TOP)/runtime/,decode.c codec.c capk.h) | $(B)
 	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -D_LARGEFILE64_SOURCE -o $@ $(filter %.c,$^) -lm
 decode: $(B)/decode_test
 	@$<
 
 MUSIC := $(TOP)/apps/music
-MUSIC_SRCS := $(addprefix $(MUSIC)/,tags.c library.c player.c spectrum.c)
-MUSIC_DEPS := music_test.c check.h $(wildcard $(MUSIC)/*.[ch]) $(TOP)/runtime/capk.h
+MUSIC_SRCS := $(addprefix $(MUSIC)/,tags.c library.c player.c spectrum.c) $(addprefix $(TOP)/runtime/,walk.c gfx.c)
+MUSIC_DEPS := music_test.c check.h $(wildcard $(MUSIC)/*.[ch]) $(MUSIC_SRCS) $(TOP)/runtime/capk.h
 $(B)/music_test: $(MUSIC_DEPS) | $(B)
-	$(HOSTTEST) -D_GNU_SOURCE -I$(MUSIC) -DSTORAGE='"$(B)/music/storage"' $(ASAN) -o $@ $< $(MUSIC_SRCS) -lm -lpthread
+	$(HOSTTEST) -D_GNU_SOURCE -I$(MUSIC) -DHURRY=8 -DSTORAGE='"$(B)/music/storage"' $(ASAN) -o $@ $< $(MUSIC_SRCS) -lm -lpthread
 $(B)/music_threads: $(MUSIC_DEPS) | $(B)
-	$(HOSTTEST) -O2 -D_GNU_SOURCE -I$(MUSIC) -DSTORAGE='"$(B)/music-tsan/storage"' -fsanitize=thread -o $@ $< $(MUSIC_SRCS) -lm -lpthread
+	$(HOSTTEST) -O2 -D_GNU_SOURCE -I$(MUSIC) -DHURRY=8 -DSTORAGE='"$(B)/music-tsan/storage"' -fsanitize=thread -o $@ $< $(MUSIC_SRCS) -lm -lpthread
 music: music-asan music-tsan
 music-asan: $(B)/music_test
 	@rm -rf $(B)/music && mkdir -p $(B)/music && $< $(B)/music
 music-tsan: $(B)/music_threads
 	@rm -rf $(B)/music-tsan && mkdir -p $(B)/music-tsan && $< $(B)/music-tsan
 
-VIDEO_DEPS := video_test.c check.h $(TOP)/runtime/video.c $(TOP)/runtime/capk.h
+VIDEO_DEPS := video_test.c check.h $(addprefix $(TOP)/runtime/,video.c codec.c capk.h)
 $(B)/video_test: $(VIDEO_DEPS) | $(B)
 	$(HOSTTEST) -D_GNU_SOURCE -D_LARGEFILE64_SOURCE $(ASAN) -o $@ $(filter %.c,$^) -lm -lpthread
 $(B)/video_threads: $(VIDEO_DEPS) | $(B)

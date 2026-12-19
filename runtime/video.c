@@ -56,13 +56,11 @@ static int get(AMediaFormat *f, const char *key)
 /* the first video track, and what it is: 0, or -1. Closes fd. */
 static int source_open(source *s, int fd, capk_video_info *info)
 {
-    off_t size = fd < 0 ? -1 : lseek(fd, 0, SEEK_END);
+    int64_t size;
     memset(s, 0, sizeof *s);
     memset(info, 0, sizeof *info);
-    s->ex = size > 0 ? AMediaExtractor_new() : NULL;
-    int ok = s->ex && AMediaExtractor_setDataSourceFd(s->ex, fd, 0, size) == AMEDIA_OK;
-    if (fd >= 0) close(fd);
-    for (size_t i = 0, n = ok ? AMediaExtractor_getTrackCount(s->ex) : 0; i < n; i++) {
+    s->ex = capk__codec_file(fd, &size);
+    for (size_t i = 0, n = s->ex ? AMediaExtractor_getTrackCount(s->ex) : 0; i < n; i++) {
         AMediaFormat *f = AMediaExtractor_getTrackFormat(s->ex, i);
         const char *mime;
         if (f && AMediaFormat_getString(f, AMEDIAFORMAT_KEY_MIME, &mime)) {
@@ -76,7 +74,7 @@ static int source_open(source *s, int fd, capk_video_info *info)
         if (f) AMediaFormat_delete(f);
     }
     AMediaFormat *f = s->format;
-    if (!f) { LOGE("video: %s", ok ? "no video in the file" : "not a video file"); return -1; }
+    if (!f) { LOGE("video: %s", s->ex ? "no video in the file" : "not a video file"); return -1; }
     int64_t us;
     int w = get(f, AMEDIAFORMAT_KEY_WIDTH), h = get(f, AMEDIAFORMAT_KEY_HEIGHT);
     int pw = get(f, AMEDIAFORMAT_KEY_SAR_WIDTH), ph = get(f, AMEDIAFORMAT_KEY_SAR_HEIGHT);
@@ -149,19 +147,7 @@ static int source_seek(source *s, int64_t us)
    yet, or s->ended; -2: it failed. A last picture comes with s->ended set. */
 static ssize_t source_next(source *s, int64_t *us)
 {
-    while (!s->fed) {
-        ssize_t i = AMediaCodec_dequeueInputBuffer(s->codec, 0);
-        if (i < 0) break;
-        size_t room = 0;
-        uint8_t *buf = AMediaCodec_getInputBuffer(s->codec, (size_t)i, &room);
-        ssize_t n = buf ? AMediaExtractor_readSampleData(s->ex, buf, room) : -1;
-        int64_t t = n < 0 ? 0 : AMediaExtractor_getSampleTime(s->ex);
-        s->fed = n < 0;
-        s->begun = 1;
-        AMediaCodec_queueInputBuffer(s->codec, (size_t)i, 0, n < 0 ? 0 : (size_t)n, (uint64_t)(t < 0 ? 0 : t),
-                                     s->fed ? AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM : 0);
-        if (!s->fed) AMediaExtractor_advance(s->ex);
-    }
+    if (capk__codec_feed(s->ex, s->codec, &s->fed)) s->begun = 1;
     AMediaCodecBufferInfo b;
     ssize_t i = AMediaCodec_dequeueOutputBuffer(s->codec, &b, 10000);
     if (i == AMEDIACODEC_INFO_TRY_AGAIN_LATER && capk_now_ns() - s->stuck < GIVE_UP) return -1;
@@ -208,7 +194,7 @@ struct capk_video {
     int64_t held_us;
 
     /* the main thread's */
-    int closed, failed, ready;
+    int closed, ready;
     int heard;                          /* the seek that fn was last told the first picture of */
     int seek;                           /* counts them, from 1 on */
     picture next[AHEAD + 1];            /* taken from the reader, in order */
@@ -226,7 +212,6 @@ static void on_news(void *data)
     free(data);
     if (n.v->closed) return;
     if (n.what == CAPK_VIDEO_READY) n.v->ready = 1;
-    if (n.what == CAPK_VIDEO_FAILED) n.v->failed = 1;
     n.v->fn(n.v->app, n.v->user, n.what);
 }
 
@@ -500,6 +485,9 @@ static void rate(capk_app *a, int fps)
     ANativeWindow_setFrameRate(window, (float)fps, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
 }
 
+/* for each quarter turn, from a place on the upright picture to the one in the file, both from the middle */
+static const float turns[4][4] = { { 1, 0, 0, 1 }, { 0, 1, -1, 0 }, { -1, 0, 0, -1 }, { 0, -1, 1, 0 } };
+
 int capk_video_draw(capk_video *v, capk_box b, int64_t us)
 {
     if (!v || !v->ready || !gl_ready()) return 0;
@@ -520,7 +508,6 @@ int capk_video_draw(capk_video *v, capk_box b, int64_t us)
     glActiveTexture(GL_TEXTURE0);
     if (!v->now || bind(v->now)) return 0;
     rate(v->app, v->info.fps);
-    static const float turns[4][4] = { { 1, 0, 0, 1 }, { 0, 1, -1, 0 }, { -1, 0, 0, -1 }, { 0, -1, 1, 0 } };
     float w = (float)v->app->width, h = (float)v->app->height;
     AImageCropRect c = { 0, 0, 0, 0 };
     AImage_getCropRect(v->now, &c);
@@ -637,13 +624,13 @@ static int shrink(const AImage *img, const capk_video_info *info, AMediaFormat *
     float ys = full ? 1 : 255 / 219.0f, cs = full ? 1 : 255 / 224.0f;
     float rv = (hd ? 1.5748f : 1.402f) * cs, gu = (hd ? -0.1873f : -0.3441f) * cs, gv = (hd ? -0.4681f : -0.7141f) * cs,
           bu = (hd ? 1.8556f : 1.772f) * cs;
+    const float *turn = turns[info->turn / 90];
     enum { N = 4 };                             /* samples of a pixel, across and down */
     for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
         int sum[3] = { 0, 0, 0 };
         for (int i = 0; i < N * N; i++) {
-            float px = ((float)x + ((float)(i % N) + 0.5f) / N) / (float)w, py = ((float)y + ((float)(i / N) + 0.5f) / N) / (float)h;
-            float u = info->turn == 90 ? py : info->turn == 180 ? 1 - px : info->turn == 270 ? 1 - py : px;
-            float v = info->turn == 90 ? 1 - px : info->turn == 180 ? 1 - py : info->turn == 270 ? px : py;
+            float px = ((float)x + ((float)(i % N) + 0.5f) / N) / (float)w - 0.5f, py = ((float)y + ((float)(i / N) + 0.5f) / N) / (float)h - 0.5f;
+            float u = 0.5f + turn[0] * px + turn[1] * py, v = 0.5f + turn[2] * px + turn[3] * py;
             int sx = c.left + (int)(u * (float)cw), sy = c.top + (int)(v * (float)ch);
             sum[0] += plane_at(&f, 0, sx, sy);
             for (int k = 1; k < 3; k++) sum[k] += plane_at(&f, k, sx / 2, sy / 2);
