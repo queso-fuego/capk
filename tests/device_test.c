@@ -739,7 +739,7 @@ static void test_rotation(void)
     static const char *const apps[] = { "hello", "bounce", "paint", "tilt", "keys", "pad",
                                          "fetch", "devinfo", "timer", "calc", "snake", "tuner",
                                          "view", "camera", "fonts", "gltests", "notes",
-                                         "read", "share", "scan", "music", "video", "compass", "track", "noise" };
+                                         "read", "share", "scan", "music", "video", "compass", "track", "noise", "maze" };
     char *was = out(NULL, "shell wm user-rotation");               /* "lock 0" or "free" */
     was[strcspn(was, "\r\n")] = 0;
     sh("shell wm user-rotation lock 0");
@@ -760,7 +760,7 @@ static void test_rotation(void)
         if (!strcmp(apps[i], "scan") && !sh("install -r %s/apps/scan/build/scan.apk", top))
             sh("shell pm grant org.capk.scan " CAMERA);
         if (start(apps[i], &s)) continue;
-        int upright = !strcmp(apps[i], "tilt");
+        int upright = !strcmp(apps[i], "tilt") || !strcmp(apps[i], "maze");
         printf(upright ? "kept upright " : "turned ");
         fflush(stdout);
         char *pid = out(NULL, "shell pidof %s", pkg);
@@ -1919,6 +1919,68 @@ static void test_noise(void)
     unmute(volume);
 }
 
+/* maze: a finger held dx, dy dp from where it came down leans the board that way */
+static void lean(const screen *s, int dx, int dy, double secs)
+{
+    int x = s->w / 2, y = s->h * 2 / 3, tx = x + dp(s, dx), ty = y + dp(s, dy);
+    sh("shell 'input motionevent DOWN %d %d; input motionevent MOVE %d %d; sleep %.1f; input motionevent UP %d %d'", x, y, tx, ty, secs, tx, ty);
+}
+
+static void test_maze(void)
+{
+    screen s;
+    int volume = mute();
+    sh("shell pm clear org.capk.maze");           /* level 1, no best times */
+    if (start("maze", &s)) return;
+    CHECK(log_has("maze: new GL context") && !log_has("maze: this GPU cannot"), "its scene is not drawn");
+    CHECK(log_has("maze: level 1, 4x6, 0 holes"), "it does not begin at level 1");
+    box board = { 0, s.h / 4, s.w, s.h / 2 };
+    shot a = take();
+    CHECK(colors(&a, board) > 500, "no board on the screen");
+    tap(s.w / 2, s.h / 2);
+    NEED(wait_log("maze: playing level 1", 2000), "a tap does not start it");
+    msleep(1200);
+    /* each time on to the wall */
+    static const int way[7][2] = { { 0, 1 }, { 1, 0 }, { 0, -1 }, { -1, 0 }, { 0, -1 }, { 1, 0 }, { 0, -1 } };
+    for (int i = 0; i < 7; i++) {
+        lean(&s, 50 * way[i][0], 50 * way[i][1], 2.2);
+        if (i) continue;
+        shot b = take();
+        CHECK(changed(&a, &b, board) > 1000, "the marble does not roll");
+        free(b.px);
+        tap(s.w / 2, s.h / 2);
+        CHECK(wait_log("maze: paused at 0.", 2000), "a tap does not pause it, or the marble has not rolled down");
+        tap(s.w / 2, s.h / 2);
+        msleep(300);
+    }
+    NEED(wait_log("maze: solved level 1 in ", 3000), "level 1 is not solved");
+    CHECK(log_has(" fps, "), "no frame rate");
+    tap(s.w / 2, s.h / 2);
+    NEED(wait_log("maze: playing level 2", 2000), "a tap does not go on to level 2");
+    msleep(1500);
+    NEED(!restart(&s), "no screen after a restart");
+    CHECK(log_has("maze: level 2 again, at 0."), "the game is not kept");
+    sh("logcat -c");
+    NEED(press("PREV") && wait_log("maze: level 1, ", 2000), "PREV does not go back");
+    NEED(press("NEXT") && wait_log("maze: level 2, ", 2000), "NEXT does not go on: the levels solved are not kept");
+    NEED(press("SOUND") && wait_log("maze: quiet", 2000) && press("QUIET") && wait_log("maze: with sound", 2000), "SOUND does not turn it off and on");
+    /* by day the sun lights it, at night the marble */
+    NEED(press("AUTO"), "no theme button");
+    msleep(500);
+    shot day = take();
+    NEED(press("LIGHT"), "no LIGHT");
+    msleep(500);
+    shot night = take();
+    long sum[2] = { 0, 0 };
+    for (int y = board.y; y < board.y + board.h; y += 8)
+        for (int x = 0; x < s.w; x += 8) { sum[0] += brightness(at(&day, x, y)); sum[1] += brightness(at(&night, x, y)); }
+    CHECK(sum[0] > 2 * sum[1], "day is not brighter than night: %ld, %ld", sum[0], sum[1]);
+    press("DARK");
+    free(a.px); free(day.px); free(night.px);
+    finish();
+    unmute(volume);
+}
+
 /* Videos of ten seconds (tests/videos/make.sh), in a folder of their own that is removed at the
    end. The middle's gray says which second it is, and the corners which way up it is. */
 #define VIDEOS "/storage/emulated/0/Movies/capk-test"
@@ -2821,6 +2883,7 @@ int main(int argc, char **argv)
         { "notes", test_notes }, { "widget", test_widget }, { "read", test_read }, { "share", test_share },
         { "scan", test_scan }, { "music", test_music }, { "video", test_video },
         { "compass", test_compass }, { "track", test_track }, { "noise", test_noise },
+        { "maze", test_maze },
         { "sound", test_sound }, { "rotation", test_rotation },
     };
     asked = argv + 2;

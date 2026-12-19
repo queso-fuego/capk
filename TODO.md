@@ -174,7 +174,6 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       a sleep timer. Shows sound that is worked out as it plays, with the screen off too (`capk_media`,
       `capk_audio_relaxed`).
       Not done: mixes kept under a name, an alarm that fades in
-
-Not made yet, the first ones first:
-- [ ] **a 3D game**, such as a marble maze that the phone's tilt rolls a lit marble through, with
-      sound effects. Shows GL, sensors, sound and vibration together
+- [x] **maze**: a marble maze in 3D, of 99 levels, that leaning the phone rolls a lit marble through, past holes.
+      Shows GL, the accelerometer, sound and vibration together, and light and shadow without shadow maps.
+      Not done: a slower picture for GPUs that cannot keep up, levels for wide screens

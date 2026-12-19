@@ -293,6 +293,23 @@ anew, and the one for the next takes a longer one.
 
 ![noise](docs/noise.png)
 
+`apps/maze` is a wooden marble maze in 3D: leaning the phone rolls a glass marble past the holes to a green cup.
+There are 99 levels, which get larger and have more and more holes, and the best time of each is kept.
+However the phone is held when a game starts is level, so it can be played lying down too. A tap pauses. A finger
+moved over the board leans it as well, and so do the arrow keys, as Waydroid has no sensor.
+- By day, in the light theme, the sun lights the board. In the dark the marble itself is the lamp, and its light
+  stops at the walls.
+- There are no shadow maps: all walls are of one height, so a texture with the distance to the nearest wall is
+  enough for a ray of light to find its way between them (`scene.c`). It also gives the soft edges of the shadows
+  and the round ones of the walls. The inside of a hole is worked out from the eye's ray.
+- A level is made from its number, so it is the same on each phone. Holes lie at the ends of blind alleys, or
+  against one wall of a straight piece, with room to get past along the other.
+- The sounds are worked out as they play: wood that is knocked on, a marble that rolls, bells. The phone buzzes
+  with the harder knocks.
+- It draws only while something moves, at 60 frames a second on a Pixel 8.
+
+![maze](docs/maze.png)
+
 Each app draws its own launcher icon in C (`icon.c`), at build time:
 
 ![the launcher icons](docs/icons.png)
@@ -468,6 +485,9 @@ it, and delete the two overlay files.
 - `tests/noise_test.c` measures `apps/noise`'s sounds, at three sample rates: white, pink and brown noise by the
   octave, how loud each is, and that nothing jumps when a sound goes on or off. It also runs the app, under
   ASan/UBSan, through nights on a faked clock; its screens are left in `tests/build/noise/`
+- `tests/maze_test.c` steers a marble through all 99 levels of `apps/maze` as a careful player would, without a
+  fall; shakes it at random for a quarter of an hour, when it must never be in a wall; measures the sounds; and runs
+  the app with the sensor faked, held in five ways on a turned screen, under ASan/UBSan
 - `tests/decode_test.c` runs `runtime/decode.c` under ASan/UBSan with the phone's codec faked: each
   sample that comes out, at other rates, from every sample format and after seeks, is compared with
   the one worked out
@@ -584,7 +604,7 @@ What the runtime offers, and an app that shows each:
   - The runtime may change any GL state outside `scene`: set what it needs each time. The
     context lives on while the window comes and goes (home and back), and only an app that
     calls `capk_gl` links libEGL and libGLESv3.
-  - `apps/gltests` shows it.
+  - `apps/gltests` shows it, and `apps/maze` is a game made with it.
 - **Assets and files**: files in the app's `assets/` directory go into the APK, and
   `capk_asset(a, "name", &size)` reads one. `capk_load` and `capk_save` read and write files
   in the app's private data directory (the save is atomic). `apps/paint` uses all three.
