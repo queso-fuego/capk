@@ -19,6 +19,8 @@
 #             tests/build/compass/*.png (without the DejaVu fonts: with the 5x7 font)
 #   track     all of apps/track with the GPS faked, ASan + UBSan: walks of a known length with a GPS's
 #             error, their files whole and damaged. Its screens are left in tests/build/track/*.png
+#   noise     all of apps/noise under ASan + UBSan: its sounds' spectra and loudness, and the sleep timer
+#             through whole nights on a faked clock. Its screens are left in tests/build/noise/*.png
 #   files     runtime/files.c on the host under ASan + UBSan (assets faked from a directory)
 #   epub      apps/read's zip, XHTML, EPUB and page layout under ASan + UBSan, on books made here
 #             and on damaged copies of them (needs the DejaVu fonts, as read does)
@@ -54,7 +56,7 @@ CHECK := $(B)/checkapk
 HAVE_CLANG := $(shell command -v clang)
 HAVE_GCC   := $(shell command -v gcc)
 
-check: kat gfx font edit files net share decode music video scan png tuner compass track epub read platform runtime $(APPS:%=app-%) tamper keygen
+check: kat gfx font edit files net share decode music video scan png tuner compass track noise epub read platform runtime $(APPS:%=app-%) tamper keygen
 	@echo "all tests passed"
 
 keygen: $(CHECK) | shared
@@ -228,6 +230,15 @@ track: $(B)/track_test
 	@rm -rf $(B)/track && mkdir -p $(B)/track
 	@$< $(B)/track $(FONTS)/DejaVuSans.ttf $(FONTS)/DejaVuSans-Bold.ttf
 
+# the noise machine: its sounds measured, its main.c through whole nights, and its screens in build/noise/*.png
+NOISE := $(TOP)/apps/noise
+NOISE_C := $(NOISE)/sounds.c $(TOP)/apps/music/controls.c $(addprefix $(TOP)/runtime/,gfx.c ui.c font.c) $(TOP)/tools/png.c
+$(B)/noise_test: noise_test.c check.h $(wildcard $(NOISE)/*.[ch]) $(NOISE_C) $(TOP)/runtime/capk.h $(TOP)/tools/png.h | $(B)
+	$(HOSTTEST) $(ASAN) -O2 -D_GNU_SOURCE -o $@ $< $(NOISE_C) -lm
+noise: $(B)/noise_test
+	@rm -rf $(B)/noise && mkdir -p $(B)/noise
+	@$< $(B)/noise $(FONTS)/DejaVuSans.ttf $(FONTS)/DejaVuSans-Bold.ttf
+
 # ---- platform headers + stubs
 HEADERS := $(sort $(patsubst $(PLATFORM)/include/%,%,$(wildcard $(PLATFORM)/include/*.h \
             $(PLATFORM)/include/*/*.h)))
@@ -315,4 +326,4 @@ tamper: app-hello
 clean:
 	rm -rf $(B)
 
-.PHONY: check shared runtime kat gfx font edit files net share decode music music-asan music-tsan video scan png tuner track epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean
+.PHONY: check shared runtime kat gfx font edit files net share decode music music-asan music-tsan video scan png tuner track noise epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean

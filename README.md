@@ -276,6 +276,23 @@ miles. TRACKS lists the earlier ones.
 
 ![track](docs/track.png)
 
+`apps/noise` makes noise to fall asleep to: white, pink and brown, rain, waves, a stream, wind and a fan.
+Each has a slider, so they can be mixed. The sleep timer, from 15 minutes to 8 hours, makes it ever quieter
+for its last five minutes and then stops it. It plays on with the screen off and the app closed, and the
+system's player shows the timer as a song: its bar moves in it, the button for the song before starts it
+anew, and the one for the next takes a longer one.
+- Nothing is a recording that comes round again: `sounds.c` works each sound out from random numbers as it
+  plays. Pink noise is white noise through poles and zeros by turns, evenly spaced to the ear; a stream is
+  bubbles, each a short tone whose pitch rises; a gust of wind moves a filter.
+- However many sounds play, together they are no louder than one alone can be.
+- Held for less than ten minutes, as by a call, the timer goes on from where it was; after that it starts anew.
+- With the screen off the app itself wakes once, when the timer ends. The sound of three at once takes about 7%
+  of the smallest core of a Pixel 8, which stays at its lowest speeds.
+- A phone's speaker has next to nothing of brown noise's deep half: it takes headphones or a larger speaker.
+- Not done: mixes kept under a name, an alarm that fades in.
+
+![noise](docs/noise.png)
+
 Each app draws its own launcher icon in C (`icon.c`), at build time:
 
 ![the launcher icons](docs/icons.png)
@@ -448,6 +465,9 @@ it, and delete the two overlay files.
 - `tests/track_test.c` runs all of `apps/track` under ASan/UBSan with the GPS faked: 1200 m walked with a
   GPS's error must be that long, five minutes lying still 0 m, and the file whole at every moment; damaged
   files are read too, and its screens are left in `tests/build/track/`
+- `tests/noise_test.c` measures `apps/noise`'s sounds, at three sample rates: white, pink and brown noise by the
+  octave, how loud each is, and that nothing jumps when a sound goes on or off. It also runs the app, under
+  ASan/UBSan, through nights on a faked clock; its screens are left in `tests/build/noise/`
 - `tests/decode_test.c` runs `runtime/decode.c` under ASan/UBSan with the phone's codec faked: each
   sample that comes out, at other rates, from every sample format and after seeks, is compared with
   the one worked out

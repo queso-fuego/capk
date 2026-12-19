@@ -739,7 +739,7 @@ static void test_rotation(void)
     static const char *const apps[] = { "hello", "bounce", "paint", "tilt", "keys", "pad",
                                          "fetch", "devinfo", "timer", "calc", "snake", "tuner",
                                          "view", "camera", "fonts", "gltests", "notes",
-                                         "read", "share", "scan", "music", "video", "compass", "track" };
+                                         "read", "share", "scan", "music", "video", "compass", "track", "noise" };
     char *was = out(NULL, "shell wm user-rotation");               /* "lock 0" or "free" */
     was[strcspn(was, "\r\n")] = 0;
     sh("shell wm user-rotation lock 0");
@@ -1697,18 +1697,24 @@ static double top_bar(const screen *s)
     return most < dp(s, 24) ? -1 : (best + n / 2.0 - left) / (right - left);
 }
 
+/* Android 17 takes no notice of the first, and older ones may not have the second */
+static void set_volume(int to)
+{
+    sh("shell cmd media_session volume --stream 3 --set %d", to);
+    sh("shell cmd audio set-volume 3 %d", to);
+}
 /* For the players. The phone's sound off: the volume it had, for unmute, or -1 */
 static int mute(void)
 {
     char *vol = out(NULL, "shell cmd media_session volume --stream 3 --get"), *is = strstr(vol, "volume is ");
     int volume = is ? atoi(is + 10) : -1;
     free(vol);
-    sh("shell cmd media_session volume --stream 3 --set 0");
+    set_volume(0);
     return volume;
 }
 static void unmute(int volume)
 {
-    if (volume >= 0) sh("shell cmd media_session volume --stream 3 --set %d", volume);
+    if (volume >= 0) set_volume(volume);
 }
 /* may app read the phone's files of that kind ("AUDIO")? */
 static int may_read(const char *app, const char *kind)
@@ -1733,10 +1739,12 @@ static void scroll_to(const screen *s, const char *row)
 #define SONGS "/storage/emulated/0/Music/capk-test"
 
 /* what the app's media session says: 3 playing, 2 held, 0: there is none */
-static int media_state(void)
+static int state_of(const char *app)
 {
+    char name[64];
+    snprintf(name, sizeof name, "org.capk.%s/capk", app);
     char *d = out(NULL, "shell dumpsys media_session");
-    char *p = strstr(d, "org.capk.music/capk"), *at = p ? strstr(p, "state=PlaybackState {state=") : NULL;
+    char *p = strstr(d, name), *at = p ? strstr(p, "state=PlaybackState {state=") : NULL;
     int st = 0;
     if (at) {                                   /* "state=3", or "state=PLAYING(3)" */
         at += strlen("state=PlaybackState {state=");
@@ -1746,6 +1754,7 @@ static int media_state(void)
     free(d);
     return st;
 }
+static int media_state(void) { return state_of("music"); }
 static int open_again(void)
 {
     sh("logcat -c");
@@ -1856,6 +1865,58 @@ static void test_music(void)
     sh("shell rm -r " SONGS);
     unmute(volume);
     if (!allowed) let_read("AUDIO", 0);
+}
+
+/* noise: a mix and a timer, which the system's player shows; it plays on when left, closed and with the
+   screen off, stops when the timer ends, and a restart keeps the mix */
+static void test_noise(void)
+{
+    screen s;
+    box b = {0};
+    int volume = mute();
+    sh("shell pm clear org.capk.noise");          /* the mix and the timer of a first start */
+    if (start("noise", &s)) return;
+    NEED(press("PLAY") && wait_log("noise: playing, for 1 hour, 3600 s left", 3000) && button_now("PAUSE"), "PLAY does not");
+    CHECK(wait_log("normal latency", 1000), "its sound does not let the processor sleep");
+    CHECK(state_of("noise") == 3, "the system has no player for it");
+    NEED(press("RAIN") && wait_log("noise: the mix: Brown 70, Rain 50", 2000), "RAIN does not turn it on");
+    NEED(button(&s, "WAVES", &b), "no WAVES");
+    sh("logcat -c");
+    sh("shell input swipe %d %d %d %d 300", s.w / 2, b.y, s.w - s.right - dp(&s, 12), b.y);
+    CHECK(wait_log("noise: the mix: Brown 70, Rain 50, Waves 100", 2000), "the slider of WAVES does not turn it up");
+    char *d = out(NULL, "shell dumpsys media_session");
+    CHECK(strstr(d, "Brown, Rain, Waves"), "the system's player does not say what plays");
+    free(d);
+
+    sh("shell input keyevent HOME");
+    msleep(1500);
+    CHECK(state_of("noise") == 3, "it does not play on when left");
+    sh("shell cmd media_session dispatch pause");
+    CHECK(wait_log("noise: held", 2000) && state_of("noise") == 2, "the system's PAUSE does not hold it");
+    sh("logcat -c");
+    sh("shell cmd media_session dispatch play");
+    CHECK(wait_log("noise: playing, for 1 hour, 3", 2000) && state_of("noise") == 3, "the system's PLAY does not play it");
+    sh("shell cmd media_session dispatch next");
+    CHECK(wait_log("noise: the timer, for 2 hours, 7200 s left", 2000), "the system's NEXT does not set a longer timer");
+    launch();
+    msleep(1000);
+    NEED(button_now("PAUSE"), "opened again, it does not play");
+    sh("shell input keyevent BACK");
+    msleep(1500);
+    CHECK(state_of("noise") == 3, "it does not play on when closed");
+    launch();
+    msleep(1000);
+    NEED(button_now("PAUSE"), "opened again after Back, it does not play");
+    sh("logcat -c");
+    NEED(press("PAUSE") && wait_log("noise: held", 2000), "PAUSE does not hold it");
+    sh("shell cmd media_session dispatch stop");
+    CHECK(wait_log("media: over", 2000) && !state_of("noise"), "the system's STOP does not end it");
+    NEED(!restart(&s) && button(&s, "PLAY", &b), "no PLAY after a restart");
+    sh("logcat -c");
+    NEED(press("WIND") && wait_log("noise: the mix: Brown 70, Rain 50, Waves 100, Wind 50", 2000), "a restart loses the mix");
+    NEED(press("15M") && wait_log("noise: the timer, for 15 minutes, 900 s left", 2000), "15M does not set the timer");
+    finish();
+    unmute(volume);
 }
 
 /* Videos of ten seconds (tests/videos/make.sh), in a folder of their own that is removed at the
@@ -2759,7 +2820,7 @@ int main(int argc, char **argv)
         { "camera", test_camera }, { "fonts", test_fonts }, { "gltests", test_gltests },
         { "notes", test_notes }, { "widget", test_widget }, { "read", test_read }, { "share", test_share },
         { "scan", test_scan }, { "music", test_music }, { "video", test_video },
-        { "compass", test_compass }, { "track", test_track },
+        { "compass", test_compass }, { "track", test_track }, { "noise", test_noise },
         { "sound", test_sound }, { "rotation", test_rotation },
     };
     asked = argv + 2;

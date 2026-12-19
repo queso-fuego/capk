@@ -170,6 +170,10 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       classes from `tools/mkdex.c`, `LOCATION := 1`), and a service that keeps it going
       (`capk_location_background`).
       Not done: a hold in a track, the meters climbed, sharing one
+- [x] **noise**: white, pink and brown noise, rain, waves, a stream, wind and a fan, mixed with sliders, with
+      a sleep timer. Shows sound that is worked out as it plays, with the screen off too (`capk_media`,
+      `capk_audio_relaxed`).
+      Not done: mixes kept under a name, an alarm that fades in
 
 Not made yet, the first ones first:
 - [ ] **a 3D game**, such as a marble maze that the phone's tilt rolls a lit marble through, with
