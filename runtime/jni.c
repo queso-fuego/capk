@@ -729,6 +729,24 @@ int capk__display_rotation(capk_app *a)
     return r.ok && rot >= 0 && rot <= 3 ? rot * 90 : -1;
 }
 
+/* ------------------------------------------------------------------ audio focus */
+
+int capk_audio_focus(capk_app *a, int on)
+{
+    JNIEnv *env = begin(a);
+    if (!env) return -1;
+    jrun r = run(env);
+    jobject am = service(&r, a->activity->clazz, "audio");
+    /* a listener would tell when another player starts, but takes a class of the app's own */
+    jint ok = on ? jcall(&r, am, "requestAudioFocus",
+                         "(Landroid/media/AudioManager$OnAudioFocusChangeListener;II)I",
+                         (jobject)NULL, (jint)3, (jint)1).i         /* STREAM_MUSIC, AUDIOFOCUS_GAIN */
+                 : jcall(&r, am, "abandonAudioFocus",
+                         "(Landroid/media/AudioManager$OnAudioFocusChangeListener;)I", (jobject)NULL).i;
+    end(env);
+    return r.ok && ok == 1 ? 0 : -1;                                /* AUDIOFOCUS_REQUEST_GRANTED */
+}
+
 /* ------------------------------------------------------------------ permissions */
 
 int capk_permission(capk_app *a, const char *name, int ask)

@@ -7,6 +7,9 @@
 #   net       runtime/net.c on the host against a server on 127.0.0.1
 #   share     apps/share's server on 127.0.0.1 under ASan + UBSan: the code, ranges, uploads,
 #             many browsers at once, paths that try to leave the root, nonsense
+#   decode    runtime/decode.c under ASan + UBSan, the phone's codec faked: what comes out, sample by sample
+#   music     apps/music's tags, on whole and damaged files, its library, its spectrum, and its player
+#             on a faked decoder and audio thread: ASan + UBSan, then TSan
 #   scan      runtime/qr.c's QR codes against another encoder's, and apps/scan reading them and
 #             barcodes in pictures drawn here as a camera would take them: ASan + UBSan
 #   files     runtime/files.c on the host under ASan + UBSan (assets faked from a directory)
@@ -44,7 +47,7 @@ CHECK := $(B)/checkapk
 HAVE_CLANG := $(shell command -v clang)
 HAVE_GCC   := $(shell command -v gcc)
 
-check: kat gfx font edit files net share scan png tuner epub read platform runtime $(APPS:%=app-%) tamper keygen
+check: kat gfx font edit files net share decode music scan png tuner epub read platform runtime $(APPS:%=app-%) tamper keygen
 	@echo "all tests passed"
 
 keygen: $(CHECK) | shared
@@ -153,6 +156,24 @@ $(B)/share_test: share_test.c check.h $(wildcard $(TOP)/apps/share/server.[ch]) 
 share: $(B)/share_test
 	@rm -rf $(B)/share && mkdir -p $(B)/share && $< $(B)/share
 
+$(B)/decode_test: decode_test.c check.h $(TOP)/runtime/decode.c $(TOP)/runtime/capk.h | $(B)
+	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -D_LARGEFILE64_SOURCE -o $@ $(filter %.c,$^) -lm
+decode: $(B)/decode_test
+	@$<
+
+MUSIC := $(TOP)/apps/music
+MUSIC_SRCS := $(addprefix $(MUSIC)/,tags.c library.c player.c spectrum.c)
+MUSIC_DEPS := music_test.c check.h $(wildcard $(MUSIC)/*.[ch]) $(TOP)/runtime/capk.h
+$(B)/music_test: $(MUSIC_DEPS) | $(B)
+	$(HOSTTEST) -D_GNU_SOURCE -I$(MUSIC) -DSTORAGE='"$(B)/music/storage"' $(ASAN) -o $@ $< $(MUSIC_SRCS) -lm -lpthread
+$(B)/music_threads: $(MUSIC_DEPS) | $(B)
+	$(HOSTTEST) -O2 -D_GNU_SOURCE -I$(MUSIC) -DSTORAGE='"$(B)/music-tsan/storage"' -fsanitize=thread -o $@ $< $(MUSIC_SRCS) -lm -lpthread
+music: music-asan music-tsan
+music-asan: $(B)/music_test
+	@rm -rf $(B)/music && mkdir -p $(B)/music && $< $(B)/music
+music-tsan: $(B)/music_threads
+	@rm -rf $(B)/music-tsan && mkdir -p $(B)/music-tsan && $< $(B)/music-tsan
+
 $(B)/scan_test: scan_test.c check.h $(wildcard $(TOP)/apps/scan/*.[ch]) $(addprefix $(TOP)/runtime/,qr.c gfx.c capk.h) \
                 $(TOP)/tools/png.c $(TOP)/tools/png.h | $(B)
 	$(HOSTTEST) $(ASAN) -O2 -D_GNU_SOURCE -I$(TOP)/apps/scan -I$(TOP)/tools -o $@ $< \
@@ -259,4 +280,4 @@ tamper: app-hello
 clean:
 	rm -rf $(B)
 
-.PHONY: check shared runtime kat gfx font edit files net share scan png tuner epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean
+.PHONY: check shared runtime kat gfx font edit files net share decode music music-asan music-tsan scan png tuner epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean

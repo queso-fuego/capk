@@ -14,6 +14,7 @@
 #include <android/native_activity.h>
 #include <android/sensor.h>
 #include <jni.h>
+#include <media/NdkMediaCodec.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -31,6 +32,9 @@
 SAME(sizeof(z_stream), 112);
 SAME(offsetof(z_stream, adler), 96);
 SAME(sizeof(AndroidBitmapInfo), 20);
+SAME(sizeof(AMediaCodecBufferInfo), 24);
+SAME(offsetof(AMediaCodecBufferInfo, presentationTimeUs), 8);
+SAME(offsetof(AMediaCodecBufferInfo, flags), 16);
 SAME(CHAR_MIN, (char)-1 < 0 ? SCHAR_MIN : 0);
 SAME(CHAR_MAX, (char)-1 < 0 ? SCHAR_MAX : UCHAR_MAX);
 SAME(INT_MAX, __INT_MAX__);

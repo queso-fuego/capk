@@ -142,12 +142,15 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
 - [x] **scan**: reads QR codes and barcodes live, and opens or copies what they say; draws QR
       codes too (`runtime/qr.c`), as share now does for its address. Shows work on the camera's
       frames. Not done: the camera's light, for the dark; ITF, Data Matrix, PDF417
+- [x] **music**: plays MP3, FLAC, Ogg, M4A and WAV files, one after another without a gap, with
+      covers, a seek bar and a spectrum. Shows compressed audio decoded by Android's codecs
+      (`capk_decode_open`, on `AMediaExtractor` and `AMediaCodec`).
+      Not done: a search, playlists, pausing when another player starts (its listener is a
+      Java interface)
 
 Not made yet, the first ones first:
-- [ ] **music**: plays MP3, FLAC and Ogg files, with a seek bar and a spectrum. Shows compressed
-      audio decoded by Android's codecs (`AMediaExtractor` and `AMediaCodec` in `libmediandk`).
-      At first only while it is open: playing on with the screen off takes a foreground service,
-      which is one more class for `tools/mkdex.c`
+- [ ] **music in the background**: playing on with the screen off takes a foreground service,
+      which is one more class for `tools/mkdex.c`, and a notification with its buttons
 - [ ] **recorder**: voice memos, with a waveform to scrub and trim. Shows the microphone to a
       file and back
 - [ ] **compass**: a compass and a spirit level, and the air pressure where there is a sensor for

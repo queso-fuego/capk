@@ -719,7 +719,7 @@ static void test_rotation(void)
     static const char *const apps[] = { "hello", "bounce", "paint", "tilt", "keys", "pad",
                                          "fetch", "devinfo", "timer", "calc", "snake", "tuner",
                                          "view", "camera", "fonts", "gltests", "notes",
-                                         "read", "share", "scan" };
+                                         "read", "share", "scan", "music" };
     char *was = out(NULL, "shell wm user-rotation");               /* "lock 0" or "free" */
     was[strcspn(was, "\r\n")] = 0;
     sh("shell wm user-rotation lock 0");
@@ -1596,6 +1596,121 @@ static void test_read(void)
     if (!had) sh("shell appops set org.capk.read MANAGE_EXTERNAL_STORAGE default");
 }
 
+/* where the spectrum's highest bar is, 0 to 1 from 40 Hz to 16 kHz; -1 if there are no bars */
+static double top_bar(const screen *s)
+{
+    box play, list_button;
+    screen now;
+    shot a = take();
+    if (list(&now) || !button(&now, "PAUSE", &play) || !button(&now, "LIST", &list_button)) { free(a.px); return -1; }
+    uint32_t accent = at(&a, play.x + play.w / 6, play.y + play.h / 2);
+    int left = s->left + dp(s, 16), right = s->w - s->right - dp(s, 16), best = -1, most = 0, n = 0;
+    for (int x = left; x < right; x++) {
+        int h = 0;
+        for (int y = list_button.y + list_button.h + dp(s, 16); y < play.y - dp(s, 60); y++) h += at(&a, x, y) == accent;
+        if (h > most) { most = h; best = x; n = 0; }
+        if (h == most) n++;                         /* its whole width */
+    }
+    free(a.px);
+    return most < dp(s, 24) ? -1 : (best + n / 2.0 - left) / (right - left);
+}
+
+/* Tones of 1 kHz, a few seconds each and the last one a minute, in a folder of their own that is removed at the end. The
+   phone's sound is off meanwhile, and its owner's music is neither played nor changed. */
+#define SONGS "/storage/emulated/0/Music/capk-test"
+static void test_music(void)
+{
+    static const struct { const char *end, *codec; } kinds[] = {        /* Android's FLAC files come decoded: "raw" */
+        { "flac", "raw, 16000 Hz, 1 channels, 3000 ms" }, { "m4a", "mp4a-latm, 44100 Hz, 1 channels, 4" },
+        { "mp3", "mpeg, 44100 Hz, 1 channels, 4" }, { "ogg", "vorbis, 44100 Hz, 1 channels, 4" }, { "opus", "opus, 48000 Hz, 1 channels, 6" },
+    };
+    screen s;
+    box b = {0};
+    char want[200];
+    char *vol = out(NULL, "shell cmd media_session volume --stream 3 --get");
+    char *is = strstr(vol, "volume is ");
+    int volume = is ? atoi(is + 10) : -1;
+    free(vol);
+    sh("shell cmd media_session volume --stream 3 --set 0");
+    sh("shell mkdir -p " SONGS);
+    for (int i = 0; i < 5; i++) sh("push %s/tests/sounds/t.%s " SONGS "/", top, kinds[i].end);
+    char *had = out(NULL, "shell dumpsys package org.capk.music | grep -E 'READ_MEDIA_AUDIO|READ_EXTERNAL_STORAGE'");
+    int allowed = strstr(had, "granted=true") != NULL;
+    free(had);
+    if (start("music", &s)) return;
+    if (!allowed) {
+        NEED(button(&s, "ALLOW", &b), "nothing asks for the permission to read the music");
+        sh("shell pm grant org.capk.music android.permission.READ_MEDIA_AUDIO");
+        sh("shell pm grant org.capk.music android.permission.READ_EXTERNAL_STORAGE");
+        sh("shell am force-stop org.capk.music");
+        sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
+           "-n org.capk.music/android.app.NativeActivity");
+    }
+    NEED(wait_log("music: found ", 20000), "it does not look for music");
+    msleep(500);
+    if (button_now("LIST")) press("LIST");
+    /* by artist they are next to each other, in this order */
+    NEED(press("ARTIST") && wait_log("music: by artist", 2000), "no ARTIST");
+
+    /* one after another, by itself, each with its sound at 1 kHz */
+    sh("logcat -c");
+    for (int i = 0; i < 12 && !button_now("capk-test flac"); i++)
+        sh("shell input swipe %d %d %d %d 300", s.w / 2, s.h * 3 / 4, s.w / 2, s.h / 3);
+    NEED(press_row("capk-test flac") && button_now("PAUSE"), "the FLAC song is not listed, or a tap does not play it");
+    for (int i = 0; i < 5; i++) {
+        snprintf(want, sizeof want, "music: %s", kinds[i].codec);
+        CHECK(wait_log(want, 8000), "no %s", want);
+        msleep(600);
+        double x = top_bar(&s), hz = x < 0 ? 0 : 40 * pow(16000 / 40, x);
+        CHECK(hz > 850 && hz < 1170, "%s: the spectrum's highest bar is at %.0f Hz, not 1000", kinds[i].end, hz);
+        if (i == 4) break;
+        snprintf(want, sizeof want, "music: song capk-test %s follows", kinds[i + 1].end);
+        CHECK(wait_log(want, 8000), "no %s", want);
+    }
+
+    /* held, moved in, and on */
+    sh("logcat -c");
+    NEED(press("PAUSE") && wait_log("music: held at ", 2000) && button_now("PLAY"), "PAUSE does not hold it");
+    NEED(press("PREV") && press("PREV"), "no PREV");
+    sh("logcat -c");
+    sh("shell input keyevent MEDIA_PLAY_PAUSE");
+    NEED(wait_log("music: playing", 2000), "a headset's key does not play it");
+    NEED(!list(&s) && button(&s, "PAUSE", &b), "no PAUSE");
+    sh("shell input swipe %d %d %d %d 300", s.left + dp(&s, 30), b.y - dp(&s, 44), s.left + (s.w - s.left - s.right) * 3 / 4, b.y - dp(&s, 44));
+    CHECK(wait_log("music: to ", 2000), "the seek bar does nothing");
+    CHECK(!log_has("music: to 0 ms"), "the seek bar goes to the start");
+    NEED(press("REPEAT") && wait_log("music: repeat ", 2000), "no REPEAT");
+    for (int i = 0; i < 3 && !log_has("music: repeat one"); i++) press("REPEAT");
+    CHECK(log_has("music: repeat one"), "REPEAT does not go to one song");
+    for (int i = 0; i < 3 && !log_has("music: repeat off"); i++) press("REPEAT");
+    NEED(press("SHUFFLE") && wait_log("music: shuffle ", 2000) && press("SHUFFLE"), "no SHUFFLE");
+    CHECK(log_has("shuffle on") && log_has("shuffle off"), "SHUFFLE does not go on and off");
+
+    /* left, it is silent; back, killed or not, it is where it was */
+    sh("logcat -c");
+    sh("shell input keyevent HOME");
+    CHECK(wait_log("music: held at ", 3000) || log_has("music: the end"), "it plays on when left");
+    sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
+       "-n org.capk.music/android.app.NativeActivity");
+    msleep(800);
+    NEED(!restart(&s) && button(&s, "PLAY", &b) && button(&s, "LIST", &b), "a restart loses the player");
+    sh("logcat -c");
+    NEED(press("PLAY") && wait_log("music: song capk-test ", 3000) && wait_log(" Hz, 1 channels", 3000), "a restart loses the song");
+
+    /* as another app opens one */
+    sh("logcat -c");
+    sh("shell am start -W -a android.intent.action.VIEW -d file://" SONGS "/t.mp3 -t audio/mpeg "
+       "-n org.capk.music/android.app.NativeActivity");
+    CHECK(wait_log("music: given t.mp3", 5000) && wait_log("music: mpeg", 3000), "a song opened from another app does not play");
+    finish();
+    sh("shell rm -r " SONGS);
+    if (volume >= 0) sh("shell cmd media_session volume --stream 3 --set %d", volume);
+    if (!allowed) {
+        sh("shell pm revoke org.capk.music android.permission.READ_MEDIA_AUDIO");
+        sh("shell pm revoke org.capk.music android.permission.READ_EXTERNAL_STORAGE");
+    }
+}
+
 static void test_fonts(void)
 {
     screen s;
@@ -2166,7 +2281,7 @@ int main(int argc, char **argv)
         { "snake", test_snake }, { "tuner", test_tuner }, { "view", test_view },
         { "camera", test_camera }, { "fonts", test_fonts }, { "gltests", test_gltests },
         { "notes", test_notes }, { "read", test_read }, { "share", test_share },
-        { "scan", test_scan },
+        { "scan", test_scan }, { "music", test_music },
         { "sound", test_sound }, { "rotation", test_rotation },
     };
     asked = argv + 2;

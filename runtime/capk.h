@@ -373,6 +373,32 @@ typedef void capk_audio_take(void *user, const float *in, int frames, int channe
 int  capk_audio_record(capk_app *a, int channels, capk_audio_take *take, void *user);
 void capk_audio_record_stop(capk_app *a);
 
+/* compressed sound (runtime/decode.c), read with Android's codecs: MP3, FLAC, Ogg Vorbis and
+   Opus, AAC (M4A), WAV and whatever else the device decodes. It comes as floats, interleaved,
+   at the rate and with the channels that were asked for, such as what capk_audio_start
+   returned: resampled and mixed as needed. All of these may take a while: call them on a
+   thread of the app's own (capk_thread), one at a time for each decoder, never from fill().
+   capk_decode_open takes the file over and closes it, also when it fails (NULL).
+   capk_decode_read returns how many frames it wrote: fewer than asked for only at the end,
+   0 after it, -1 if the rest of the file cannot be decoded. capk_decode_seek goes to a place
+   in the file, also after the end; -1 if it cannot. */
+#define CAPK_DECODE_CHANNELS 8
+typedef struct capk_decoder capk_decoder;
+typedef struct {
+    char codec[32];          /* "mpeg", "vorbis", "opus", "mp4a-latm"; "raw": WAV, and mostly FLAC too */
+    int rate, channels;      /* the file's own */
+    int kbps;                /* 0: not known */
+    int64_t ms;              /* how long it is; 0: not known */
+} capk_decode_info;
+capk_decoder *capk_decode_open(int fd, int rate, int channels);
+int  capk_decode_read(capk_decoder *d, float *out, int frames);
+int  capk_decode_seek(capk_decoder *d, int64_t ms);
+const capk_decode_info *capk_decode_about(const capk_decoder *d);
+void capk_decode_close(capk_decoder *d);              /* NULL is fine */
+/* Ask the phone's other players to pause (on 1), as a player does when it starts; 0 when it
+   stops. 0, or -1 if Android says no, as it does during a call. (runtime/jni.c) */
+int  capk_audio_focus(capk_app *a, int on);
+
 /* sensors (runtime/sensor.c): fn gets every event of sensor TYPE (ASENSOR_TYPE_*, see
    <android/sensor.h>; e.g. e->u.vector.x), about every period_us microseconds, on the main
    thread, while the activity is resumed: the sensor is off while paused. capk_sensor_start

@@ -206,6 +206,23 @@ draws the QR code of any text. A picture opened with the app, such as a screensh
 
 ![scan](docs/scan.png)
 
+`apps/music` plays the MP3, FLAC, Ogg Vorbis, Opus, M4A and WAV files on the phone. The list is by
+title, artist or album; the song that plays has its cover, a spectrum, a bar to move in it, and
+SHUFFLE and REPEAT. The next song follows without a gap. A song opened from another app, such as
+Files, plays too, and a headset's or a keyboard's keys work.
+- Android's codecs decode (`capk_decode_open`). One thread decodes ahead into a ring of 0.7
+  seconds of sound that the audio callback plays from, with no locks (`player.c`); a pause or a jump
+  fades within a few milliseconds, so that it does not click.
+- The tags and covers are read in C (`tags.c`), and kept in a file with the size and date of each
+  song's, so that only new files are read at the next start.
+- It asks for access to music only (`READ_MEDIA_AUDIO`). When it starts to play, other players
+  pause (`capk_audio_focus`).
+- Not done: playing on in the background or with the screen off, which takes a foreground service
+  (while it plays, the screen stays on); pausing when another player starts; a search and
+  playlists; titles in scripts that the phone's Roboto font lacks, such as Japanese.
+
+![music](docs/music.png)
+
 Each app draws its own launcher icon in C (`icon.c`), at build time:
 
 ![the launcher icons](docs/icons.png)
@@ -242,7 +259,7 @@ runtime, which all apps share), `build/` in each app (its objects and APK) and i
 | host | `adb` (optional: an APK can also be copied to the phone and tapped to install) | install / run |
 | host | `pulseaudio` (optional; run only for Waydroid by `scripts/waydroid.sh`) | sound under Waydroid |
 | host | `cmp`, `grep`, `sed`; `gcc -aux-info`; the compiler's ASan/UBSan runtime | `make check` only |
-| phone | Android: `NativeActivity` (the OS's Java class that loads `libmain.so`), the system `libc` / `libandroid` / `liblog` (and `libaaudio` for sound, `libjnigraphics` for images, `libz` for `apps/read`, `libcamera2ndk` and `libmediandk` for the camera, `libEGL` and `libGLESv3` for the GPU), and the package installer (verifies the signature) | running apps |
+| phone | Android: `NativeActivity` (the OS's Java class that loads `libmain.so`), the system `libc` / `libandroid` / `liblog` (and `libaaudio` for sound, `libmediandk` for `apps/music`, `libjnigraphics` for images, `libz` for `apps/read`, `libcamera2ndk` and `libmediandk` for the camera, `libEGL` and `libGLESv3` for the GPU), and the package installer (verifies the signature) | running apps |
 
 No NDK, SDK, Gradle, Java, Python or OpenSSL.
 
@@ -372,6 +389,12 @@ it, and delete the two overlay files.
   `apps/scan`'s reading under ASan/UBSan: codes of every size, damaged ones, and pictures drawn as a
   camera would take them, turned, tilted, blurred, noisy and unevenly lit, with one code, three, or
   none, where it must find none
+- `tests/decode_test.c` runs `runtime/decode.c` under ASan/UBSan with the phone's codec faked: each
+  sample that comes out, at other rates, from every sample format and after seeks, is compared with
+  the one worked out
+- `tests/music_test.c` runs `apps/music`'s tags, on files it makes and on damaged copies, its
+  library, its spectrum, and its player, with a faked decoder and an audio thread, under ASan/UBSan
+  and then TSan: no sample may be missing or extra between two songs, and no jump may click
 - `tests/epub_test.c` runs `apps/read`'s zip, XHTML, EPUB and page layout on books the test
   makes (`tests/books.h`), then on 745 damaged copies, which must be refused or read without a
   bad access. `epub_test -r FONT... -- BOOK...` reads books of yours and prints only counts
@@ -533,6 +556,12 @@ What the runtime offers, and an app that shows each:
     it.
   - `apps/camera` uses it all. An app that never starts a camera does not link
     `libcamera2ndk` or `libmediandk`.
+- **Compressed sound** (`runtime/decode.c`): `capk_decode_open(fd, rate, channels)` opens an MP3,
+  FLAC, Ogg, M4A or WAV file, and `capk_decode_read` gives it as floats at that rate, the one that
+  `capk_audio_start` returned: Android's codec decodes, and capk resamples and mixes the channels.
+  `capk_decode_seek` goes to a millisecond, `capk_decode_about` says what the file is. It blocks, so
+  it belongs on a thread of the app's, which `capk_thread` starts. `apps/music` uses it, and
+  `capk_audio_focus`, which makes other players pause.
 - **QR codes** (`runtime/qr.c`): `capk_qr_make(&qr, text)` makes the smallest one that holds the
   text, and `capk_qr_draw(c, &qr, box)` draws it, black on white with its margin. `apps/share` and
   `apps/scan` use them; reading them is in `apps/scan`.
