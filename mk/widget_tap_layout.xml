@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A place to tap in a home screen widget (widget_layout.xml), with nothing to see; the app gives it
+     its place and size (capk_widget_tap). Its id is Android's button1. -->
+<ImageView xmlns:android="http://schemas.android.com/apk/res/android" android:id="@0x01020019"
+           android:layout_width="0dp" android:layout_height="0dp"/>

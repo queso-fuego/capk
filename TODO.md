@@ -91,6 +91,12 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       a full path. The system's file picker would need Java to get its answer back
       (`onActivityResult`), so view draws its own browser.
 
+- [x] **A home screen widget**: `capk_widget` draws one on a canvas, as many sizes and themes as the
+      launcher may show, with places to tap that reach the app while it stays closed; notes has one.
+      `WIDGET := 1` adds a receiver from `tools/mkdex.c`, two layouts and the widget's description.
+      Not done: a list that scrolls (it takes a service class), more than one kind of widget in an
+      app, a picture of it in the launcher's list of widgets
+
 ## Example apps
 - [x] **hello**: the screen size, the last touch and a tap counter kept across a restart; a
       theme button for the system's mode, light or dark
@@ -130,7 +136,8 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       come as tabs
 - [x] **notes**: notes and todo lists in plain text, with boxes to tick, a cursor placed by a
       tap, undo for a deleted note, all in one file saved as it is typed.
-      Not done: a search, emoji (the TrueType font has no color glyphs)
+      Done since: a home screen widget with the note edited last, whose todos can be ticked there.
+      Not done: a search, a widget for a chosen note, emoji (the TrueType font has no color glyphs)
 - [x] **read**: a reader for PDF (Android's PdfRenderer) and EPUB (zip, XHTML, CSS and page layout
       in C), with a library, contents, bookmarks, search, and "Open with".
       Not done: a PDF's outline and passwords, selecting a book's text, covers, an EPUB's own fonts, SVG
@@ -164,7 +171,5 @@ Not made yet, the first ones first:
       sound effects. Shows GL, sensors, sound and vibration together
 
 Harder:
-- [ ] **A home screen widget**: more generated classes and resource types than `tools/mkdex.c`
-      and `tools/arsc.c` make now
 - [ ] **A GPS track recorder**: Android's location API is Java only, and reports through
       callbacks, which are awkward without Java code

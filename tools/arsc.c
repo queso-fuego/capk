@@ -1,6 +1,6 @@
 /*
  * arsc: write resources.arsc, the table Android looks resource ids up in, for a few resources
- * (a launcher icon needs three).
+ * (a launcher icon needs three, and a home screen widget three more).
  *
  *   arsc -p PACKAGE -o resources.arsc [-i ids.txt] TYPE/NAME[@QUALIFIERS]=VALUE...
  *

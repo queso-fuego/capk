@@ -1430,6 +1430,69 @@ static void test_notes(void)
     finish();
 }
 
+/* the place on the screen of whatever launcher or dialog is up, whose text or description starts
+   with `what` */
+static int on_screen(const char *what, box *b)
+{
+    if (stopped) return 0;
+    char find[64], *d = out(NULL, "shell 'uiautomator dump /data/local/tmp/capk-ui.xml >/dev/null && "
+                                  "cat /data/local/tmp/capk-ui.xml; rm -f /data/local/tmp/capk-ui.xml'");
+    snprintf(find, sizeof find, "=\"%s", what);
+    char *at = strstr(d, find), *where = at ? strstr(at, "bounds=\"") : NULL;
+    int x1, y1;
+    int ok = where && sscanf(where, "bounds=\"[%d,%d][%d,%d]", &b->x, &b->y, &x1, &y1) == 4;
+    if (ok) { b->w = x1 - b->x; b->h = y1 - b->y; }
+    free(d);
+    return ok;
+}
+
+/* notes' home screen widget. Without one, only as far as the launcher's dialog: the home screen is the
+   owner's to change. With one on the page of it that shows, a todo is ticked there. */
+static void test_widget(void)
+{
+    screen s;
+    box b = {0};
+    if (start("notes", &s)) return;
+    NEED(press("+ TODO LIST"), "no + TODO LIST button");
+    msleep(1000);
+    sh("shell input text capk%%swidget");
+    sh("shell input keyevent ENTER");
+    sh("shell input text capk%%sone");
+    sh("shell input keyevent ENTER");
+    sh("shell input text capk%%stwo");
+    msleep(500);
+    NEED(press("LIST"), "no LIST button");
+    if (button_now("+ WIDGET")) {
+        sh("shell input keyevent HOME");
+        CHECK(wait_log("onPause", 3000) && !log_has("widget "), "a widget is drawn that is not there");
+        launch();
+        NEED(press("+ WIDGET"), "no + WIDGET button");
+        msleep(2500);
+        CHECK(on_screen("Add to home", &b), "the launcher does not ask about a widget");
+        sh("shell input keyevent BACK");
+        printf("(none on the home screen: only the dialog) ");
+    } else {
+        sh("shell input keyevent HOME");
+        CHECK(wait_log(" dpi", 5000) && !log_has(": failed"), "the widget is not drawn when the app is left");
+        msleep(1500);
+        sh("shell am kill %s", pkg);
+        sh("logcat -c");
+        if (on_screen("Tick capk one", &b)) {
+            tap_box(b);
+            CHECK(wait_log("notes: 1 of 2 done", 5000), "a tap on the widget does not tick a todo");
+            CHECK(log_has("started by a broadcast") && !log_has("onCreate"), "the tap opens the app");
+            msleep(1000);
+            CHECK(on_screen("Untick capk one", &b), "the widget does not show the tick");
+        } else {
+            printf("(the widget is on another page: not tapped) ");
+        }
+    }
+    launch();
+    msleep(1000);
+    NEED(press("capk widget") && press("DELETE"), "cannot delete the list");
+    finish();
+}
+
 /* how many different colors r has: anti-aliased text has many */
 static int colors(const shot *s, box r)
 {
@@ -2583,7 +2646,7 @@ int main(int argc, char **argv)
         { "devinfo", test_devinfo }, { "timer", test_timer }, { "calc", test_calc },
         { "snake", test_snake }, { "tuner", test_tuner }, { "view", test_view },
         { "camera", test_camera }, { "fonts", test_fonts }, { "gltests", test_gltests },
-        { "notes", test_notes }, { "read", test_read }, { "share", test_share },
+        { "notes", test_notes }, { "widget", test_widget }, { "read", test_read }, { "share", test_share },
         { "scan", test_scan }, { "music", test_music }, { "video", test_video },
         { "compass", test_compass },
         { "sound", test_sound }, { "rotation", test_rotation },

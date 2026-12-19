@@ -32,6 +32,7 @@ int capk__background;         /* here, not in jni.c, since audio.c reads it in e
 static int test_mode;         /* debug.capk.test=1: F12 lists the screen (tests/device_test.c) */
 static unsigned frames;       /* drawn by this process */
 static int ui_dirty = 1;      /* GL mode: app_draw's layer must be drawn again */
+void (*capk__on_theme)(capk_app *a);  /* set by capk_widget (runtime/widget.c) */
 const capk__gl_hooks *capk__gl;   /* set by capk_gl (runtime/gl.c) */
 static void *keep_ptr;        /* capk_keep's struct */
 static size_t keep_size;
@@ -379,6 +380,7 @@ void capk_set_theme(capk_app *a, int theme)
     if (capk_save(a, "capk.theme", name, strlen(name))) LOGE("theme: cannot save");
     apply_theme();
     capk_redraw(a);
+    if (capk__on_theme) capk__on_theme(a);
 }
 
 static void onConfigurationChanged(ANativeActivity *a)
@@ -390,14 +392,16 @@ static void onConfigurationChanged(ANativeActivity *a)
     capk_redraw(&app);
 }
 
-/* The wake-up broadcast (runtime/wake.c). In a process that Android has just started for it,
-   app_init runs, without an activity, as it can also be after onDestroy. */
+/* A broadcast, of an alarm (runtime/wake.c) or for the widget (runtime/widget.c). In a process that
+   Android has just started for it, app_init runs, without an activity, as it can also be after
+   onDestroy. */
 void capk__wake(void *env, void *context)
 {
     if (data_dir[0]) return;      /* not a new process: app_init ran in it before */
     if (capk__adopt(env, context, data_dir, sizeof data_dir)) return;
     LOGI("started by a broadcast, in a new process");
     app.dpi = 160;
+    load_theme();
     app_init(&app);
 }
 

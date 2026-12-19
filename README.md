@@ -6,8 +6,8 @@ whose code is one C shared library. Every APK step is a small C program:
 | tool | what it replaces |
 |---|---|
 | `tools/axml.c` | aapt2's manifest compilation (text XML -> Android binary XML) |
-| `tools/arsc.c` | aapt2's resource table (`resources.arsc`), for the launcher icon |
-| `tools/mkdex.c` | javac and d8, for the few classes an app can need (see "Waking the app" and "Playing in the background" below) |
+| `tools/arsc.c` | aapt2's resource table (`resources.arsc`), for the launcher icon and a home screen widget |
+| `tools/mkdex.c` | javac and d8, for the few classes an app can need (see "Waking the app", "Playing in the background" and "A home screen widget" below) |
 | `tools/mkicon.c` (+ `png.c`) | an image editor: draws the launcher icon with capk's renderer and saves a PNG |
 | `tools/apkzip.c` | zip + zipalign (stored entries, `.so` 16 KiB-aligned) |
 | `tools/apksign.c` (+ `sha256.c`, `rsa.c`) | apksigner (APK Signature Scheme v2, own SHA-256 and RSA) |
@@ -155,6 +155,12 @@ cursor placed by a tap and text selected by a long press (as in every app here t
 into), and everything is saved as it is typed, in one file:
 
 ![notes](docs/notes.png)
+
+Its home screen widget shows the note edited last. A tap on a box there ticks the todo without
+opening the app, and a tap anywhere else opens it. + WIDGET in the list of notes adds one, until
+there is one:
+
+![notes' widget, dark and light](docs/notes-widget.png)
 
 `apps/read` reads PDF and EPUB books. Its library lists those on the phone, the ones being read
 first, once it may see all files (ALLOW FILES opens that page of the Settings); without that, it
@@ -456,6 +462,7 @@ On a device (Waydroid, or an unlocked phone), with `ANDROID_SERIAL` set:
 
     make -C tests device                # every app; ONLY="pad fetch" for some
     make -C tests device ONLY="fonts rotation"   # fonts, then rotation turning only fonts
+    make -C tests device ONLY=widget    # notes' widget: ticked, if it is on the home screen
 
 `tests/device_test.c` installs each app and uses it through adb: taps, swipes and typing; a
 restart after its process is killed in the background (the state must come back); for fetch, a
@@ -667,6 +674,27 @@ What the runtime offers, and an app that shows each:
     again with `a->activity` NULL, and can set the alarm again, as `apps/timer` does.
   - An alarm cannot open the app's activity: Android 13+ blocks activity starts from the
     background, except a notification's full-screen intent, which the system sends.
+- **A home screen widget**: `capk_widget(a, draw, tap)`, in `app_init`. `draw(a, c)` draws it on a
+  canvas of the size the user gave it, with the same functions as the app. `apps/notes` has one.
+  - In `draw`, `capk_widget_tap(box, what, label)` names a place: a tap there calls `tap(a, what)`, and
+    the widget is drawn again, with the app still closed. A tap anywhere else opens the app.
+  - `capk_widget_update(a)` says that what it shows has changed. While the app is on the screen, that
+    waits until the app leaves it.
+  - The launcher shows a widget in its own process and takes only a `RemoteViews`: a layout from the
+    APK and what to change in it. capk's layout (`mk/widget_layout.xml`) is one picture with an empty
+    view over it for each place to tap, so no app needs a layout of its own.
+  - It is drawn once for each size the launcher may show it in (upright and lying down) and twice for
+    the theme AUTO, light and dark: the launcher picks, so a change of the system's setting or a turn
+    of the screen does not start the app. Android limits a widget's pictures to 1.5 screens in all;
+    where they would be more, they are drawn smaller and stretched.
+  - Android says that a widget was added, resized or tapped by a broadcast to `capk.Widget`, a class
+    like `capk.Wake`, whose method is in `runtime/widget.c`. It starts the process if need be, with
+    `a->activity` NULL in `app_init`.
+  - To use it, put `WIDGET := 1` in the app's Makefile, and in the manifest `android:hasCode="true"`
+    and the receiver that `apps/notes/AndroidManifest.xml` has. A `widget.xml` in the app's directory
+    gives other sizes than `mk/widget.xml`.
+  - `capk_widget_pin(a)` has the launcher ask the user whether to add one; `capk_widget_count(a)` says
+    how many there are.
 - **Light and dark**: `a->dark` says whether to draw dark. It follows the system's dark mode
   setting, and changes while the app runs, unless the app's override says otherwise:
   `capk_set_theme(a, a->theme + 1)` goes AUTO, LIGHT, DARK and keeps the choice in a file.

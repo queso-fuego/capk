@@ -18,8 +18,8 @@
 #define ANDROID_NS "http://schemas.android.com/apk/res/android"
 #define NONE 0xffffffffU
 
-enum { T_ANY, T_STR, T_INT, T_BOOL, T_REF, T_ENUM, T_FLAGS };
-enum { RV_REF = 0x01, RV_STRING = 0x03, RV_DEC = 0x10, RV_HEX = 0x11, RV_BOOL = 0x12 };
+enum { T_ANY, T_STR, T_INT, T_BOOL, T_REF, T_ENUM, T_FLAGS, T_DIMEN };
+enum { RV_REF = 0x01, RV_STRING = 0x03, RV_DIMEN = 0x05, RV_DEC = 0x10, RV_HEX = 0x11, RV_BOOL = 0x12 };
 
 typedef struct { const char *name; uint32_t val; } sym;
 
@@ -40,6 +40,11 @@ static const sym service_syms[] = {
     {"dataSync", 0x1}, {"mediaPlayback", 0x2}, {"phoneCall", 0x4}, {"location", 0x8},
     {"connectedDevice", 0x10}, {"mediaProjection", 0x20}, {"camera", 0x40}, {"microphone", 0x80},
     {"specialUse", 0x40000000}, {0, 0}};
+static const sym size_syms[] = {{"match_parent", (uint32_t)-1}, {"wrap_content", (uint32_t)-2}, {0, 0}};
+static const sym scale_syms[] = {
+    {"matrix", 0}, {"fitXY", 1}, {"fitStart", 2}, {"fitCenter", 3}, {"fitEnd", 4}, {"center", 5},
+    {"centerCrop", 6}, {"centerInside", 7}, {0, 0}};
+static const sym resize_syms[] = {{"none", 0}, {"horizontal", 1}, {"vertical", 2}, {0, 0}};
 
 typedef struct { const char *name; uint32_t id; int type; const sym *syms; } attrdef;
 static const attrdef attrs[] = {
@@ -54,23 +59,37 @@ static const attrdef attrs[] = {
     {"screenOrientation", 0x0101001e, T_ENUM, orient_syms},
     {"configChanges", 0x0101001f, T_FLAGS, config_syms},
     {"value", 0x01010024, T_ANY, 0},
+    {"resource", 0x01010025, T_REF, 0},
     {"mimeType", 0x01010026, T_STR, 0},
     {"scheme", 0x01010027, T_STR, 0},
     {"host", 0x01010028, T_STR, 0},
     {"pathPattern", 0x0101002c, T_STR, 0},
+    {"id", 0x010100d0, T_REF, 0},
+    {"layout_width", 0x010100f4, T_DIMEN, size_syms},
+    {"layout_height", 0x010100f5, T_DIMEN, size_syms},
+    {"scaleType", 0x0101011d, T_ENUM, scale_syms},
+    {"minWidth", 0x0101013f, T_DIMEN, 0},
+    {"minHeight", 0x01010140, T_DIMEN, 0},
     {"minSdkVersion", 0x0101020c, T_INT, 0},
     {"versionCode", 0x0101021b, T_INT, 0},
     {"versionName", 0x0101021c, T_STR, 0},
+    {"updatePeriodMillis", 0x01010250, T_INT, 0},
+    {"initialLayout", 0x01010251, T_REF, 0},
     {"targetSdkVersion", 0x01010270, T_INT, 0},
     {"maxSdkVersion", 0x01010271, T_INT, 0},
     {"glEsVersion", 0x01010281, T_INT, 0},
     {"required", 0x0101028e, T_BOOL, 0},
     {"drawable", 0x01010199, T_REF, 0},
     {"hardwareAccelerated", 0x010102d3, T_BOOL, 0},
+    {"resizeMode", 0x01010363, T_FLAGS, resize_syms},
+    {"minResizeWidth", 0x01010395, T_DIMEN, 0},
+    {"minResizeHeight", 0x01010396, T_DIMEN, 0},
     {"extractNativeLibs", 0x010104ea, T_BOOL, 0},
     {"resizeableActivity", 0x010104f6, T_BOOL, 0},
     {"compileSdkVersion", 0x01010572, T_INT, 0},
     {"foregroundServiceType", 0x01010599, T_FLAGS, service_syms},
+    {"targetCellWidth", 0x01010634, T_INT, 0},
+    {"targetCellHeight", 0x01010635, T_INT, 0},
     {0, 0, 0, 0}};
 
 static const char *src_name;
@@ -338,6 +357,17 @@ static void type_value(xattr *a, uint8_t *type, uint32_t *data, uint32_t *raw)
         }
         bad("references are @0x01030007 or @type/name: ", v);
         return;
+    case T_DIMEN: {
+        char *end;
+        long dp = strtol(v, &end, 10);
+        if (end != v && !strcmp(end, "dp")) {
+            if (dp < 0 || dp > 0x7fffff) bad("too large: ", v);
+            *type = RV_DIMEN;
+            *data = (uint32_t)dp << 8 | 1;              /* a whole number, in dip */
+            return;
+        }
+        if (!a->def->syms) bad("expected a size like 40dp: ", v);
+    }   /* fall through */
     case T_ENUM:
         for (const sym *s = a->def->syms; s->name; s++)
             if (!strcmp(s->name, v)) { *type = RV_DEC; *data = s->val; return; }

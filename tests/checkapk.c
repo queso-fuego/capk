@@ -12,8 +12,8 @@
  *   v2-sig    APK Signing Block parsed, content digest recomputed (chunked SHA-256),
  *             RSA PKCS#1 v1.5 signature over signed-data verified, cert key == signer key
  *   manifest  binary XML decoded: package, NativeActivity, lib_name=main, MAIN; hasCode=false,
- *             or with a classes.dex true, and its receiver capk.Wake and service capk.Play
- *             declared
+ *             or with a classes.dex true, and its receivers capk.Wake and capk.Widget and
+ *             service capk.Play declared
  *   dex       classes.dex, if there is one: header, size and checksum, only capk's classes in
  *             it, their native methods exported by each libmain.so
  *   res       resources.arsc (needed if the manifest has android:icon): chunks nest inside
@@ -452,7 +452,7 @@ static int check_dex(P b, size_t n)
 {
     static const struct { const char *type, *tag, *name; } known[] = {
         { "Lcapk/Wake;", "receiver", "capk.Wake" }, { "Lcapk/Play;", "service", "capk.Play" },
-        { "Lcapk/Keys;", NULL, NULL }, { "Lcapk/Noisy;", NULL, NULL } };
+        { "Lcapk/Widget;", "receiver", "capk.Widget" }, { "Lcapk/Keys;", NULL, NULL }, { "Lcapk/Noisy;", NULL, NULL } };
     enum { KNOWN = sizeof known / sizeof *known };
     int has[KNOWN] = { 0 };
     nnatives = 0;

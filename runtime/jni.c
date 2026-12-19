@@ -8,6 +8,7 @@
 #include <android/bitmap.h>
 #include <android/choreographer.h>
 #include <jni.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1361,6 +1362,214 @@ int capk_lock_screen(capk_app *a, int show)
     jcall(&r, act, "setTurnScreenOn", "(Z)V", (jboolean)(show != 0));
     end(env);
     return r.ok ? 0 : -1;
+}
+
+/* ------------------------------------------------------------------ the home screen widget */
+
+/* The launcher shows a widget, in its own process, from a RemoteViews: the layout to load from the
+   app's APK (mk/widget_layout.xml) and what to do to the views in it, by id. All of ours are one
+   picture, and over it a view without any picture for each place to tap. */
+#define WIDGET_RECEIVER "capk.Widget"
+#define WIDGET_TAP "capk.TAP"
+enum { ID_BACKGROUND = 0x01020000, ID_ICON = 0x01020006, ID_CUSTOM = 0x0102002b, ID_BUTTON1 = 0x01020019 };
+enum { WIDGET_SIZES = 4 };              /* that one widget is drawn in: a screen turned, or unfolded */
+
+/* the AppWidgetManager, and the name of the app's receiver, which it knows the widget by */
+static jobject widget_manager(jrun *r, jobject ctx, jobject *name)
+{
+    *name = jnew(r, "android/content/ComponentName", "(Landroid/content/Context;Ljava/lang/String;)V", ctx,
+                 jtext(r, WIDGET_RECEIVER));
+    return service(r, ctx, "appwidget");
+}
+
+static jintArray widget_ids(jrun *r, jobject wm, jobject name, int *n)
+{
+    JNIEnv *env = r->env;
+    jintArray ids = jcall(r, wm, "getAppWidgetIds", "(Landroid/content/ComponentName;)[I", name).l;
+    *n = ids ? J(GetArrayLength, ids) : 0;
+    return ids;
+}
+
+/* the sizes, in dp, that the launcher shows widget id in, as it has told the manager; how many */
+static int widget_sizes(jrun *r, jobject wm, jint id, float dots, float s[WIDGET_SIZES][2])
+{
+    jobject o = jcall(r, wm, "getAppWidgetOptions", "(I)Landroid/os/Bundle;", id).l;
+    jobject list = jcall(r, o, "getParcelableArrayList", "(Ljava/lang/String;)Ljava/util/ArrayList;",
+                         jtext(r, "appWidgetSizes")).l;
+    int given = list ? jcall(r, list, "size", "()I").i : 0, n = 0;
+    for (int i = 0; i < given && n < WIDGET_SIZES; i++) {
+        jobject size = jcall(r, list, "get", "(I)Ljava/lang/Object;", (jint)i).l;
+        s[n][0] = jcall(r, size, "getWidth", "()F").f;
+        s[n][1] = jcall(r, size, "getHeight", "()F").f;
+        int old = !(s[n][0] >= 1 && s[n][1] >= 1);
+        for (int k = 0; k < n; k++) old |= s[k][0] == s[n][0] && s[k][1] == s[n][1];
+        n += !old;
+    }
+    if (n || !r->ok) return n;
+    /* an older launcher gives only the limits: upright it is narrow and high, lying down wide and low */
+    static const char *const limit[2][2] = { { "appWidgetMinWidth", "appWidgetMaxHeight" },
+                                             { "appWidgetMaxWidth", "appWidgetMinHeight" } };
+    for (int i = 0; i < 2; i++) {
+        for (int k = 0; k < 2; k++)
+            s[n][k] = (float)jcall(r, o, "getInt", "(Ljava/lang/String;)I", jtext(r, limit[i][k])).i;
+        n += s[n][0] >= 1 && s[n][1] >= 1 && !(n && s[0][0] == s[1][0] && s[0][1] == s[1][1]);
+    }
+    if (n || !r->ok) return n;
+    /* it has not said yet: the size that widget.xml asks for */
+    jobject info = jcall(r, wm, "getAppWidgetInfo", "(I)Landroid/appwidget/AppWidgetProviderInfo;", id).l;
+    if (!info) return 0;
+    s[0][0] = (float)jget_int(r, info, "minWidth") / dots;
+    s[0][1] = (float)jget_int(r, info, "minHeight") / dots;
+    return s[0][0] >= 1 && s[0][1] >= 1;
+}
+
+static jint layout_id(jrun *r, jobject ctx, const char *name)
+{
+    jobject res = jcall(r, ctx, "getResources", "()Landroid/content/res/Resources;").l;
+    jint id = jcall(r, res, "getIdentifier", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I",
+                    jtext(r, name), jtext(r, "layout"), jcall(r, ctx, "getPackageName", "()Ljava/lang/String;").l).i;
+    if (!id && r->ok) { LOGE("widget: no layout in the APK: WIDGET := 1 is missing"); r->ok = 0; }
+    return id;
+}
+
+static jobject remote_views(jrun *r, jobject ctx, const char *layout)
+{
+    jint id = layout_id(r, ctx, layout);
+    return jnew(r, "android/widget/RemoteViews", "(Ljava/lang/String;I)V",
+                jcall(r, ctx, "getPackageName", "()Ljava/lang/String;").l, id);
+}
+
+/* one place to tap: a view of its own, laid over the picture, whose tap is sent to the receiver */
+static jobject tap_view(jrun *r, jobject ctx, const capk__tap *t, float dots)
+{
+    jobject v = remote_views(r, ctx, "widget_tap");
+    const jint b = ID_BUTTON1, dip = 1;
+    jcall(r, v, "setViewLayoutWidth", "(IFI)V", b, (jfloat)((float)t->box.w / dots), dip);
+    jcall(r, v, "setViewLayoutHeight", "(IFI)V", b, (jfloat)((float)t->box.h / dots), dip);
+    jcall(r, v, "setViewLayoutMargin", "(IIFI)V", b, (jint)0, (jfloat)((float)t->box.x / dots), dip);  /* left */
+    jcall(r, v, "setViewLayoutMargin", "(IIFI)V", b, (jint)1, (jfloat)((float)t->box.y / dots), dip);  /* top */
+    if (t->label) jcall(r, v, "setContentDescription", "(ILjava/lang/CharSequence;)V", b, jtext(r, t->label));
+    jobject in = intent_for(r, ctx, WIDGET_TAP, WIDGET_RECEIVER);
+    jcall(r, in, "setFlags", "(I)Landroid/content/Intent;", (jint)0x10000000);      /* FLAG_RECEIVER_FOREGROUND */
+    jcall(r, in, "putExtra", "(Ljava/lang/String;I)Landroid/content/Intent;", jtext(r, "what"), (jint)t->what);
+    /* the request code keeps the places' intents apart: extras do not count */
+    jobject pi = jstatic(r, "android/app/PendingIntent", "getBroadcast",
+        "(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;",
+        ctx, (jint)t->what, in, (jint)PI_FLAGS).l;
+    jcall(r, v, "setOnClickPendingIntent", "(ILandroid/app/PendingIntent;)V", b, pi);
+    return v;
+}
+
+/* the widget in one size, light and dark unless the app's theme says which */
+static jobject widget_views(jrun *r, jobject ctx, capk_app *a, capk__widget_draw *draw, const float size[2], int dpi)
+{
+    JNIEnv *env = r->env;
+    capk__widget_page p;
+    jobject icon[2] = { NULL, NULL };
+    int from = a->theme == CAPK_DARK, to = a->theme != CAPK_LIGHT;
+    for (int dark = from; dark <= to; dark++) {
+        if (draw(a, size[0], size[1], dpi, dark, &p)) { r->ok = 0; return NULL; }
+        jobject bitmap = bitmap_of(r, &p.c);
+        icon[dark] = jstatic(r, "android/graphics/drawable/Icon", "createWithBitmap",
+                             "(Landroid/graphics/Bitmap;)Landroid/graphics/drawable/Icon;", bitmap).l;
+    }
+    jobject v = remote_views(r, ctx, "widget");
+    if (from < to)
+        jcall(r, v, "setIcon", "(ILjava/lang/String;Landroid/graphics/drawable/Icon;Landroid/graphics/drawable/Icon;)V",
+              (jint)ID_ICON, jtext(r, "setImageIcon"), icon[0], icon[1]);
+    else
+        jcall(r, v, "setImageViewIcon", "(ILandroid/graphics/drawable/Icon;)V", (jint)ID_ICON, icon[from]);
+    jcall(r, v, "setOnClickPendingIntent", "(ILandroid/app/PendingIntent;)V", (jint)ID_BACKGROUND, open_app(r, ctx));
+    /* The launcher may apply this to the views it has already. Those with a number are used again,
+       not removed, or a quick second tap would fall between them and open the app. */
+    jcall(r, v, "removeAllViews", "(I)V", (jint)ID_CUSTOM);
+    for (int i = 0; i < p.ntaps && r->ok && J(PushLocalFrame, 32) == 0; i++) {
+        jcall(r, v, "addStableView", "(ILandroid/widget/RemoteViews;I)V", (jint)ID_CUSTOM,
+              tap_view(r, ctx, &p.tap[i], (float)dpi / 160), (jint)i);
+        J(PopLocalFrame, NULL);
+    }
+    return v;
+}
+
+int capk__widget_show(capk_app *a, capk__widget_draw *draw)
+{
+    jobject ctx, name;
+    JNIEnv *env = begin_ctx(a, &ctx);
+    if (!env) return -1;
+    jrun r = run(env);
+    int n;
+    jobject wm = widget_manager(&r, ctx, &name);
+    jintArray ids = widget_ids(&r, wm, name, &n);
+    jobject res = n ? jcall(&r, ctx, "getResources", "()Landroid/content/res/Resources;").l : NULL;
+    jobject m = n ? jcall(&r, res, "getDisplayMetrics", "()Landroid/util/DisplayMetrics;").l : NULL;
+    for (int i = 0; i < n && r.ok && J(PushLocalFrame, 64) == 0; i++) {
+        jint id;
+        J(GetIntArrayRegion, ids, i, 1, &id);
+        int dpi = jget_int(&r, m, "densityDpi");
+        float size[WIDGET_SIZES][2], dots = (float)dpi / 160, all = 0;
+        int sizes = r.ok ? widget_sizes(&r, wm, id, dots, size) : 0;
+        /* Android refuses pictures of more than 1.5 screens in all: if need be they are drawn
+           smaller, and the launcher stretches them */
+        for (int k = 0; k < sizes; k++) all += size[k][0] * size[k][1] * dots * dots * (a->theme == CAPK_AUTO ? 2 : 1);
+        float room = 1.4f * (float)jget_int(&r, m, "widthPixels") * (float)jget_int(&r, m, "heightPixels");
+        if (all > room) dpi = (int)((float)dpi * sqrtf(room / all));
+        jobject v = NULL, map = sizes > 1 ? jnew(&r, "android/util/ArrayMap", "()V") : NULL;
+        for (int k = 0; k < sizes; k++) {
+            v = widget_views(&r, ctx, a, draw, size[k], dpi);
+            if (!map) break;
+            jobject key = jnew(&r, "android/util/SizeF", "(FF)V", (jfloat)size[k][0], (jfloat)size[k][1]);
+            jcall(&r, map, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", key, v);
+        }
+        if (map) v = jnew(&r, "android/widget/RemoteViews", "(Ljava/util/Map;)V", map);
+        if (v) jcall(&r, wm, "updateAppWidget", "(ILandroid/widget/RemoteViews;)V", id, v);
+        if (sizes) LOGI("widget %d: %.0fx%.0f dp, %d size%s at %d dpi%s", (int)id, (double)size[0][0], (double)size[0][1],
+                        sizes, sizes == 1 ? "" : "s", dpi, r.ok ? "" : ": failed");
+        J(PopLocalFrame, NULL);
+    }
+    end(env);
+    return r.ok ? n : -1;
+}
+
+int capk__widget_tapped(void *jnienv, void *intent, int *what)
+{
+    JNIEnv *env = jnienv;
+    if (J(PushLocalFrame, 16) < 0) { (*env)->ExceptionClear(env); return -1; }
+    jrun r = run(env);
+    jstring js = jcall(&r, intent, "getAction", "()Ljava/lang/String;").l;
+    char *action = js ? cstr(env, js) : NULL;
+    int tap = action && !strcmp(action, WIDGET_TAP);
+    /* one was taken off the home screen, or the last one: there is nothing to draw */
+    int gone = !action || strstr(action, "APPWIDGET_DELETED") || strstr(action, "APPWIDGET_DISABLED");
+    if (tap) *what = jcall(&r, intent, "getIntExtra", "(Ljava/lang/String;I)I", jtext(&r, "what"), (jint)0).i;
+    free(action);
+    end(env);
+    return !r.ok || gone ? -1 : tap;
+}
+
+int capk_widget_count(capk_app *a)
+{
+    jobject ctx, name;
+    JNIEnv *env = begin_ctx(a, &ctx);
+    if (!env) return 0;
+    jrun r = run(env);
+    int n;
+    jobject wm = widget_manager(&r, ctx, &name);
+    widget_ids(&r, wm, name, &n);
+    end(env);
+    return n;
+}
+
+int capk_widget_pin(capk_app *a)
+{
+    jobject ctx, name;
+    JNIEnv *env = begin_ctx(a, &ctx);
+    if (!env) return -1;
+    jrun r = run(env);
+    jobject wm = widget_manager(&r, ctx, &name);
+    int ok = jcall(&r, wm, "requestPinAppWidget",
+                   "(Landroid/content/ComponentName;Landroid/os/Bundle;Landroid/app/PendingIntent;)Z", name, NULL, NULL).z;
+    end(env);
+    return r.ok && ok ? 0 : -1;
 }
 
 /* ------------------------------------------------------------------ TLS, for https */

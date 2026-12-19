@@ -6,7 +6,10 @@
  * The text is drawn in the phone's own font (capk_font_system), wrapped and laid out here so
  * that todos have their boxes; the cursor, the selection and the keyboards are capk_edit's.
  * All the notes are in one file, notes.txt, saved a second after a change and whenever a note
- * or the app is left. */
+ * or the app is left.
+ *
+ * The home screen widget shows the note edited last, and a tap on a todo's box there ticks it
+ * without the app being opened (capk_widget). */
 #include "capk.h"
 #include <math.h>
 #include <stdio.h>
@@ -38,6 +41,7 @@ static struct {                         /* survives a restart: see capk_keep */
 static capk_app *app;
 static capk_font *font;                 /* NULL: no TrueType font, the 5x7 one instead */
 static int dirty;
+static int widgets = 1;                 /* on the home screen; 0: the list has a button to add one */
 static capk_timer save_timer;
 static capk_edit edit;                  /* the cursor and the selection in the open note */
 
@@ -123,7 +127,7 @@ static void save(capk_app *a)
         d[k++] = '\n';
     }
     if (capk_save(a, "notes.txt", d, k)) capk_toast(a, "The notes could not be saved");
-    else { dirty = 0; LOGI("notes: saved %d", nnotes); }
+    else { dirty = 0; LOGI("notes: saved %d", nnotes); capk_widget_update(a); }
     free(d);
 }
 
@@ -157,7 +161,7 @@ static void load(capk_app *a)
         if (!old || !untitled(n.text + 1)) memmove(n.text, n.text + 1, (size_t)len + 1);
         if (!strchr(n.text, '\n')) strcat(n.text, "\n");
         n.len = (int)strlen(n.text);
-        if ((blank(&n) && nnotes != kept.open) || add_note(nnotes, n)) free(n.text);
+        if (add_note(nnotes, n)) free(n.text);
         s = text + len + 1;
     }
     if (s < end) {                      /* not as this app writes it: keep it aside */
@@ -221,6 +225,7 @@ static capk_box button(capk_app *a, int i, int n)
     capk_box row = { s.x + m, b.y + m, s.w - 2 * m, h > 2 * m ? h - 2 * m : 0 };
     return capk_cell(row, i, n, m);
 }
+static int list_buttons(void) { return widgets ? 2 : 3; }
 static capk_box theme_box(capk_app *a)
 {
     return capk_theme_box(a, scale(a), bar_h(a), capk_dp(a, 8), capk_dp(a, 8));
@@ -410,14 +415,18 @@ static void toggle_todo(capk_app *a)
     else splice(a, start, start, "[ ] ", MARK);
 }
 
-static void tick(capk_app *a, int at)   /* the todo whose text starts at at */
+static void flip(note *n, int at)       /* n's todo whose line starts at at */
 {
-    note *n = &notes[kept.open];
-    char *box = n->text + at - MARK + 1;
+    char *box = n->text + at + 1;
     *box = *box == ' ' ? 'x' : ' ';
     int done, total;
     progress(n, &done, &total);
     LOGI("notes: %d of %d done", done, total);
+}
+
+static void tick(capk_app *a, int at)   /* the open note's todo whose text starts at at */
+{
+    flip(&notes[kept.open], at - MARK);
     changed(a);
 }
 
@@ -513,7 +522,23 @@ static void undo(capk_app *a)
     capk_redraw(a);
 }
 
-static void on_life(int resumed) { if (!resumed) save(app); }
+static void on_life(int resumed)
+{
+    if (resumed) widgets = capk_widget_count(app);
+    else save(app);
+}
+
+static void drop_blank(void)            /* notes with nothing in them, but for the open one */
+{
+    for (int i = nnotes - 1; i >= 0; i--) {
+        if (i == kept.open || !blank(&notes[i])) continue;
+        free(take_note(i).text);
+        kept.open -= i < kept.open;
+    }
+}
+
+static void draw_widget(capk_app *a, capk_canvas *c);
+static void tap_widget(capk_app *a, int what);
 
 void app_init(capk_app *a)
 {
@@ -525,6 +550,11 @@ void app_init(capk_app *a)
         font = capk_font_system("sans-serif");
         load(a);
     }
+    capk_widget(a, draw_widget, tap_widget);
+    /* started for the widget alone: the notes stay as they are in the file, since the activity may
+       come back with one of them open, kept by its number */
+    if (!a->activity) return;
+    drop_blank();
     edit.font = font;
     edit_note(kept.open < nnotes ? kept.open : -1);
     move_to(a, kept.cur);
@@ -645,8 +675,23 @@ static void draw_list(capk_app *a, capk_canvas *c, const palette *p)
         capk_button(c, undo_box(a), s, p->accent, p->on_accent, "UNDO");
     }
     capk_rect(c, b.x, b.y, b.w, b.h, p->bar);
-    capk_button(c, button(a, 0, 2), s, p->key, p->ink, "+ NOTE");
-    capk_button(c, button(a, 1, 2), s, p->key, p->ink, "+ TODO LIST");
+    int nb = list_buttons();
+    capk_button_fit(c, a, button(a, 0, nb), s, p->key, p->ink, "+ NOTE");
+    capk_button_fit(c, a, button(a, 1, nb), s, p->key, p->ink, "+ TODO LIST");
+    if (nb > 2) capk_button_fit(c, a, button(a, 2, nb), s, p->key, p->ink, "+ WIDGET");
+}
+
+/* a todo's box, side pixels wide */
+static void draw_box(capk_canvas *c, const palette *p, int x, int y, int side, int thin, int done)
+{
+    capk_rect(c, x, y, side, side, done ? p->accent : p->dim);
+    if (!done) {
+        capk_rect(c, x + thin, y + thin, side - 2 * thin, side - 2 * thin, p->bg);
+        return;
+    }
+    int mx = x + side * 2 / 5, my = y + side * 7 / 10;
+    capk_line(c, x + side / 4, y + side / 2, mx, my, 2 * thin, p->on_accent);
+    capk_line(c, mx, my, x + side * 3 / 4, y + side * 3 / 10, 2 * thin, p->on_accent);
 }
 
 static capk_box tick_box(capk_app *a, const capk_row *r)       /* the whole of what a tap ticks */
@@ -691,16 +736,7 @@ static void draw_editor(capk_app *a, capk_canvas *c, const palette *p)
             char label[16];
             snprintf(label, sizeof label, "TICK %d", boxes);
             if (seen.h) capk_button(c, seen, 1, p->bg, p->bg, label);
-            int bx = g.x, by = y + (lh - side) / 2;
-            capk_rect(c, bx, by, side, side, done ? p->accent : p->dim);
-            if (done) {
-                capk_line(c, bx + side / 4, by + side / 2, bx + side * 2 / 5, by + side * 7 / 10, 2 * thin,
-                          p->on_accent);
-                capk_line(c, bx + side * 2 / 5, by + side * 7 / 10, bx + side * 3 / 4, by + side * 3 / 10,
-                          2 * thin, p->on_accent);
-            } else {
-                capk_rect(c, bx + thin, by + thin, side - 2 * thin, side - 2 * thin, p->bg);
-            }
+            draw_box(c, p, g.x, y + (lh - side) / 2, side, thin, done);
         }
         int seen = r->to;                       /* without the spaces it was wrapped at */
         while (seen > r->from && n->text[seen - 1] == ' ') seen--;
@@ -729,6 +765,96 @@ static void draw_editor(capk_app *a, capk_canvas *c, const palette *p)
     capk_button(c, button(a, 1, 4), s, p->key, p->ink, "COPY");
     capk_button(c, button(a, 2, 4), s, p->key, p->ink, "PASTE");
     capk_button(c, button(a, 3, 4), s, p->key, p->ink, "DELETE");
+}
+
+/* ------------------------------------------------------------------ the home screen widget */
+
+static note *latest(void)               /* what the widget shows: the note edited last; NULL: none */
+{
+    note *n = NULL;
+    for (int i = 0; i < nnotes; i++)
+        if (!blank(&notes[i]) && (!n || notes[i].edited > n->edited)) n = &notes[i];
+    return n;
+}
+
+/* names the todo at at for a tap: where it is, and 15 bits of what it says, since the widget may
+   still show the note as it was */
+static int todo_name(const note *n, int at)
+{
+    unsigned h = 0;
+    for (int i = at + MARK, end = line_end(n, at); i < end; i++) h = h * 31 + (unsigned char)n->text[i];
+    return (int)((h ^ h >> 15) & 0x7fff) << 16 | at;
+}
+
+static void tap_widget(capk_app *a, int what)
+{
+    note *n = latest();
+    int at = what & 0xffff;
+    if (!n || at >= n->len || line_start(n, at) != at || !mark_at(n, at) || todo_name(n, at) != what) {
+        LOGI("notes: that todo has changed");
+        return;
+    }
+    flip(n, at);
+    n->edited = time(NULL);
+    dirty = 1;
+    save(a);
+    capk_redraw(a);
+}
+
+/* The title, then a line for each line of the note that has text. If they do not all fit, the todos
+   that are done are left out, and then the end, with how many more there are. */
+static void draw_widget(capk_app *a, capk_canvas *c)
+{
+    const palette *p = a->dark ? &dark : &light;
+    const note *n = latest();
+    int m = capk_dp(a, 14), px = text_px(a) * 8 / 9, sp = small_px(a), head = capk_dp(a, 38), row = capk_dp(a, 34);
+    int side = box_side(a), thin = capk_dp(a, 1.5f), w = c->w - 2 * m;
+    capk_clear(c, p->bg);
+    capk_rect(c, 0, 0, c->w, head, p->bar);
+    char title[128] = "Notes", under[192], count[32] = "";
+    int named = 1, d = 0, total = 0;
+    if (n) {
+        named = summary(n, title, under, sizeof title);
+        progress(n, &d, &total);
+    }
+    if (total) snprintf(count, sizeof count, "%d/%d", d, total);
+    int cw = text_w(sp, count, (int)strlen(count));
+    text_cut(c, px, m, (head - line_h(px)) / 2, w - cw - m / 2, named ? p->ink : p->dim, title);
+    text_at(c, sp, c->w - m - cw, (head - line_h(sp)) / 2, p->dim, count, (int)strlen(count));
+    if (!n) { text_cut(c, px, m, head + (row - line_h(px)) / 2, w, p->dim, "No notes yet"); return; }
+
+    int lines = 0, room = (c->h - head) / row;
+    for (int i = line_end(n, 0) + 1; i < n->len; i = line_end(n, i) + 1)
+        lines += line_end(n, i) > i + (mark_at(n, i) ? MARK : 0);
+    int skip = lines > room, y = head;          /* the todos that are done */
+    if (skip)
+        for (int i = line_end(n, 0) + 1; i < n->len; i = line_end(n, i) + 1)
+            lines -= mark_at(n, i) == 2 && line_end(n, i) > i + MARK;
+    for (int i = line_end(n, 0) + 1; i < n->len; i = line_end(n, i) + 1) {
+        int k = mark_at(n, i), from = i + (k ? MARK : 0), x = m + (k ? indent(a) : 0), end = line_end(n, i);
+        if (end <= from || (skip && k == 2)) continue;
+        if (lines > 1 && y + 2 * row > c->h) break;
+        int ty = y + (row - line_h(px)) / 2, shown = c->w - m - x;
+        const char *s = piece(n->text + from, end - from);
+        text_cut(c, px, x, ty, shown, k == 2 ? p->dim : p->ink, s);
+        if (k == 2) {
+            int tw = capk_font_width(font, px, s);
+            capk_rect(c, x, ty + line_h(px) * 11 / 20, tw < shown ? tw : shown, thin, p->dim);
+        }
+        if (k) {
+            draw_box(c, p, m, y + (row - side) / 2, side, thin, k == 2);
+            char label[64];
+            int said = end - from < 40 ? end - from : (int)capk_utf8_start(s, 40);
+            snprintf(label, sizeof label, "%s %.*s", k == 2 ? "Untick" : "Tick", said, s);
+            capk_box b = { 0, y, m + indent(a), row };
+            if (i <= 0xffff) capk_widget_tap(b, todo_name(n, i), label);
+        }
+        y += row;
+        lines--;
+    }
+    char more[32];
+    snprintf(more, sizeof more, lines ? "%d more" : "All done", lines);
+    if (lines || (skip && y == head)) text_cut(c, sp, m, y + (row - line_h(sp)) / 2, w, p->dim, more);
 }
 
 void app_draw(capk_app *a, capk_canvas *c)
@@ -781,8 +907,12 @@ static void tap_page(capk_app *a, float x, float y)     /* ticks a box, or place
 
 static void press_list(capk_app *a, float x, float y)
 {
-    if (capk_inside(button(a, 0, 2), x, y)) new_note(a, NEW_NOTE);
-    else if (capk_inside(button(a, 1, 2), x, y)) new_note(a, NEW_LIST);
+    int n = list_buttons();
+    if (capk_inside(button(a, 0, n), x, y)) new_note(a, NEW_NOTE);
+    else if (capk_inside(button(a, 1, n), x, y)) new_note(a, NEW_LIST);
+    else if (n > 2 && capk_inside(button(a, 2, n), x, y)) {
+        if (capk_widget_pin(a)) capk_toast(a, "Add it from the home screen: long press there, then Widgets");
+    }
     else if (capk_inside(undo_box(a), x, y)) undo(a);
 }
 

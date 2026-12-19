@@ -533,6 +533,28 @@ void  capk_notify_cancel(capk_app *a, int id);
    <receiver android:name="capk.Wake" android:exported="false"/>. */
 int   capk_wake_at(capk_app *a, int64_t when);
 
+/* A widget for the home screen (runtime/widget.c, jni.c), drawn on a canvas as the app is. Call
+   capk_widget in app_init. draw(a, c) draws it, c being the size that the user gave it: a->dpi and
+   a->dark are right for it, but not a->width, a->safe_* or capk_safe. With the theme AUTO it is drawn
+   light and dark, and the launcher shows the one that the system's setting asks for. The launcher
+   rounds its corners. A tap on it opens the app, but for the places that draw names with
+   capk_widget_tap: a tap on one calls tap(a, what) instead, and then draw; label is what a screen
+   reader says for it. The app stays closed then, and app_init may have run just for this, with
+   a->activity NULL, as with capk_wake_at: keep in files what the widget shows.
+   capk_widget_update draws it again, when what it shows has changed; while the app is on the screen
+   that waits until it leaves it. draw and tap run on the main thread.
+   Needs WIDGET := 1 in the app's Makefile, which adds the class capk.Widget and a layout to the APK,
+   and in the manifest android:hasCode="true" and, inside <application>, the receiver of
+   apps/notes/AndroidManifest.xml. The app's widget.xml, if it has one, says how large it can be;
+   mk/widget.xml is used without it. */
+void  capk_widget(capk_app *a, void (*draw)(capk_app *a, capk_canvas *c), void (*tap)(capk_app *a, int what));
+void  capk_widget_tap(capk_box b, int what, const char *label);       /* in draw; at most 32 */
+void  capk_widget_update(capk_app *a);
+/* how many of them the user has on the home screen */
+int   capk_widget_count(capk_app *a);
+/* ask the user to put one there, in a dialog of the launcher's: 0, or -1 if it cannot */
+int   capk_widget_pin(capk_app *a);
+
 /* show the activity over the lock screen, turning the screen on (on 1), or not (0) */
 int   capk_lock_screen(capk_app *a, int show);
 
@@ -691,7 +713,14 @@ int   capk_opened_file(capk_app *a, char *name, size_t size);
 
 /* internal */
 const char *capk__data_dir(void);                         /* internalDataPath, kept */
-void capk__wake(void *env, void *context);                /* from wake.c: the alarm came */
+void capk__wake(void *env, void *context);                /* from wake.c: the alarm came; and widget.c */
+extern void (*capk__on_theme)(capk_app *a);               /* capk_set_theme was called */
+/* jni.c, for widget.c: hand the launcher its pictures, which draw makes: w x h dp, at dpi */
+typedef struct { capk_box box; int what; const char *label; } capk__tap;
+typedef struct { capk_canvas c; const capk__tap *tap; int ntaps; } capk__widget_page;
+typedef int capk__widget_draw(capk_app *a, float w, float h, int dpi, int dark, capk__widget_page *p);
+int  capk__widget_show(capk_app *a, capk__widget_draw *draw);    /* how many widgets, or -1 */
+int  capk__widget_tapped(void *env, void *intent, int *what);    /* 1 a tap, 0 draw it, -1 neither */
 extern int capk__background;                              /* set by jni.c: capk_media keeps the sound going */
 void capk__media_event(int what, int64_t arg);            /* from play.c, these four */
 void capk__media_focus(int change);

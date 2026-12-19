@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The size of an app's home screen widget (WIDGET := 1), unless the app has a widget.xml of its
+     own: three cells by two, for the user to make larger or smaller. It is drawn again when the
+     app says so (capk_widget_update), not at intervals. -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+                    android:initialLayout="@layout/widget"
+                    android:minWidth="180dp" android:minHeight="110dp"
+                    android:targetCellWidth="3" android:targetCellHeight="2"
+                    android:minResizeWidth="110dp" android:minResizeHeight="40dp"
+                    android:resizeMode="horizontal|vertical"
+                    android:updatePeriodMillis="0"/>

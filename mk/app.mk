@@ -14,9 +14,12 @@ $(foreach g,$(goals),$(if $(before),$(eval $(g): | $(before)))$(eval before := $
 # WAKE := 1: an alarm can start the app again after Android killed it (capk_wake_at in capk.h).
 # The APK then has a classes.dex, with the one class that loads libmain.so for the broadcast.
 # PLAY := 1: it plays on in the background (capk_media in capk.h), with three classes of its own.
+# WIDGET := 1: it has a home screen widget (capk_widget in capk.h), with a class and the three
+# resources below. The manifest names @xml/widget_info: the app's widget.xml, or mk/widget.xml.
 WAKE     ?=
 PLAY     ?=
-CLASSES  := $(if $(WAKE),wake) $(if $(PLAY),play)
+WIDGET   ?=
+CLASSES  := $(if $(WAKE),wake) $(if $(PLAY),play) $(if $(WIDGET),widget)
 DEX      := $(if $(strip $(CLASSES)),$(OUT)/classes.dex)
 RUNTIME  += $(CLASSES:%=%.c)
 vpath %.c $(sort $(dir $(SRCS)))
@@ -43,6 +46,12 @@ MONO     := $(strip $(if $(filter icon.c,$(ICON)),$(shell grep -l '^void app_ico
 ARSC     := $(if $(ICON),$(OUT)/resources.arsc)
 RES      := $(if $(ICON),res/mipmap-anydpi-v26/icon.xml res/mipmap-xxxhdpi/icon_fg.png) \
             $(if $(MONO),res/mipmap-xxxhdpi/icon_mono.png)
+ifneq ($(WIDGET),)
+$(if $(ICON),,$(error WIDGET := 1 needs an icon.c or icon.png, which the launcher lists the widget with))
+WIDGET_RES := xml/widget_info layout/widget layout/widget_tap
+WIDGET_XML := $(firstword $(wildcard widget.xml) $(TOP)/mk/widget.xml)
+RES      += $(WIDGET_RES:%=res/%.xml)
+endif
 
 KEY      ?= $(TOP)/keys/debug.key
 CERT     ?= $(TOP)/keys/debug.crt
@@ -91,11 +100,17 @@ $(OUT)/resources.arsc: $(OUT)/res/mipmap-xxxhdpi/icon_fg.png $(MONO:%=$(OUT)/res
 	    mipmap/icon@anydpi-v26=res/mipmap-anydpi-v26/icon.xml \
 	    mipmap/icon_fg@xxxhdpi=res/mipmap-xxxhdpi/icon_fg.png \
 	    $(if $(MONO),mipmap/icon_mono@xxxhdpi=res/mipmap-xxxhdpi/icon_mono.png) \
-	    color/icon_bg=$$(cat $(OUT)/icon_bg.txt)
+	    color/icon_bg=$$(cat $(OUT)/icon_bg.txt) $(foreach r,$(WIDGET_RES),$r=res/$r.xml)
 ICON_XML := $(TOP)/mk/$(if $(MONO),icon_mono.xml,icon.xml)
 $(OUT)/res/mipmap-anydpi-v26/icon.xml: $(ICON_XML) $(OUT)/resources.arsc $(T)/axml
 	mkdir -p $(@D)
 	$(T)/axml -r $(OUT)/res.ids $< $@
+$(OUT)/res/xml/widget_info.xml: $(WIDGET_XML)
+$(OUT)/res/layout/widget.xml: $(TOP)/mk/widget_layout.xml
+$(OUT)/res/layout/widget_tap.xml: $(TOP)/mk/widget_tap_layout.xml
+$(WIDGET_RES:%=$(OUT)/res/%.xml): $(OUT)/resources.arsc $(T)/axml
+	mkdir -p $(@D)
+	$(T)/axml -r $(OUT)/res.ids $(filter %.xml,$^) $@
 
 $(OUT)/$(APP).unsigned.apk: $(OUT)/AndroidManifest.bin $(ABIS:%=$(OUT)/%/libmain.so) $(T)/apkzip \
     $(OUT)/assets.list $(ASSETS) $(ARSC) $(RES:%=$(OUT)/%) $(DEX)

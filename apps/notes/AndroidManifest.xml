@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Pure-C NativeActivity app: no Java, no classes.dex -->
+<!-- NativeActivity app in C; its classes.dex holds only capk.Widget, written by tools/mkdex.c -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
           package="org.capk.notes"
           android:versionCode="1"
           android:versionName="1.0">
     <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="35"/>
-    <application android:label="C Notes" android:icon="@mipmap/icon" android:hasCode="false" android:debuggable="true"
+    <application android:label="C Notes" android:icon="@mipmap/icon" android:hasCode="true" android:debuggable="true"
                  android:extractNativeLibs="false">
         <activity android:name="android.app.NativeActivity"
                   android:exported="true"
@@ -16,5 +16,12 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- the home screen widget (capk_widget): Android says when one is added or resized -->
+        <receiver android:name="capk.Widget" android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info"/>
+        </receiver>
     </application>
 </manifest>

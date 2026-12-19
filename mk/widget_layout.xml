@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A home screen widget (WIDGET := 1), as the launcher puts it together: the picture that the app
+     drew, and over it the places to tap, each a widget_tap. The ids are Android's own, so that the
+     app needs none: background, whose corners the launcher rounds, icon and custom
+     (runtime/jni.c knows them too). -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@0x01020000"
+             android:layout_width="match_parent" android:layout_height="match_parent">
+    <ImageView android:id="@0x01020006" android:scaleType="fitXY"
+               android:layout_width="match_parent" android:layout_height="match_parent"/>
+    <FrameLayout android:id="@0x0102002b"
+                 android:layout_width="match_parent" android:layout_height="match_parent"/>
+</FrameLayout>

@@ -1,8 +1,9 @@
 /*
  * mkdex: write the classes.dex of an app that Android itself must call: one that an alarm can
- * start (WAKE := 1), or that plays on in the background (PLAY := 1).
+ * start (WAKE := 1), that plays on in the background (PLAY := 1), or that has a home screen
+ * widget (WIDGET := 1).
  *
- *   mkdex classes.dex wake|play ...
+ *   mkdex classes.dex wake|play|widget ...
  *
  * Android loads an app's native code by itself only for a NativeActivity, and tells a service,
  * a receiver or a listener things only through a class of the app's own. So this writes the
@@ -16,7 +17,8 @@
  *       public native void onReceive(android.content.Context c, android.content.Intent i);
  *   }
  *
- * onReceive is Java_capk_Wake_onReceive in runtime/wake.c; those of play are in runtime/play.c.
+ * onReceive is Java_capk_Wake_onReceive in runtime/wake.c; those of the others are in runtime/play.c
+ * and widget.c.
  * Format: https://source.android.com/docs/core/runtime/dex-format (version 035).
  */
 #define TOOL "mkdex"
@@ -47,6 +49,10 @@ static const class classes[] = {
         { "toString", "()Ljava/lang/String;" } } },
     /* headphones unplugged */
     { "play", "Lcapk/Noisy;", "Landroid/content/BroadcastReceiver;", NULL,
+      { { "onReceive", "(" CONTEXT INTENT ")V" } } },
+    /* the widget is wanted, or was tapped. Java has AppWidgetProvider for this, which only sorts
+       the intents out */
+    { "widget", "Lcapk/Widget;", "Landroid/content/BroadcastReceiver;", NULL,
       { { "onReceive", "(" CONTEXT INTENT ")V" } } },
 };
 #define NCLASSES (sizeof classes / sizeof *classes)
@@ -291,7 +297,7 @@ int main(int argc, char **argv)
             if (!strcmp(classes[k].option, argv[i])) chosen[nchosen++] = &classes[k];
         if (nchosen == had) argc = 0;
     }
-    if (argc < 3) { fprintf(stderr, "usage: mkdex classes.dex wake|play ...\n"); return 2; }
+    if (argc < 3) { fprintf(stderr, "usage: mkdex classes.dex wake|play|widget ...\n"); return 2; }
     fill_tables();
 
     /* the header and the tables come first; the data they point to follows them */
