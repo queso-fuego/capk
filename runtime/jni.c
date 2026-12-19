@@ -297,15 +297,16 @@ static jstring jtext(jrun *r, const char *s)
     return js;
 }
 
-/* new String[] { s } */
-static jobjectArray jstrings(jrun *r, jstring s)
+/* new String[] { s }, or { s, t } if t is not NULL */
+static jobjectArray jstrings(jrun *r, jstring s, jstring t)
 {
     if (!r->ok) return NULL;
     JNIEnv *env = r->env;
     jclass c = J(FindClass, "java/lang/String");
     if (failed(r, "String")) return NULL;
-    jobjectArray a = J(NewObjectArray, 1, c, s);
+    jobjectArray a = J(NewObjectArray, t ? 2 : 1, c, s);
     J(DeleteLocalRef, c);
+    if (a && t) J(SetObjectArrayElement, a, 1, t);
     return failed(r, "NewObjectArray") ? NULL : a;
 }
 
@@ -465,7 +466,7 @@ int capk_media_scan(capk_app *a, const char *path)
     jstatic(&r, "android/media/MediaScannerConnection", "scanFile",
             "(Landroid/content/Context;[Ljava/lang/String;[Ljava/lang/String;"
             "Landroid/media/MediaScannerConnection$OnScanCompletedListener;)V",
-            ctx, jstrings(&r, jtext(&r, path)), NULL, NULL);
+            ctx, jstrings(&r, jtext(&r, path), NULL), NULL, NULL);
     end(env);
     return r.ok ? 0 : -1;
 }
@@ -794,9 +795,12 @@ int capk_permission(capk_app *a, const char *name, int ask)
     int granted = r.ok && state == 0;                          /* PERMISSION_GRANTED */
     if (r.ok && !granted && ask && a->activity) {
         /* the answer comes to onRequestPermissionsResult, which NativeActivity ignores: ask
-           again with ask 0 when it matters, as after the next onResume */
+           again with ask 0 when it matters, as after the next onResume. Android 12+ does not
+           ask for the exact location alone: the user may allow only the approximate one */
+        jstring with = strcmp(name, "android.permission.ACCESS_FINE_LOCATION") ? NULL
+                       : jtext(&r, "android.permission.ACCESS_COARSE_LOCATION");
         jcall(&r, a->activity->clazz, "requestPermissions", "([Ljava/lang/String;I)V",
-              jstrings(&r, s), (jint)1);
+              jstrings(&r, s, with), (jint)1);
     }
     end(env);
     return granted;
@@ -915,21 +919,18 @@ static jlong wall_ms(int64_t boot)
     return (jlong)((int64_t)w.tv_sec * 1000 + w.tv_nsec / 1000000 + (boot - now_boot) / 1000000);
 }
 
-int capk_notify(capk_app *a, int id, const capk_notice *n)
+/* the Notification that n describes, its channel made */
+static jobject notice(jrun *r, jobject ctx, const capk_notice *n)
 {
-    jobject ctx;
-    JNIEnv *env = begin_ctx(a, &ctx);
-    if (!env) return -1;
-    jrun r = run(env);
-    jobject nm = service(&r, ctx, "notification");
-    jstring title = jtext(&r, n->title ? n->title : "");
-    jstring text = n->text ? jtext(&r, n->text) : NULL;
-    jobject icon = small_icon(&r, ctx, n->icon), open = open_app(&r, ctx);
-    channel(&r, nm, n->alert);
-    jobject b = jnew(&r, "android/app/Notification$Builder",
+    jobject nm = service(r, ctx, "notification");
+    jstring title = jtext(r, n->title ? n->title : "");
+    jstring text = n->text ? jtext(r, n->text) : NULL;
+    jobject icon = small_icon(r, ctx, n->icon), open = open_app(r, ctx);
+    channel(r, nm, n->alert);
+    jobject b = jnew(r, "android/app/Notification$Builder",
                      "(Landroid/content/Context;Ljava/lang/String;)V",
-                     ctx, jtext(&r, n->alert ? "capk.alert" : "capk.running"));
-#define B(name, sig, ...) jcall(&r, b, name, "(" sig ")Landroid/app/Notification$Builder;", __VA_ARGS__)
+                     ctx, jtext(r, n->alert ? "capk.alert" : "capk.running"));
+#define B(name, sig, ...) jcall(r, b, name, "(" sig ")Landroid/app/Notification$Builder;", __VA_ARGS__)
     B("setSmallIcon", "Landroid/graphics/drawable/Icon;", icon);
     B("setContentTitle", "Ljava/lang/CharSequence;", title);
     if (text) B("setContentText", "Ljava/lang/CharSequence;", text);
@@ -943,7 +944,7 @@ int capk_notify(capk_app *a, int id, const capk_notice *n)
     }
     if (n->timeout > 0) B("setTimeoutAfter", "J", (jlong)n->timeout * 1000);
     if (n->alert) {
-        B("setCategory", "Ljava/lang/String;", jtext(&r, "alarm"));
+        B("setCategory", "Ljava/lang/String;", jtext(r, "alarm"));
         B("setFullScreenIntent", "Landroid/app/PendingIntent;Z", open, (jboolean)1);
         B("setAutoCancel", "Z", (jboolean)1);
     } else {
@@ -953,11 +954,22 @@ int capk_notify(capk_app *a, int id, const capk_notice *n)
            <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS"/>) */
         if (sdk >= 36) B("setRequestPromotedOngoing", "Z", (jboolean)1);
     }
+    B("setForegroundServiceBehavior", "I", (jint)1);        /* a service's shows at once, not after 10 s */
 #undef B
-    jobject note = jcall(&r, b, "build", "()Landroid/app/Notification;").l;
+    jobject note = jcall(r, b, "build", "()Landroid/app/Notification;").l;
     if (n->alert)                       /* FLAG_INSISTENT: the sound repeats until it is seen */
-        jset_int(&r, note, "flags", jget_int(&r, note, "flags") | 4);
-    jcall(&r, nm, "notify", "(ILandroid/app/Notification;)V", (jint)id, note);
+        jset_int(r, note, "flags", jget_int(r, note, "flags") | 4);
+    return note;
+}
+
+int capk_notify(capk_app *a, int id, const capk_notice *n)
+{
+    jobject ctx;
+    JNIEnv *env = begin_ctx(a, &ctx);
+    if (!env) return -1;
+    jrun r = run(env);
+    jobject note = notice(&r, ctx, n);
+    jcall(&r, service(&r, ctx, "notification"), "notify", "(ILandroid/app/Notification;)V", (jint)id, note);
     end(env);
     return r.ok ? 0 : -1;
 }
@@ -1012,7 +1024,7 @@ static jobject own_object(jrun *r, jobject ctx, const char *name)
     JNIEnv *env = r->env;
     jobject loader = jcall(r, ctx, "getClassLoader", "()Ljava/lang/ClassLoader;").l;
     jclass c = jcall(r, loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", jtext(r, name)).l;
-    if (!r->ok || !c) { LOGE("media: no class %s: is PLAY := 1 in the Makefile?", name); r->ok = 0; return NULL; }
+    if (!r->ok || !c) { LOGE("no class %s: is PLAY or LOCATION := 1 in the Makefile?", name); r->ok = 0; return NULL; }
     jmethodID m = J(GetMethodID, c, "<init>", "()V");
     jobject o = failed(r, name) ? NULL : J(NewObject, c, m);
     return failed(r, name) ? NULL : o;
@@ -1290,6 +1302,203 @@ void capk__media_stop(int unless_playing)
     if (!media.session || (unless_playing && media.playing)) return;
     if (media.playing) capk__media_event(CAPK_PAUSE, 0);
     capk_media_stop(media.app);
+}
+
+/* ------------------------------------------------------------------ where the phone is */
+
+/* Three more classes of tools/mkdex.c, by way of runtime/location.c: capk.Place, which hears from the
+   GPS; capk.Sky, which hears of its satellites; and capk.Follow, the foreground service without which
+   Android tells a place only to an app on the screen. All of it is on the main thread. */
+#define FOLLOW_SERVICE "capk.Follow"
+#define FOLLOW_NOTE 0x6b71              /* as PLAY_NOTE */
+#define FINE "android.permission.ACCESS_FINE_LOCATION"
+
+static struct {
+    capk_app *app;
+    capk_location_fn *fn;               /* NULL: not started */
+    int period, resumed;
+    jobject place, sky;                 /* global references, while the GPS is on for this app */
+    int on, seen, used;                 /* as capk_location_status tells them */
+    int behind;                         /* capk_location_background wants it */
+    int asked;                          /* for the service, which is not there yet */
+    jobject service, note, lock;        /* global too */
+} here;
+
+/* the GPS on, or off, as it is wanted now */
+static void location_apply(void)
+{
+    int want = here.fn && (here.resumed || here.behind);
+    if (want == (here.place != NULL) || (want && !capk_permission(here.app, FINE, 0))) return;
+    jobject ctx;
+    JNIEnv *env = begin_ctx(here.app, &ctx);
+    if (!env) return;
+    jrun r = run(env);
+    jobject lm = service(&r, ctx, "location");
+    if (want) {
+        jobject place = own_object(&r, ctx, "capk.Place"), sky = own_object(&r, ctx, "capk.Sky");
+        here.on = jcall(&r, lm, "isProviderEnabled", "(Ljava/lang/String;)Z", jtext(&r, "gps")).z;
+        here.seen = here.used = 0;
+        jcall(&r, lm, "requestLocationUpdates",
+              "(Ljava/lang/String;JFLandroid/location/LocationListener;Landroid/os/Looper;)V",
+              jtext(&r, "gps"), (jlong)here.period, 0.0, place, NULL);       /* NULL: this thread's looper */
+        here.place = keep(&r, place);
+        jcall(&r, lm, "registerGnssStatusCallback", "(Landroid/location/GnssStatus$Callback;Landroid/os/Handler;)Z", sky, NULL);
+        here.sky = keep(&r, sky);
+    } else {
+        jcall(&r, lm, "removeUpdates", "(Landroid/location/LocationListener;)V", here.place);
+        r = run(env);
+        if (here.sky) jcall(&r, service(&r, ctx, "location"), "unregisterGnssStatusCallback",
+                            "(Landroid/location/GnssStatus$Callback;)V", here.sky);
+        drop(env, &here.place);
+        drop(env, &here.sky);
+    }
+    LOGI("location: %s", here.place ? "on" : "off");
+    end(env);
+}
+
+static void location_life(int resumed)
+{
+    here.resumed = resumed;
+    location_apply();
+}
+
+int capk_location_start(capk_app *a, int period_ms, capk_location_fn *fn)
+{
+    jobject ctx;
+    JNIEnv *env = begin_ctx(a, &ctx);
+    if (!env) return -1;
+    jrun r = run(env);
+    int has = jcall(&r, service(&r, ctx, "location"), "hasProvider", "(Ljava/lang/String;)Z", jtext(&r, "gps")).z;
+    end(env);
+    if (!r.ok || !has) { LOGI("location: no GPS"); return -1; }
+    if (here.place && here.period != period_ms) { here.fn = NULL; location_apply(); }
+    here.app = a;
+    here.period = period_ms;
+    here.fn = fn;
+    here.resumed = a->resumed;
+    capk_on_lifecycle(location_life);
+    location_apply();
+    return 0;
+}
+
+void capk_location_stop(capk_app *a)
+{
+    capk_location_background(a, NULL);
+    here.fn = NULL;
+    location_apply();
+}
+
+int capk_location_status(int *seen, int *used)
+{
+    if (seen) *seen = here.seen;
+    if (used) *used = here.used;
+    return !here.place ? -1 : here.on;
+}
+
+/* the service in the foreground, with the notice */
+static void follow_shown(jrun *r)
+{
+    jcall(r, here.service, "startForeground", "(ILandroid/app/Notification;I)V", (jint)FOLLOW_NOTE, here.note,
+          (jint)8);                                     /* FOREGROUND_SERVICE_TYPE_LOCATION */
+}
+static void follow_over(jrun *r)
+{
+    jcall(r, here.service, "stopForeground", "(I)V", (jint)1);                  /* STOP_FOREGROUND_REMOVE */
+    jcall(r, here.service, "stopSelf", "()V");
+    drop(r->env, &here.service);
+    drop(r->env, &here.note);
+}
+
+int capk_location_background(capk_app *a, const capk_notice *n)
+{
+    if (!n && !here.behind) return 0;
+    /* without the permission Android would not let the service into the foreground, and end the app */
+    if (n && (!here.fn || !capk_permission(a, FINE, 0))) return -1;
+    jobject ctx;
+    JNIEnv *env = begin_ctx(a, &ctx);
+    if (!env) return -1;
+    jrun r = run(env);
+    int ok = 1, was = here.behind;
+    if (n) {
+        jobject note = keep(&r, notice(&r, ctx, n));
+        if ((ok = note != NULL)) { drop(env, &here.note); here.note = note; }
+        if (ok && here.service) {
+            jcall(&r, service(&r, ctx, "notification"), "notify", "(ILandroid/app/Notification;)V", (jint)FOLLOW_NOTE, note);
+        } else if (ok && !here.asked) {
+            /* refused if the app is in the background */
+            jcall(&r, ctx, "startForegroundService", "(Landroid/content/Intent;)Landroid/content/ComponentName;",
+                  intent_for(&r, ctx, NULL, FOLLOW_SERVICE));
+            here.asked = ok = r.ok;
+        }
+        here.behind = ok || was;
+    } else {
+        here.behind = 0;
+        if (here.service) follow_over(&r);              /* else it stops when it comes */
+    }
+    r = run(env);
+    if (here.behind && !here.lock) {                    /* the processor stays awake with the screen off */
+        here.lock = keep(&r, jcall(&r, service(&r, ctx, "power"), "newWakeLock",
+                                   "(ILjava/lang/String;)Landroid/os/PowerManager$WakeLock;",
+                                   (jint)1, jtext(&r, "capk:location")).l);     /* PARTIAL_WAKE_LOCK */
+        jcall(&r, here.lock, "acquire", "()V");
+    } else if (!here.behind && here.lock) {
+        jcall(&r, here.lock, "release", "()V");
+        drop(env, &here.lock);
+    }
+    end(env);
+    if (was != here.behind) LOGI("location: %s", here.behind ? "also in the background" : "only on the screen");
+    location_apply();
+    return ok ? 0 : -1;
+}
+
+void capk__location_service(void *jnienv, void *service_object)
+{
+    JNIEnv *env = jnienv;
+    jrun r = run(env);
+    if (!here.service) here.service = J(NewGlobalRef, service_object);
+    here.asked = 0;
+    if (!here.note) return;                             /* a second start of one that is over */
+    follow_shown(&r);
+    if (!here.behind) { r = run(env); follow_over(&r); }        /* it was over before this came */
+}
+
+void capk__location_place(void *jnienv, void *location)
+{
+    JNIEnv *env = jnienv;
+    jrun r = run(env);
+    jobject l = location;
+    capk_place p = { .accuracy = NAN, .altitude = NAN, .speed = NAN, .bearing = NAN };
+    p.lat = jcall(&r, l, "getLatitude", "()D").d;
+    p.lon = jcall(&r, l, "getLongitude", "()D").d;
+    p.ms = jcall(&r, l, "getTime", "()J").j;
+    p.ns = jcall(&r, l, "getElapsedRealtimeNanos", "()J").j;
+    if (jcall(&r, l, "hasAccuracy", "()Z").z) p.accuracy = jcall(&r, l, "getAccuracy", "()F").f;
+    if (jcall(&r, l, "hasSpeed", "()Z").z) p.speed = jcall(&r, l, "getSpeed", "()F").f;
+    if (jcall(&r, l, "hasBearing", "()Z").z) p.bearing = jcall(&r, l, "getBearing", "()F").f;
+    if (sdk >= 34 && jcall(&r, l, "hasMslAltitude", "()Z").z)
+        p.altitude = (float)jcall(&r, l, "getMslAltitudeMeters", "()D").d;
+    else if (jcall(&r, l, "hasAltitude", "()Z").z) p.altitude = (float)jcall(&r, l, "getAltitude", "()D").d;
+    if (r.ok && here.fn) here.fn(here.app, &p);
+}
+
+void capk__location_sky(void *jnienv, void *status)
+{
+    jrun r = run(jnienv);
+    jint n = jcall(&r, status, "getSatelliteCount", "()I").i;
+    int used = 0;
+    for (jint i = 0; i < n; i++) used += jcall(&r, status, "usedInFix", "(I)Z", i).z;
+    if (!r.ok || (n == here.seen && used == here.used)) return;
+    here.seen = n;
+    here.used = used;
+    if (here.fn) here.fn(here.app, NULL);
+}
+
+void capk__location_on(int on)
+{
+    LOGI("location: switched %s", on ? "on" : "off");
+    here.on = on;
+    if (!on) here.seen = here.used = 0;
+    if (here.fn) here.fn(here.app, NULL);
 }
 
 /* ------------------------------------------------------------------ waking up */
@@ -1961,7 +2170,7 @@ int capk_opened_file(capk_app *a, char *name, size_t size)
     q.quiet = 1;
     jobject rows = jcall(&q, cr, "query",
         "(Landroid/net/Uri;[Ljava/lang/String;Landroid/os/Bundle;Landroid/os/CancellationSignal;)Landroid/database/Cursor;",
-        uri, jstrings(&q, jtext(&q, "_display_name")), (jobject)NULL, (jobject)NULL).l;
+        uri, jstrings(&q, jtext(&q, "_display_name"), NULL), (jobject)NULL, (jobject)NULL).l;
     jstring s = NULL;
     if (q.ok && rows && jcall(&q, rows, "moveToFirst", "()Z").z)
         s = jcall(&q, rows, "getString", "(I)Ljava/lang/String;", (jint)0).l;

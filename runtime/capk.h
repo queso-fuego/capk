@@ -465,6 +465,38 @@ typedef void capk_sensor_fn(capk_app *a, const ASensorEvent *e);
 int  capk_sensor_start(capk_app *a, int type, int period_us, capk_sensor_fn *fn);
 void capk_sensor_stop(capk_app *a, int type);
 
+/* Where the phone is, by GPS (runtime/jni.c, location.c). fn gets the place about every period_ms
+   milliseconds on the main thread, and NULL when only capk_location_status has changed. As a sensor, the
+   GPS is on only while the activity is resumed, and while the user allows it: ask for
+   "android.permission.ACCESS_FINE_LOCATION" with capk_permission, and the places come once it is given.
+   The first one takes seconds to minutes, under an open sky. -1: the phone has no GPS.
+   capk_location_background(a, n) keeps it on in the background and with the screen off, also after Back
+   closed the app (a->activity is NULL then), until it is called with n NULL. Android shows the notice n
+   for as long; call it again to change that. Start it while the app is on the screen: 0, or -1 if
+   Android says no.
+   Needs LOCATION := 1 in the app's Makefile, which adds the classes capk.Place, capk.Sky and
+   capk.Follow to the APK (tools/mkdex.c), and in the manifest the permissions ACCESS_FINE_LOCATION,
+   ACCESS_COARSE_LOCATION, FOREGROUND_SERVICE, FOREGROUND_SERVICE_LOCATION and WAKE_LOCK
+   (android.permission.*), android:hasCode="true" and, inside <application>,
+   <service android:name="capk.Follow" android:exported="false" android:foregroundServiceType="location"/>. */
+typedef struct {
+    double lat, lon;         /* degrees (WGS 84) */
+    int64_t ms;              /* when it was there: UTC, in ms since 1970 */
+    int64_t ns;              /* and by CLOCK_BOOTTIME */
+    /* each of these is NAN if it is not known */
+    float accuracy;          /* m: with a chance of 2 in 3 it is at most so far off */
+    float altitude;          /* m above the sea; before Android 14 above the ellipsoid, up to 100 m off that */
+    float speed, bearing;    /* m/s; degrees from true north, clockwise, of the way it moves */
+} capk_place;
+typedef struct capk_notice capk_notice;                   /* below */
+typedef void capk_location_fn(capk_app *a, const capk_place *p);
+int  capk_location_start(capk_app *a, int period_ms, capk_location_fn *fn);
+void capk_location_stop(capk_app *a);
+int  capk_location_background(capk_app *a, const capk_notice *n);
+/* 1 if the GPS is on for the app, 0 if the user switched the phone's location off, -1 if it is not
+   started, paused or not allowed; and how many satellites it hears, and works the place out from */
+int  capk_location_status(int *seen, int *used);
+
 /* Java-only features, through JNI (runtime/jni.c). Main thread only, which is where every
    capk callback runs. Failures are logged, with the Java exception's stack trace. */
 void  capk_toast(capk_app *a, const char *text);       /* a short message near the bottom */
@@ -493,7 +525,8 @@ int   capk_splice(char *text, size_t size, int from, int to, const char *utf8);
 
 /* 1 if the app holds permission `name` ("android.permission.POST_NOTIFICATIONS"). If not and
    ask is set, Android asks the user; the answer is not reported, so check again later (at the
-   next resume, say). The permission must be in the manifest too. Before Android 13,
+   next resume, say). The permission must be in the manifest too. With ACCESS_FINE_LOCATION, have
+   ACCESS_COARSE_LOCATION in the manifest as well: the user is asked which of the two. Before Android 13,
    READ_MEDIA_IMAGES, _VIDEO and _AUDIO are all READ_EXTERNAL_STORAGE: ask for the new one, and
    have both in the manifest. */
 int   capk_permission(capk_app *a, const char *name, int ask);
@@ -505,7 +538,7 @@ int   capk_permission(capk_app *a, const char *name, int ask);
    manifest). Tapping it opens the app. Android 13+ shows it only with POST_NOTIFICATIONS
    granted (capk_permission). id: one notification per id, posting again replaces it. Works
    also once the activity is gone, if the app made any JNI call while it had one. */
-typedef struct {
+struct capk_notice {
     const char *title, *text;   /* text may be NULL */
     int64_t clock;              /* a CLOCK_BOOTTIME time (ns): the system shows a clock counting
                                    up from it, or with countdown down to it; 0 for none */
@@ -514,7 +547,7 @@ typedef struct {
     int timeout;                /* seconds after which it goes away by itself; 0: it stays */
     const capk_canvas *icon;    /* the status bar icon: only its alpha counts, so draw it in
                                    RGB(255, 255, 255) on 0; NULL: the launcher icon */
-} capk_notice;
+};
 int   capk_notify(capk_app *a, int id, const capk_notice *n);
 void  capk_notify_cancel(capk_app *a, int id);
 
@@ -726,6 +759,10 @@ void capk__media_event(int what, int64_t arg);            /* from play.c, these 
 void capk__media_focus(int change);
 void capk__media_service(void *env, void *service, void *intent);
 void capk__media_stop(int unless_playing);
+void capk__location_service(void *env, void *service);    /* from location.c, these four */
+void capk__location_place(void *env, void *location);
+void capk__location_sky(void *env, void *status);
+void capk__location_on(int on);
 int  capk__adopt(void *env, void *context, char *dir, size_t size);   /* jni.c: no activity yet */
 void capk__typed(capk_app *a);                /* jni.c: what the on-screen keyboard typed */
 /* edit.c, for jni.c: what the keyboard sees of the text, and what it made of that */

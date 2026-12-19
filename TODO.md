@@ -165,11 +165,12 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       air pressure with the height and a graph, where there is a sensor for it. Shows several sensors
       at once, on a turned screen (`capk_rotation`).
       Not done: true north (it takes the place on the earth), the pressure while the app is closed
+- [x] **track**: records the way one goes as a GPX file, with the screen off too, and shows it from above.
+      Shows Android's location API, which is Java only and calls back (`capk_location_start`, with three
+      classes from `tools/mkdex.c`, `LOCATION := 1`), and a service that keeps it going
+      (`capk_location_background`).
+      Not done: a hold in a track, the meters climbed, sharing one
 
 Not made yet, the first ones first:
 - [ ] **a 3D game**, such as a marble maze that the phone's tilt rolls a lit marble through, with
       sound effects. Shows GL, sensors, sound and vibration together
-
-Harder:
-- [ ] **A GPS track recorder**: Android's location API is Java only, and reports through
-      callbacks, which are awkward without Java code

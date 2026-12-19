@@ -17,6 +17,8 @@
 #   compass   all of apps/compass with the sensors faked, ASan + UBSan: the phone held in every way on a
 #             screen turned each way, the marks, the smooth shapes. Its screens are left in
 #             tests/build/compass/*.png (without the DejaVu fonts: with the 5x7 font)
+#   track     all of apps/track with the GPS faked, ASan + UBSan: walks of a known length with a GPS's
+#             error, their files whole and damaged. Its screens are left in tests/build/track/*.png
 #   files     runtime/files.c on the host under ASan + UBSan (assets faked from a directory)
 #   epub      apps/read's zip, XHTML, EPUB and page layout under ASan + UBSan, on books made here
 #             and on damaged copies of them (needs the DejaVu fonts, as read does)
@@ -52,7 +54,7 @@ CHECK := $(B)/checkapk
 HAVE_CLANG := $(shell command -v clang)
 HAVE_GCC   := $(shell command -v gcc)
 
-check: kat gfx font edit files net share decode music video scan png tuner compass epub read platform runtime $(APPS:%=app-%) tamper keygen
+check: kat gfx font edit files net share decode music video scan png tuner compass track epub read platform runtime $(APPS:%=app-%) tamper keygen
 	@echo "all tests passed"
 
 keygen: $(CHECK) | shared
@@ -217,6 +219,15 @@ compass: $(B)/compass_test
 	@rm -rf $(B)/compass && mkdir -p $(B)/compass
 	@$< $(B)/compass $(FONTS)/DejaVuSans.ttf $(FONTS)/DejaVuSans-Bold.ttf
 
+# the track recorder: its main.c with the GPS faked, and its screens in build/track/*.png
+TRACK := $(TOP)/apps/track
+TRACK_C := $(TRACK)/track.c $(COMPASS)/shapes.c $(addprefix $(TOP)/runtime/,gfx.c ui.c font.c scroll.c) $(TOP)/tools/png.c
+$(B)/track_test: track_test.c check.h $(wildcard $(TRACK)/*.[ch]) $(TRACK_C) $(TOP)/runtime/capk.h $(TOP)/tools/png.h | $(B)
+	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -o $@ $< $(TRACK_C) -lm
+track: $(B)/track_test
+	@rm -rf $(B)/track && mkdir -p $(B)/track
+	@$< $(B)/track $(FONTS)/DejaVuSans.ttf $(FONTS)/DejaVuSans-Bold.ttf
+
 # ---- platform headers + stubs
 HEADERS := $(sort $(patsubst $(PLATFORM)/include/%,%,$(wildcard $(PLATFORM)/include/*.h \
             $(PLATFORM)/include/*/*.h)))
@@ -304,4 +315,4 @@ tamper: app-hello
 clean:
 	rm -rf $(B)
 
-.PHONY: check shared runtime kat gfx font edit files net share decode music music-asan music-tsan video scan png tuner epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean
+.PHONY: check shared runtime kat gfx font edit files net share decode music music-asan music-tsan video scan png tuner track epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean

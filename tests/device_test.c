@@ -739,7 +739,7 @@ static void test_rotation(void)
     static const char *const apps[] = { "hello", "bounce", "paint", "tilt", "keys", "pad",
                                          "fetch", "devinfo", "timer", "calc", "snake", "tuner",
                                          "view", "camera", "fonts", "gltests", "notes",
-                                         "read", "share", "scan", "music", "video", "compass" };
+                                         "read", "share", "scan", "music", "video", "compass", "track" };
     char *was = out(NULL, "shell wm user-rotation");               /* "lock 0" or "free" */
     was[strcspn(was, "\r\n")] = 0;
     sh("shell wm user-rotation lock 0");
@@ -2032,6 +2032,117 @@ static double sensed(const char *key, int ms)
     return wait_log(text, ms) && log_value(text, " ,\n", value, sizeof value) ? atof(value) : -1;
 }
 
+/* the phone's GPS is replaced by one that says what it is told here */
+static void fake_gps(int on)
+{
+    sh("shell appops set com.android.shell android:mock_location %s", on ? "allow" : "default");
+    if (!on) { sh("shell cmd location providers remove-test-provider gps"); return; }
+    sh("shell cmd location providers add-test-provider gps --supportsAltitude --supportsSpeed --supportsBearing");
+    sh("shell cmd location providers set-test-provider-enabled gps true");
+}
+/* to the i-th place, each 22.24 m north of the one before. Android drops places that come faster than
+   the app asked for them, one a second. */
+static void walk_to(int i)
+{
+    sh("shell cmd location providers set-test-provider-location gps --location %.6f,-0.001500 --accuracy 4", 51.4779 + i * 0.0002);
+    msleep(1200);
+}
+static int place_kept(int i)            /* the log's, the i-th from 1 on */
+{
+    char want[48];
+    snprintf(want, sizeof want, "track: %d places, %.0f m", i, (i - 1) * 22.239);
+    return wait_log(want, 2000);
+}
+
+/* track: it waits for the permission, shows a place, and records on when it is left, after Back closed
+   it, and opened again; its file is whole after that, and also when it is killed as it records. */
+static void test_track(void)
+{
+#define TRACKS "/storage/emulated/0/Documents/capk"
+    screen s;
+    char name[64], *d;
+    sh("shell pm revoke org.capk.track android.permission.ACCESS_FINE_LOCATION");
+    fake_gps(1);
+    if (start("track", &s)) { fake_gps(0); return; }
+    sh("shell pm grant org.capk.track android.permission.POST_NOTIFICATIONS");
+    NEED(button_now("ALLOW") && !button_now("RECORD"), "nothing asks for the permission to know the place");
+    sh("shell pm grant org.capk.track android.permission.ACCESS_COARSE_LOCATION");
+    sh("shell pm grant org.capk.track android.permission.ACCESS_FINE_LOCATION");
+    sh("shell input keyevent HOME");
+    msleep(500);
+    launch();
+    NEED(wait_log("location: on", 5000) && button_now("RECORD"), "with the permission it does not listen");
+    CHECK(!button_now("MAPS"), "MAPS before there is a place");
+    msleep(500);
+    walk_to(0);
+    NEED(wait_log("track: a place, 4 m exact", 3000) && button_now("MAPS"), "it does not hear of a place");
+    NEED(press("RECORD") && wait_log("track: recording", 3000), "RECORD does not");
+    msleep(1000);
+    walk_to(0);
+    walk_to(1);
+    CHECK(place_kept(2), "it does not record");
+
+    sh("shell input keyevent HOME");
+    msleep(1000);
+    walk_to(2);
+    CHECK(place_kept(3), "it does not record in the background");
+    d = out(NULL, "shell dumpsys activity services org.capk.track");
+    CHECK(strstr(d, "isForeground=true") && strstr(d, "types=0x00000008"), "no foreground service for the location");
+    free(d);
+    d = out(NULL, "shell dumpsys notification --noredact");
+    CHECK(strstr(d, "Recording a track"), "no notification says that it records");
+    free(d);
+    launch();
+    msleep(1000);
+    CHECK(button_now("STOP"), "opened again, it does not show that it records");
+    sh("shell input keyevent BACK");
+    CHECK(wait_log("onDestroy", 3000), "BACK does not close it");
+    walk_to(3);
+    walk_to(4);
+    CHECK(place_kept(5), "it does not record after BACK");
+    sh("logcat -c");
+    launch();
+    msleep(1500);
+    walk_to(4);                                     /* the same one again is none */
+    NEED(press("STOP") && wait_log("track: stopped, 5 places, 89 m", 3000), "STOP does not");
+    CHECK(wait_log("track: opened, 5 places, 89 m", 3000) && button_now("DELETE"), "it does not show the track");
+    d = out(NULL, "shell dumpsys activity services org.capk.track");
+    CHECK(!strstr(d, "capk.Follow"), "its service goes on");
+    free(d);
+    d = out(NULL, "shell 'ls " TRACKS " | tail -n 1'");
+    snprintf(name, sizeof name, "%.*s", (int)strcspn(d, "\r\n"), d);
+    free(d);
+    d = out(NULL, "shell \"cat '" TRACKS "/%s'\"", name);
+    CHECK(count(d, "<trkpt ") == 5 && count(d, "lat=\"51.4787000\" lon=\"-0.0015000\"") == 1 && strstr(d, "</gpx>"),
+          "%s is not the track", name);
+    free(d);
+
+    NEED(!restart(&s) && wait_log("track: opened, 5 places, 89 m", 5000), "a restart loses the track");
+    NEED(press("DELETE") && press("REALLY DELETE?") && wait_log("track: deleted", 3000) && button_now("BACK"), "DELETE does not");
+    CHECK(sh("shell \"ls '" TRACKS "/%s'\"", name), "%s is still there", name);
+
+    /* killed while it records */
+    NEED(press("BACK") && press("RECORD") && wait_log("track: recording", 3000), "RECORD does not, the second time");
+    msleep(1000);
+    walk_to(5);
+    walk_to(6);
+    CHECK(place_kept(2), "it does not record the second time");
+    sh("shell am force-stop org.capk.track");
+    sh("logcat -c");
+    launch();
+    msleep(1500);
+    CHECK(button_now("RECORD"), "killed, it says that it records");
+    NEED(press("TRACKS") && wait_log("track: ", 3000), "no TRACKS");
+    msleep(500);
+    tap(s.w / 2, s.top + dp(&s, 8 + 44 + 8 + 32));              /* the first row: the newest */
+    NEED(wait_log("track: opened, 2 places, 22 m", 3000), "the track from before it was killed is not there");
+    NEED(press("DELETE") && press("REALLY DELETE?") && wait_log("track: deleted", 3000), "DELETE does not, the second time");
+    NEED(press("BACK"), "no BACK");
+    check_theme(&s, dp(&s, 3), s.h / 2);
+    fake_gps(0);
+    finish();
+}
+
 /* a phone has the sensors, Waydroid none: what they say here is not known, only what it can be. How it
    is worked out from a known attitude is the host test's (compass_test.c). */
 static void test_compass(void)
@@ -2648,7 +2759,7 @@ int main(int argc, char **argv)
         { "camera", test_camera }, { "fonts", test_fonts }, { "gltests", test_gltests },
         { "notes", test_notes }, { "widget", test_widget }, { "read", test_read }, { "share", test_share },
         { "scan", test_scan }, { "music", test_music }, { "video", test_video },
-        { "compass", test_compass },
+        { "compass", test_compass }, { "track", test_track },
         { "sound", test_sound }, { "rotation", test_rotation },
     };
     asked = argv + 2;

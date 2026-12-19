@@ -13,7 +13,7 @@
  *             RSA PKCS#1 v1.5 signature over signed-data verified, cert key == signer key
  *   manifest  binary XML decoded: package, NativeActivity, lib_name=main, MAIN; hasCode=false,
  *             or with a classes.dex true, and its receivers capk.Wake and capk.Widget and
- *             service capk.Play declared
+ *             services capk.Play and capk.Follow declared
  *   dex       classes.dex, if there is one: header, size and checksum, only capk's classes in
  *             it, their native methods exported by each libmain.so
  *   res       resources.arsc (needed if the manifest has android:icon): chunks nest inside
@@ -452,7 +452,9 @@ static int check_dex(P b, size_t n)
 {
     static const struct { const char *type, *tag, *name; } known[] = {
         { "Lcapk/Wake;", "receiver", "capk.Wake" }, { "Lcapk/Play;", "service", "capk.Play" },
-        { "Lcapk/Widget;", "receiver", "capk.Widget" }, { "Lcapk/Keys;", NULL, NULL }, { "Lcapk/Noisy;", NULL, NULL } };
+        { "Lcapk/Widget;", "receiver", "capk.Widget" }, { "Lcapk/Follow;", "service", "capk.Follow" },
+        { "Lcapk/Keys;", NULL, NULL }, { "Lcapk/Noisy;", NULL, NULL }, { "Lcapk/Place;", NULL, NULL },
+        { "Lcapk/Sky;", NULL, NULL } };
     enum { KNOWN = sizeof known / sizeof *known };
     int has[KNOWN] = { 0 };
     nnatives = 0;
@@ -491,10 +493,13 @@ static int check_dex(P b, size_t n)
         if (known[k].tag) NEED(!findel(known[k].tag, "name", known[k].name) == !has[k], "%s %s",
                                known[k].name, has[k] ? "is in classes.dex, but not in the manifest"
                                                      : "is in the manifest, but not in classes.dex");
-    const elem *play = findel("service", "name", "capk.Play");
-    if (play) {
-        const attr *type = getattr(play, "foregroundServiceType");
-        NEED(type && type->has_int && type->int_ == 2, "capk.Play: foregroundServiceType is not mediaPlayback");
+    static const struct { const char *name, *type; uint32_t value; } services[] = {
+        { "capk.Play", "mediaPlayback", 2 }, { "capk.Follow", "location", 8 } };
+    for (int i = 0; i < 2; i++) {
+        const elem *e = findel("service", "name", services[i].name);
+        const attr *type = e ? getattr(e, "foregroundServiceType") : NULL;
+        NEED(!e || (type && type->has_int && type->int_ == services[i].value), "%s: foregroundServiceType is not %s",
+             services[i].name, services[i].type);
     }
     return 0;
 }

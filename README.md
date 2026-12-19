@@ -7,7 +7,7 @@ whose code is one C shared library. Every APK step is a small C program:
 |---|---|
 | `tools/axml.c` | aapt2's manifest compilation (text XML -> Android binary XML) |
 | `tools/arsc.c` | aapt2's resource table (`resources.arsc`), for the launcher icon and a home screen widget |
-| `tools/mkdex.c` | javac and d8, for the few classes an app can need (see "Waking the app", "Playing in the background" and "A home screen widget" below) |
+| `tools/mkdex.c` | javac and d8, for the few classes an app can need (see "Waking the app", "Playing in the background", "A home screen widget" and "Where the phone is" below) |
 | `tools/mkicon.c` (+ `png.c`) | an image editor: draws the launcher icon with capk's renderer and saves a PNG |
 | `tools/apkzip.c` | zip + zipalign (stored entries, `.so` 16 KiB-aligned) |
 | `tools/apksign.c` (+ `sha256.c`, `rsa.c`) | apksigner (APK Signature Scheme v2, own SHA-256 and RSA) |
@@ -263,6 +263,19 @@ height as it is now, and the app then tells how far from it you are.
 
 ![compass](docs/compass.png)
 
+`apps/track` records the way you go, by GPS, and goes on with the screen off and the app closed. It shows
+the track from above over a grid, with the distance, the time, the speed and the altitude, in km or
+miles. TRACKS lists the earlier ones.
+- A track is a GPX file in `Documents/capk`, for a computer or another app. It is whole after every
+  place that is added, so a phone that runs out of battery loses nothing.
+- A place is added only once you moved by more than the GPS may be off, and by 5 m: a phone that lies
+  still would seem to walk about otherwise.
+- MAPS shows where you are in the phone's map app. `track` has no map of its own, and no network.
+- It lists only its own files: Android hides those of other apps, and its own after it was uninstalled.
+- Not done: a hold in a track, the meters climbed, sharing one.
+
+![track](docs/track.png)
+
 Each app draws its own launcher icon in C (`icon.c`), at build time:
 
 ![the launcher icons](docs/icons.png)
@@ -432,6 +445,9 @@ it, and delete the two overlay files.
 - `tests/compass_test.c` runs all of `apps/compass` under ASan/UBSan with the sensors faked: a phone
   held in known ways, on a screen turned each way, must give that bearing and that lean; and the marks,
   the smooth shapes' areas, and screens of five sizes, left in `tests/build/compass/`
+- `tests/track_test.c` runs all of `apps/track` under ASan/UBSan with the GPS faked: 1200 m walked with a
+  GPS's error must be that long, five minutes lying still 0 m, and the file whole at every moment; damaged
+  files are read too, and its screens are left in `tests/build/track/`
 - `tests/decode_test.c` runs `runtime/decode.c` under ASan/UBSan with the phone's codec faked: each
   sample that comes out, at other rates, from every sample format and after seeks, is compared with
   the one worked out
@@ -731,6 +747,21 @@ What the runtime offers, and an app that shows each:
   the NDK, except that C99 has no anonymous unions: the NDK's `e->acceleration.x` is
   `e->u.vector.x` in capk. A sensor's axes are the device's, however the screen is turned:
   `capk_rotation` says how it is. `apps/compass` runs several sensors at once.
+- **Where the phone is**: `capk_location_start(a, 1000, fn)` calls `fn` with a place each second: the
+  latitude and longitude, how exact they are, the altitude, the speed and the way it moves. It is the
+  GPS's, not a guess from the Wi-Fi around, so it takes an open sky; `capk_location_status` has the
+  satellites for while the user waits. Like a sensor, it is off while the app is paused.
+  - `capk_location_background(a, &notice)` keeps it on with the app closed and the screen off, by a
+    foreground service whose notification is `notice`. It needs no "allow all the time" from the user, as
+    it starts while the app is on the screen.
+  - Android has this in Java only, and calls back. `LOCATION := 1` in the app's Makefile puts three
+    classes in the APK, written by `tools/mkdex.c`, whose methods are in C (`runtime/location.c`):
+    `capk.Place` and `capk.Sky`, which hear of places and satellites, and `capk.Follow`, the service.
+    The manifest declares the service and five permissions: see `capk.h` and `apps/track`.
+  - To try it at a desk: `adb shell appops set com.android.shell android:mock_location allow`, then
+    `adb shell cmd location providers add-test-provider gps`, `... set-test-provider-enabled gps true` and
+    `... set-test-provider-location gps --location 51.4779,-0.0015 --accuracy 4`; at the end
+    `... remove-test-provider gps`. `tests/device_test.c` does so.
 - **The launcher icon**: an `icon.c` next to `main.c` that defines `app_icon(c)`.
   - It draws on a canvas, like `app_draw`, but on the build machine. `tools/mkicon.c` renders
     it at 4x and scales it down, which smooths the edges, then writes
