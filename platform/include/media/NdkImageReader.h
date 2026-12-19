@@ -18,6 +18,10 @@ typedef struct AImageReader_ImageListener {
 /* maxImages: how many images the app may hold at once (acquireLatestImage needs 2) */
 media_status_t AImageReader_new(int32_t width, int32_t height, int32_t format, int32_t maxImages,
                                 AImageReader **reader);
+/* usage: AHARDWAREBUFFER_USAGE_*; with those that only the GPU needs, format may be
+   AIMAGE_FORMAT_PRIVATE: whatever the producer likes best (API 26) */
+media_status_t AImageReader_newWithUsage(int32_t width, int32_t height, int32_t format, uint64_t usage,
+                                         int32_t maxImages, AImageReader **reader);
 void           AImageReader_delete(AImageReader *reader);
 /* the window the producer draws into: the reader owns it (no ANativeWindow_release) */
 media_status_t AImageReader_getWindow(AImageReader *reader, ANativeWindow **window);

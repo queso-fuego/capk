@@ -226,6 +226,22 @@ the notifications and on the lock screen.
 
 ![music](docs/music.png)
 
+`apps/video` plays the videos on the phone: MP4, WebM, Matroska and whatever else Android has a
+codec for. The list shows a picture from each, its length, and how much of it was seen. A video plays
+over the whole screen, where it was left the last time; a tap shows the buttons, two taps on the left or
+right third of the screen go 10 seconds back or on. FILL crops it to the screen's shape, and TURN lies
+the screen down when the phone is kept upright. One opened from another app plays too.
+- The pictures go from the codec to the GPU without being copied, and without Java
+  (`capk_video`, below). A Pixel 8 plays 4K at 60 pictures a second, and skipped 5 of 929.
+- The sound is the clock. It is the music app's `player.c`; each picture drawn is the one for the
+  sound that is heard then, some 150 ms after it was written.
+- While a finger moves on the seek bar, it shows the nearest picture that can be decoded by itself,
+  then those up to the finger's place.
+- It holds when you leave it, and asks for access to videos only (`READ_MEDIA_VIDEO`).
+- Not done: subtitles, other speeds, a choice between several sound tracks, playing in a small window.
+
+![video](docs/video.png)
+
 Each app draws its own launcher icon in C (`icon.c`), at build time:
 
 ![the launcher icons](docs/icons.png)
@@ -262,7 +278,7 @@ runtime, which all apps share), `build/` in each app (its objects and APK) and i
 | host | `adb` (optional: an APK can also be copied to the phone and tapped to install) | install / run |
 | host | `pulseaudio` (optional; run only for Waydroid by `scripts/waydroid.sh`) | sound under Waydroid |
 | host | `cmp`, `grep`, `sed`; `gcc -aux-info`; the compiler's ASan/UBSan runtime | `make check` only |
-| phone | Android: `NativeActivity` (the OS's Java class that loads `libmain.so`), the system `libc` / `libandroid` / `liblog` (and `libaaudio` for sound, `libmediandk` for `apps/music`, `libjnigraphics` for images, `libz` for `apps/read`, `libcamera2ndk` and `libmediandk` for the camera, `libEGL` and `libGLESv3` for the GPU), and the package installer (verifies the signature) | running apps |
+| phone | Android: `NativeActivity` (the OS's Java class that loads `libmain.so`), the system `libc` / `libandroid` / `liblog` (and `libaaudio` for sound, `libmediandk` for `apps/music` and `apps/video`, `libnativewindow` for the latter, `libjnigraphics` for images, `libz` for `apps/read`, `libcamera2ndk` and `libmediandk` for the camera, `libEGL` and `libGLESv3` for the GPU), and the package installer (verifies the signature) | running apps |
 
 No NDK, SDK, Gradle, Java, Python or OpenSSL.
 
@@ -398,6 +414,9 @@ it, and delete the two overlay files.
 - `tests/music_test.c` runs `apps/music`'s tags, on files it makes and on damaged copies, its
   library, its spectrum, and its player, with a faked decoder and an audio thread, under ASan/UBSan
   and then TSan: no sample may be missing or extra between two songs, and no jump may click
+- `tests/video_test.c` runs `runtime/video.c` under ASan/UBSan and then TSan, with the codec, the image
+  reader and the GPU faked: which picture is drawn at each time, after any seek, and that every one is
+  given back, also when it is closed at any moment
 - `tests/epub_test.c` runs `apps/read`'s zip, XHTML, EPUB and page layout on books the test
   makes (`tests/books.h`), then on 745 damaged copies, which must be refused or read without a
   bad access. `epub_test -r FONT... -- BOOK...` reads books of yours and prints only counts
@@ -564,6 +583,17 @@ What the runtime offers, and an app that shows each:
   `capk_audio_start` returned: Android's codec decodes, and capk resamples and mixes the channels.
   `capk_decode_seek` goes to a millisecond, `capk_decode_about` says what the file is. It blocks, so
   it belongs on a thread of the app's, which `capk_thread` starts. `apps/music` uses it.
+- **Video** (`runtime/video.c`): `capk_video_open(a, fd, ms, fn, user)` opens a file's pictures, and
+  `capk_video_draw(v, box, us)`, in a scene of `capk_gl`'s, draws the one for that time, turned and
+  in the shape that the file says. A thread of its own decodes up to 4 ahead.
+  - The codec draws into an `AImageReader`, whose pictures the GPU samples where they are, as
+    `AHardwareBuffer`s: no `SurfaceTexture`, which is a Java class.
+  - It has no sound and no clock: `capk_decode_open` reads the sound from the same file, and the
+    app says what time it is. `apps/video` does both.
+  - `capk_video_seek` goes to the exact picture, or at once to the nearest one that can be
+    decoded by itself. `capk_video_still` makes a small picture, for a list.
+  - `capk_fullscreen` hides the system's bars, and `capk_orientation` keeps the screen upright or
+    lying down.
 - **Playing in the background**: Android freezes an app that left the screen, unless it has a
   foreground service, which is a class, as are the listeners that hear of buttons and of other
   players. `capk_media(a, playing, ms, fn)` starts and runs all of it: `fn` is told what to do

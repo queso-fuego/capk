@@ -10,6 +10,8 @@
 #   decode    runtime/decode.c under ASan + UBSan, the phone's codec faked: what comes out, sample by sample
 #   music     apps/music's tags, on whole and damaged files, its library, its spectrum, and its player
 #             on a faked decoder and audio thread: ASan + UBSan, then TSan
+#   video     runtime/video.c, the phone's codec, image reader and GPU faked: which picture is drawn when,
+#             seeks, closing at any moment, stills; ASan + UBSan, then TSan
 #   scan      runtime/qr.c's QR codes against another encoder's, and apps/scan reading them and
 #             barcodes in pictures drawn here as a camera would take them: ASan + UBSan
 #   files     runtime/files.c on the host under ASan + UBSan (assets faked from a directory)
@@ -47,7 +49,7 @@ CHECK := $(B)/checkapk
 HAVE_CLANG := $(shell command -v clang)
 HAVE_GCC   := $(shell command -v gcc)
 
-check: kat gfx font edit files net share decode music scan png tuner epub read platform runtime $(APPS:%=app-%) tamper keygen
+check: kat gfx font edit files net share decode music video scan png tuner epub read platform runtime $(APPS:%=app-%) tamper keygen
 	@echo "all tests passed"
 
 keygen: $(CHECK) | shared
@@ -174,6 +176,15 @@ music-asan: $(B)/music_test
 music-tsan: $(B)/music_threads
 	@rm -rf $(B)/music-tsan && mkdir -p $(B)/music-tsan && $< $(B)/music-tsan
 
+VIDEO_DEPS := video_test.c check.h $(TOP)/runtime/video.c $(TOP)/runtime/capk.h
+$(B)/video_test: $(VIDEO_DEPS) | $(B)
+	$(HOSTTEST) -D_GNU_SOURCE -D_LARGEFILE64_SOURCE $(ASAN) -o $@ $(filter %.c,$^) -lm -lpthread
+$(B)/video_threads: $(VIDEO_DEPS) | $(B)
+	$(HOSTTEST) -O2 -D_GNU_SOURCE -D_LARGEFILE64_SOURCE -fsanitize=thread -o $@ $(filter %.c,$^) -lm -lpthread
+video: $(B)/video_test $(B)/video_threads
+	@$(B)/video_test
+	@$(B)/video_threads
+
 $(B)/scan_test: scan_test.c check.h $(wildcard $(TOP)/apps/scan/*.[ch]) $(addprefix $(TOP)/runtime/,qr.c gfx.c capk.h) \
                 $(TOP)/tools/png.c $(TOP)/tools/png.h | $(B)
 	$(HOSTTEST) $(ASAN) -O2 -D_GNU_SOURCE -I$(TOP)/apps/scan -I$(TOP)/tools -o $@ $< \
@@ -244,7 +255,7 @@ endif
 DEVLIBS := /apex/com.android.runtime/lib64/bionic/libc.so /apex/com.android.runtime/lib64/bionic/libm.so \
            /apex/com.android.runtime/lib64/bionic/libdl.so /system/lib64/liblog.so /system/lib64/libandroid.so \
            /system/lib64/libaaudio.so /system/lib64/libjnigraphics.so /system/lib64/libz.so /system/lib64/libcamera2ndk.so \
-           /system/lib64/libmediandk.so /system/lib64/libEGL.so /system/lib64/libGLESv3.so
+           /system/lib64/libmediandk.so /system/lib64/libnativewindow.so /system/lib64/libEGL.so /system/lib64/libGLESv3.so
 device-syms: $(CHECK)
 	@mkdir -p $(B)/device
 	@for p in $(DEVLIBS); do $(ADB) pull $$p $(B)/device/ >/dev/null || exit 1; done
@@ -280,4 +291,4 @@ tamper: app-hello
 clean:
 	rm -rf $(B)
 
-.PHONY: check shared runtime kat gfx font edit files net share decode music music-asan music-tsan scan png tuner epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean
+.PHONY: check shared runtime kat gfx font edit files net share decode music music-asan music-tsan video scan png tuner epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean

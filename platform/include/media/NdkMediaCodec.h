@@ -40,5 +40,7 @@ media_status_t AMediaCodec_queueInputBuffer(AMediaCodec *codec, size_t idx, off_
                                             uint64_t time, uint32_t flags);
 ssize_t        AMediaCodec_dequeueOutputBuffer(AMediaCodec *codec, AMediaCodecBufferInfo *info, int64_t timeoutUs);
 media_status_t AMediaCodec_releaseOutputBuffer(AMediaCodec *codec, size_t idx, bool render);
+/* onto the codec's surface, with this time instead of its own */
+media_status_t AMediaCodec_releaseOutputBufferAtTime(AMediaCodec *codec, size_t idx, int64_t timestampNs);
 AMediaFormat  *AMediaCodec_getOutputFormat(AMediaCodec *codec);          /* to delete */
 #endif

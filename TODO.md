@@ -149,6 +149,11 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       player in the notifications and on the lock screen, and makes way for calls and other
       players (`capk_media`, with three classes from `tools/mkdex.c`, `PLAY := 1`).
       Not done: a search, playlists
+- [x] **video**: plays the phone's videos over the whole screen, with a list that shows a picture of
+      each, a seek bar that shows where it goes, and the place where each was left. Shows the codec's
+      pictures drawn by the GPU without a copy (`capk_video_open`, on `AImageReader` and
+      `AHardwareBuffer`), in step with the sound.
+      Not done: subtitles, other speeds, a choice of sound tracks, picture in picture
 
 Not made yet, the first ones first:
 - [ ] **recorder**: voice memos, with a waveform to scrub and trim. Shows the microphone to a
@@ -161,6 +166,5 @@ Not made yet, the first ones first:
 Harder:
 - [ ] **A home screen widget**: more generated classes and resource types than `tools/mkdex.c`
       and `tools/arsc.c` make now
-- [ ] **A video player**: after music, on the same codec work
 - [ ] **A GPS track recorder**: Android's location API is Java only, and reports through
       callbacks, which are awkward without Java code

@@ -702,17 +702,44 @@ int capk__read_insets(capk_app *a)
     if (!env) return -1;
     jrun r = run(env);
     jobject ins = jcall(&r, decor_view(&r, a), "getRootWindowInsets", "()Landroid/view/WindowInsets;").l;
-    /* insets.getInsets(Type.systemBars() | Type.displayCutout()) */
+    /* insets.getInsetsIgnoringVisibility(Type.systemBars() | Type.displayCutout()): the same while
+       capk_fullscreen hides the bars */
     const char *type = "android/view/WindowInsets$Type";
     jint bars = jstatic(&r, type, "systemBars", "()I").i;
     jint cut = jstatic(&r, type, "displayCutout", "()I").i;
-    jobject in = jcall(&r, ins, "getInsets", "(I)Landroid/graphics/Insets;", bars | cut).l;
+    jobject in = jcall(&r, ins, "getInsetsIgnoringVisibility", "(I)Landroid/graphics/Insets;", bars | cut).l;
     int left = jget_int(&r, in, "left"), top = jget_int(&r, in, "top");
     int right = jget_int(&r, in, "right"), bottom = jget_int(&r, in, "bottom");
     end(env);
     if (!r.ok) return -1;
     a->safe_left = left; a->safe_top = top; a->safe_right = right; a->safe_bottom = bottom;
     return 0;
+}
+
+int capk_fullscreen(capk_app *a, int on)
+{
+    enum { SHOW_BY_SWIPE = 2 };                 /* BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE */
+    JNIEnv *env = begin(a);
+    if (!env) return -1;
+    jrun r = run(env);
+    jobject w = jcall(&r, a->activity->clazz, "getWindow", "()Landroid/view/Window;").l;
+    jobject ic = jcall(&r, w, "getInsetsController", "()Landroid/view/WindowInsetsController;").l;
+    jint bars = jstatic(&r, "android/view/WindowInsets$Type", "systemBars", "()I").i;
+    if (on) jcall(&r, ic, "setSystemBarsBehavior", "(I)V", (jint)SHOW_BY_SWIPE);
+    jcall(&r, ic, on ? "hide" : "show", "(I)V", bars);
+    end(env);
+    return r.ok ? 0 : -1;
+}
+
+int capk_orientation(capk_app *a, int how)
+{
+    static const jint as[] = { -1, 7, 6 };      /* SCREEN_ORIENTATION_UNSPECIFIED, SENSOR_PORTRAIT, SENSOR_LANDSCAPE */
+    JNIEnv *env = begin(a);
+    if (!env) return -1;
+    jrun r = run(env);
+    jcall(&r, a->activity->clazz, "setRequestedOrientation", "(I)V", as[how]);
+    end(env);
+    return r.ok ? 0 : -1;
 }
 
 /* how far the screen is turned from the device's natural orientation: getDisplay().

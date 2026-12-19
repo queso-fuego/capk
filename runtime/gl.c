@@ -20,6 +20,7 @@ static EGLContext ctx = EGL_NO_CONTEXT;
 static EGLSurface surf = EGL_NO_SURFACE;
 static ANativeWindow *win;          /* the window surf is for, or will be */
 static void (*scene)(capk_app *a, int fresh);
+int capk__gl_context;               /* counts the contexts made: what was in an earlier one is gone */
 static int fresh;                   /* the next scene call gets fresh = 1 */
 
 /* app_draw's layer: the canvas, its texture, and the program that lays it over the scene */
@@ -99,6 +100,7 @@ static int ready(void)
             return 0;
         }
         fresh = made = 1;
+        capk__gl_context++;
     }
     if (surf == EGL_NO_SURFACE) {
         surf = eglCreateWindowSurface(dpy, config, win, NULL);

@@ -719,7 +719,7 @@ static void test_rotation(void)
     static const char *const apps[] = { "hello", "bounce", "paint", "tilt", "keys", "pad",
                                          "fetch", "devinfo", "timer", "calc", "snake", "tuner",
                                          "view", "camera", "fonts", "gltests", "notes",
-                                         "read", "share", "scan", "music" };
+                                         "read", "share", "scan", "music", "video" };
     char *was = out(NULL, "shell wm user-rotation");               /* "lock 0" or "free" */
     was[strcspn(was, "\r\n")] = 0;
     sh("shell wm user-rotation lock 0");
@@ -1759,6 +1759,185 @@ static void test_music(void)
     }
 }
 
+/* Videos of ten seconds (tests/videos/make.sh), in a folder of their own that is removed at the
+   end. The middle's gray says which second it is, and the corners which way up it is. */
+#define VIDEOS "/storage/emulated/0/Movies/capk-test"
+
+/* what a w x h video on the whole screen shows: the second, or -1; and its corners, clockwise from
+   the top left, as letters. */
+static int second_shown(int w, int h, char corners[5])
+{
+    shot a = take();
+    int W = a.w, H = a.h, gray;
+    if ((long)a.w * h > (long)a.h * w) W = (int)((long)a.h * w / h); else H = (int)((long)a.w * h / w);
+    int x = (a.w - W) / 2, y = (a.h - H) / 2, dx = W / 10, dy = H / 10;
+    const int to[4][2] = { { x + dx, y + dy }, { x + W - dx, y + dy }, { x + W - dx, y + H - dy }, { x + dx, y + H - dy } };
+    for (int i = 0; i < 4; i++) {
+        uint32_t c = at(&a, to[i][0], to[i][1]);
+        int r = (int)(c >> 16 & 255), g = (int)(c >> 8 & 255), b = (int)(c & 255), most = r > g ? r : g;
+        if (b > most) most = b;                 /* the buttons' bars darken them: the strongest counts */
+        corners[i] = most < 60 ? '-' : r > most / 2 && g > most / 2 && b > most / 2 ? 'W' : r == most ? 'R' : g == most ? 'G' : 'B';
+    }
+    corners[4] = 0;
+    uint32_t c = at(&a, x + W * 27 / 100, y + H * 27 / 100);
+    gray = (int)(c & 255);
+    free(a.px);
+    int r = (int)(c >> 16 & 255), sec = (gray - 20 + 12) / 24;
+    return abs(r - gray) > 8 || gray < 12 || abs(gray - 20 - 24 * sec) > 8 ? -1 : sec;
+}
+
+static int64_t now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+/* after a "video: ... at N ms" in the log: N, or -1 */
+static int logged_ms(const char *key)
+{
+    char buf[40];
+    return wait_log(key, 3000) && log_value(key, " ms", buf, sizeof buf) ? atoi(buf) : -1;
+}
+
+static void open_movie(const char *name, const char *type)
+{
+    sh("logcat -c");
+    sh("shell am start -W -a android.intent.action.VIEW -d file://" VIDEOS "/%s -t %s -n org.capk.video/android.app.NativeActivity", name, type);
+}
+
+/* the buttons, if they are not there: a tap near the top, beside all of them */
+static void buttons_up(const screen *s)
+{
+    if (!button_now("FILL")) { tap(s->w / 2, s->h / 4); msleep(300); }
+}
+
+static void test_video(void)
+{
+    static const char *const names[] = { "capk-test-avc.mp4", "capk-test-vp9.webm", "capk-test-turned.mp4" };
+    screen s;
+    box b = {0};
+    char is[5];
+    char *vol = out(NULL, "shell cmd media_session volume --stream 3 --get");
+    char *says = strstr(vol, "volume is ");
+    int volume = says ? atoi(says + 10) : -1;
+    free(vol);
+    sh("shell cmd media_session volume --stream 3 --set 0");
+    sh("shell mkdir -p " VIDEOS);
+    for (int i = 0; i < 3; i++) sh("push %s/tests/videos/%s " VIDEOS "/", top, names[i]);
+    char *had = out(NULL, "shell dumpsys package org.capk.video | grep -E 'READ_MEDIA_VIDEO|READ_EXTERNAL_STORAGE'");
+    int allowed = strstr(had, "granted=true") != NULL;
+    free(had);
+    if (start("video", &s)) return;
+    if (!allowed) {
+        NEED(button(&s, "ALLOW", &b), "nothing asks for the permission to read the videos");
+        sh("shell pm grant org.capk.video android.permission.READ_MEDIA_VIDEO");
+        sh("shell pm grant org.capk.video android.permission.READ_EXTERNAL_STORAGE");
+        sh("shell am force-stop org.capk.video");
+        sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
+           "-n org.capk.video/android.app.NativeActivity");
+    }
+    NEED(wait_log("video: found ", 20000), "it does not look for videos");
+    msleep(1000);
+    NEED(press("NAME") && wait_log("video: by name", 2000) && press("NEWEST") && wait_log("video: by date", 2000), "no NEWEST and NAME");
+
+    /* from the list: played to its end, in its time */
+    for (int i = 0; i < 12 && !button_now("capk-test-avc"); i++)
+        sh("shell input swipe %d %d %d %d 300", s.w / 2, s.h * 3 / 4, s.w / 2, s.h / 3);
+    sh("logcat -c");
+    NEED(press_row("capk-test-avc") && wait_log("video: avc, 320x180, turned 0, 30 fps, 10000 ms, with sound", 5000),
+         "the video is not listed, or a tap does not open it");
+    NEED(wait_log("video: in step at 0 ms", 5000), "the sound does not start");
+    int64_t t0 = now_ms();
+    msleep(1000);
+    int sec = second_shown(16, 9, is);
+    CHECK(sec >= 1 && sec <= 4 && !strcmp(is, "RGWB"), "after a second it shows second %d, its corners are %s", sec, is);
+    CHECK(!button_now("PAUSE"), "the buttons are there at once");
+    CHECK(wait_log("video: the end", 13000), "it does not end");
+    int took = (int)(now_ms() - t0);
+    CHECK(took > 9000 && took < 12000, "ten seconds take %d ms", took);
+    CHECK(second_shown(16, 9, is) == 9 && button_now("PLAY"), "at its end the last picture or PLAY is missing");
+
+    /* held, the picture is the one for that time */
+    sh("logcat -c");
+    NEED(press("PLAY") && wait_log("video: in step at 0 ms", 5000), "it does not play again");
+    msleep(1500);
+    buttons_up(&s);
+    NEED(press("PAUSE"), "no PAUSE");
+    int ms = logged_ms("video: held at ");
+    sec = second_shown(16, 9, is);
+    CHECK(ms > 1000 && sec == ms / 1000, "held at %d ms, it shows second %d", ms, sec);
+    /* moved in, held: the bar, then a jump, which ends at the end */
+    sh("logcat -c");
+    NEED(!list(&s) && button(&s, "FILL", &b), "no FILL");
+    int bar = b.y - dp(&s, 12), wide = s.w - s.left - s.right;
+    sh("shell input swipe %d %d %d %d 600", s.left + wide / 4, bar, s.left + wide * 3 / 4, bar);
+    ms = logged_ms("video: to ");
+    msleep(800);
+    sec = second_shown(16, 9, is);
+    CHECK(ms > 6500 && ms < 8500 && sec == ms / 1000, "the seek bar goes to %d ms, and second %d", ms, sec);
+    sh("logcat -c");
+    NEED(press("-10"), "no -10");
+    ms = logged_ms("video: to ");
+    msleep(800);
+    CHECK(ms == 0 && second_shown(16, 9, is) == 0, "-10 goes to %d ms", ms);
+    NEED(press("+10"), "no +10");
+    msleep(800);
+    CHECK(second_shown(16, 9, is) == 9, "+10 does not go to the end");
+
+    /* lying down, and as big as the screen; then back as it was */
+    sh("logcat -c");
+    NEED(press("TURN") && wait_log(", landscape, ", 5000), "TURN does not turn the screen");
+    msleep(1200);
+    CHECK(!list(&s) && s.w > s.h && second_shown(16, 9, is) == 9, "turned, the picture is not there");
+    NEED(press("FILL") && wait_log("video: fill 1", 2000) && press("FILL") && wait_log("video: fill 0", 2000), "FILL does not go on and off");
+    NEED(press("TURN") && wait_log(", portrait, ", 5000), "TURN does not turn it back");
+    msleep(800);
+
+    /* left in the middle, killed, and opened again: held at the same place */
+    sh("logcat -c");
+    sh("shell input keyevent DPAD_LEFT");
+    sh("shell input keyevent SPACE");
+    NEED(wait_log("video: in step at 0 ms", 5000), "a keyboard's keys do not play it");
+    msleep(5500);
+    sh("shell input keyevent HOME");
+    ms = logged_ms("video: held at ");
+    CHECK(ms > 4500, "it does not hold when it is left: %d", ms);
+    sh("shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n org.capk.video/android.app.NativeActivity");
+    msleep(800);
+    CHECK(button_now("PLAY") && second_shown(16, 9, is) == ms / 1000, "opened again, it is not where it was");
+    NEED(!restart(&s) && button(&s, "PLAY", &b), "a restart loses the video");
+    msleep(800);
+    CHECK(second_shown(16, 9, is) == ms / 1000, "after a restart it is not where it was");
+    NEED(press("LIST") && !button_now("PLAY") && button_now("NEWEST"), "no way back to the list");
+
+    /* as another app opens them: other codecs, and one that is turned */
+    open_movie(names[1], "video/webm");
+    CHECK(wait_log("video: given capk-test-vp9.webm", 5000) && wait_log("video: x-vnd.on2.vp9, 320x180", 3000) &&
+          wait_log("video: in step at 0 ms", 5000), "the VP9 video does not play");
+    msleep(1000);
+    sec = second_shown(16, 9, is);
+    CHECK(sec >= 1 && sec <= 4 && !strcmp(is, "RGWB"), "VP9: second %d, corners %s", sec, is);
+    open_movie(names[2], "video/mp4");
+    CHECK(wait_log("video: hevc, 180x320, turned 90, 30 fps, 10000 ms", 5000), "the turned video does not open");
+    msleep(2500);
+    sec = second_shown(9, 16, is);
+    CHECK(sec >= 1 && sec <= 5 && !strcmp(is, "BRGW"), "turned: second %d, corners %s", sec, is);
+    CHECK(wait_log("video: the end", 12000), "a video without sound does not end");
+
+    /* not a video */
+    sh("push %s/tests/sounds/t.m4a " VIDEOS "/not.mp4", top);
+    open_movie("not.mp4", "video/mp4");
+    CHECK(wait_log("video: not does not play", 5000) && button_now("NEWEST"), "a file without pictures is not refused");
+    finish();
+    sh("shell rm -r " VIDEOS);
+    if (volume >= 0) sh("shell cmd media_session volume --stream 3 --set %d", volume);
+    if (!allowed) {
+        sh("shell pm revoke org.capk.video android.permission.READ_MEDIA_VIDEO");
+        sh("shell pm revoke org.capk.video android.permission.READ_EXTERNAL_STORAGE");
+    }
+}
+
 static void test_fonts(void)
 {
     screen s;
@@ -2329,7 +2508,7 @@ int main(int argc, char **argv)
         { "snake", test_snake }, { "tuner", test_tuner }, { "view", test_view },
         { "camera", test_camera }, { "fonts", test_fonts }, { "gltests", test_gltests },
         { "notes", test_notes }, { "read", test_read }, { "share", test_share },
-        { "scan", test_scan }, { "music", test_music },
+        { "scan", test_scan }, { "music", test_music }, { "video", test_video },
         { "sound", test_sound }, { "rotation", test_rotation },
     };
     asked = argv + 2;

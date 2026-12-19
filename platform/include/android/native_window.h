@@ -17,4 +17,7 @@ int32_t ANativeWindow_getFormat(ANativeWindow *w);
 int32_t ANativeWindow_setBuffersGeometry(ANativeWindow *w, int32_t width, int32_t height, int32_t format);
 int32_t ANativeWindow_lock(ANativeWindow *w, ANativeWindow_Buffer *out, ARect *dirty);
 int32_t ANativeWindow_unlockAndPost(ANativeWindow *w);
+/* how often a second new pictures come, for the display to suit; 0: no wish (API 30) */
+enum { ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT = 0, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE = 1 };
+int32_t ANativeWindow_setFrameRate(ANativeWindow *w, float frameRate, int8_t compatibility);
 #endif

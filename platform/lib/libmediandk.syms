@@ -1,5 +1,5 @@
 # libmediandk.so: AImageReader and AImage, AMediaExtractor, AMediaCodec and AMediaFormat, as capk's
-# platform headers declare them (all present at API 24). One per line; data objects: NAME object SIZE
+# platform headers declare them (API 24, or 26 where the header says so). One per line; data objects: NAME object SIZE
 AImageReader_acquireLatestImage
 AImageReader_acquireNextImage
 AImageReader_delete
@@ -9,10 +9,13 @@ AImageReader_getMaxImages
 AImageReader_getWidth
 AImageReader_getWindow
 AImageReader_new
+AImageReader_newWithUsage
 AImageReader_setImageListener
 AImage_delete
+AImage_deleteAsync
 AImage_getCropRect
 AImage_getFormat
+AImage_getHardwareBuffer
 AImage_getHeight
 AImage_getNumberOfPlanes
 AImage_getPlaneData
@@ -31,6 +34,7 @@ AMediaCodec_getOutputBuffer
 AMediaCodec_getOutputFormat
 AMediaCodec_queueInputBuffer
 AMediaCodec_releaseOutputBuffer
+AMediaCodec_releaseOutputBufferAtTime
 AMediaCodec_start
 AMediaCodec_stop
 AMediaExtractor_advance

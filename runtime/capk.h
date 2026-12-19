@@ -515,6 +515,13 @@ int   capk_wake_at(capk_app *a, int64_t when);
 /* show the activity over the lock screen, turning the screen on (on 1), or not (0) */
 int   capk_lock_screen(capk_app *a, int show);
 
+/* hide the system's bars (on 1), as for a video: a swipe from the edge shows them for a while.
+   a->safe_* go on leaving room for them, so that what is drawn over it does not move. */
+int   capk_fullscreen(capk_app *a, int on);
+/* keep the activity upright or lying down, however the phone is held, or (0) as the phone has it */
+enum { CAPK_AS_HELD, CAPK_UPRIGHT, CAPK_LYING };
+int   capk_orientation(capk_app *a, int how);
+
 /* HTTP (runtime/net.c): capk_http_get fetches an http:// or https:// URL on a worker thread,
    and calls fn on the main thread with the response, which is valid until fn returns. https
    goes through Android's own TLS (Java's SSLSocket, by JNI): the certificate must chain to a
@@ -560,6 +567,44 @@ int      capk_gl(capk_app *a, void (*scene)(capk_app *a, int fresh));
 /* compile a vertex and a fragment shader (GLSL ES source) and link them: the program, or 0
    after logging why not */
 unsigned capk_gl_program(const char *vertex, const char *fragment);
+
+/* video (runtime/video.c): the picture of an MP4, WebM or Matroska file and whatever else the phone
+   decodes, drawn by the GPU: for a scene of capk_gl's. A thread of its own decodes a little ahead,
+   with Android's codecs, and the pictures stay in the GPU's memory. It has no sound and no clock:
+   the sound comes from capk_decode_open with another fd of the same file, and the app says what
+   time it is. capk_video_open takes fd over and starts at ms; fn is called on the main thread:
+   - CAPK_VIDEO_READY: capk_video_about says what it is.
+   - CAPK_VIDEO_FRAME: the first picture after the opening or a seek is there, to be drawn: time to
+     start the sound, or only to draw if it is held.
+   - CAPK_VIDEO_FAILED: it does not open, or not go on. What was drawn last still draws; only
+     capk_video_close is left to do. Android takes codecs from apps in the background, so one that
+     worked is worth opening again.
+   capk_video_draw draws the picture for the time us in the box b (which may be larger than the
+   screen), and lets go of those before it: call it in scene, at each vsync while it plays. 0 if
+   there is none yet. After a seek it draws the old one until the first new one is there.
+   capk_video_seek starts at the last whole picture before ms, of which there may be one in several
+   seconds: with exact it then shows nothing until it is at ms, and else, as for a finger on a seek
+   bar, it shows what it has.
+   capk_video_still is a small picture of it, at most max pixels big, from about ms on: for a thread
+   of the app's. It takes fd over; 0, or -1. about may be NULL. */
+typedef struct capk_video capk_video;
+typedef struct {
+    char codec[32];          /* "avc" (H.264), "hevc", "x-vnd.on2.vp9", "av01" ... */
+    int w, h;                /* as it is to be seen: upright, and its pixels square */
+    int turn;                /* how far the file's pictures are turned for that */
+    int fps;                 /* 0: not known */
+    int sound;               /* 1: the file has sound too */
+    int64_t ms;              /* 0: not known */
+} capk_video_info;
+enum { CAPK_VIDEO_READY, CAPK_VIDEO_FRAME, CAPK_VIDEO_FAILED };
+typedef void capk_video_fn(capk_app *a, void *user, int what);
+capk_video *capk_video_open(capk_app *a, int fd, int64_t ms, capk_video_fn *fn, void *user);   /* NULL: no thread */
+const capk_video_info *capk_video_about(const capk_video *v);
+void capk_video_seek(capk_video *v, int64_t ms, int exact);
+int  capk_video_draw(capk_video *v, capk_box b, int64_t us);
+int  capk_video_ended(const capk_video *v);          /* 1: the last picture is the one drawn */
+void capk_video_close(capk_video *v);                /* fn is not called again; NULL is fine */
+int  capk_video_still(int fd, int64_t ms, int max, capk_canvas *img, capk_video_info *about);
 
 /* PDF (runtime/pdf.c), drawn by Android's PdfRenderer, through JNI, on a thread of its own:
    pages take from a few milliseconds to seconds. capk_pdf_open takes over fd, an open PDF file,
@@ -679,6 +724,7 @@ typedef struct {
     void (*destroy)(void);                 /* the activity is gone: free the context */
 } capk__gl_hooks;
 extern const capk__gl_hooks *capk__gl;
+extern int capk__gl_context;               /* counts the contexts: what was made in an earlier one is gone */
 
 /* supplied by the app */
 void app_init(capk_app *a);

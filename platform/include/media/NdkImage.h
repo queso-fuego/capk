@@ -7,6 +7,7 @@
    the file, its length the data length. Images are owned by their reader: AImage_delete each
    one before deleting the reader. */
 #include <stdint.h>
+#include <android/hardware_buffer.h>
 #include <media/NdkMediaError.h>
 
 typedef struct AImage AImage;
@@ -27,4 +28,8 @@ media_status_t AImage_getPlanePixelStride(const AImage *image, int planeIdx, int
 media_status_t AImage_getPlaneRowStride(const AImage *image, int planeIdx, int32_t *rowStride);
 media_status_t AImage_getPlaneData(const AImage *image, int planeIdx, uint8_t **data,
                                    int *dataLength);
+/* API 26. The buffer is the image's, and goes with it. The fence of deleteAsync, a file that the
+   image takes over, says when the GPU has read it; -1: it has. */
+media_status_t AImage_getHardwareBuffer(const AImage *image, AHardwareBuffer **buffer);
+void           AImage_deleteAsync(AImage *image, int releaseFenceFd);
 #endif

@@ -56,7 +56,7 @@ ifneq ($(filter-out $(ALL_ABIS),$(ABIS)),)
 $(error unknown ABI $(filter-out $(ALL_ABIS),$(ABIS)); known: $(ALL_ABIS))
 endif
 
-STUBLIBS := libandroid liblog libc libm libdl libaaudio libjnigraphics libz libcamera2ndk libmediandk \
+STUBLIBS := libandroid liblog libc libm libdl libnativewindow libaaudio libjnigraphics libz libcamera2ndk libmediandk \
             libEGL libGLESv3
 stubs     = $(STUBLIBS:%=$(STUBROOT)/$(1)/%.so)
 libs      = $(LIBS) -L$(STUBROOT)/$(1) $(STUBLIBS:lib%=-l%)
@@ -76,7 +76,7 @@ $(foreach a,$(ALL_ABIS),$(eval $(call stub_rule,$(a))))
 # The runtime, compiled once for all apps: runtime/*.c -> bin/obj/TOOLCHAIN-ABI-API/*.o. Flags
 # are not tracked, but a change to this file compiles it again.
 RUNTIME  := capk.c loop.c gfx.c ui.c edit.c font.c gl.c files.c audio.c sensor.c jni.c net.c \
-            image.c camera.c pdf.c qr.c decode.c
+            image.c camera.c pdf.c qr.c decode.c video.c
 objdir    = $(OBJROOT)/$(TOOLCHAIN)-$(1)-$(API)
 rtobjs    = $(RUNTIME:%.c=$(objdir)/%.o)
 define runtime_rule
