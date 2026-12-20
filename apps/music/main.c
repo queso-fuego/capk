@@ -352,7 +352,7 @@ static void follow(void)
         coming = -1;
     }
     if (!st.id) return;
-    if (st.id != now->id) {                     /* the one that was to follow is heard now */
+    if (st.next) {                              /* the one that was to follow is heard now: with REPEAT, perhaps the same */
         set_now(songs[st.id - 1], 0);
         at = place_of(now);
         LOGI("music: song %s follows", now->title);

@@ -523,6 +523,7 @@ static int wants(void) { return st.wants_next; }
 static int has_failed(void) { return st.failed; }
 static int is_lost(void) { return st.lost; }
 static int in_2(void) { return st.id == 2; }
+static int in_next(void) { return st.next; }
 static int at_100(void) { return st.about.rate && st.ms >= 100; }
 static int stream_off(void) { return !audio_on; }
 
@@ -636,6 +637,14 @@ static void test_player(void)
     player_next(song_file(3, 30000, 0), 3);
     NEED(until(wants), "no second end");
     CHECK(until(is_done), "it does not end after the repeat");
+    for (int i = 0; i < 2; i++) {
+        player_next(song_file(3, 30000, 0), 3);
+        CHECK(until(in_next) && st.id == 3 && st.ms < 600, "it is not said that the song starts again: at %lld ms", (long long)st.ms);
+        player_now(&st);
+        CHECK(!st.next, "it is said twice");
+        NEED(until(wants), "no end after the repeat");
+    }
+    CHECK(until(is_done), "it does not end after the last repeat");
     a = find(3, 29999, mark);
     CHECK(a > 0 && find(3, 0, a) == a + 1 && find(3, 29999, a + 1) == a + 30000, "the repeat has a gap");
 

@@ -236,7 +236,7 @@ void player_now(player_state *st)
     if (!nmarks) return;
     uint64_t at = GET(&played), skip = GET(&skip_to);
     if (skip > at) at = skip;
-    while (nmarks > 1 && marks[1].frame <= at) memmove(marks, marks + 1, (size_t)--nmarks * sizeof *marks);
+    for (; nmarks > 1 && marks[1].frame <= at; st->next = 1) memmove(marks, marks + 1, (size_t)--nmarks * sizeof *marks);
     const mark *m = &marks[0];
     st->id = m->id;
     st->about = m->about;

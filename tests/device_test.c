@@ -1817,6 +1817,13 @@ static void test_music(void)
     NEED(press("REPEAT") && wait_log("music: repeat ", 2000), "no REPEAT");
     for (int i = 0; i < 3 && !log_has("music: repeat one"); i++) press("REPEAT");
     CHECK(log_has("music: repeat one"), "REPEAT does not go to one song");
+    NEED(press("LIST") && press_row("capk-test flac") && button_now("PAUSE"), "the short song does not play");
+    for (int i = 1; i <= 3; i++) {                      /* it is 3 s long */
+        sh("logcat -c");
+        CHECK(wait_log(" follows", 9000), "the one song does not come round for the %d. time", i);
+    }
+    CHECK(media_state() == 3, "it does not play on with REPEAT at one song");
+    sh("logcat -c");
     for (int i = 0; i < 3 && !log_has("music: repeat off"); i++) press("REPEAT");
     NEED(press("SHUFFLE") && wait_log("music: shuffle ", 2000) && press("SHUFFLE"), "no SHUFFLE");
     CHECK(log_has("shuffle on") && log_has("shuffle off"), "SHUFFLE does not go on and off");

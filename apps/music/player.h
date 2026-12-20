@@ -9,6 +9,7 @@ typedef struct {
     int64_t ms;                         /* where in it */
     capk_decode_info about;             /* what it is; all 0 while it opens */
     int wants_next;                     /* that song is decoded to its end: player_next can go on without a gap */
+    int next;                           /* the one that player_next asked for is heard now, said once; its id may be the same */
     int done;                           /* and heard to its end, with none after it */
     int failed;                         /* a song that does not play, said once; or 0 */
     int lost;                           /* the sound goes out at another rate now: play it again from ms */
