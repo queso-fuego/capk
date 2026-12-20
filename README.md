@@ -274,7 +274,7 @@ miles. TRACKS lists the earlier ones.
 - It lists only its own files: Android hides those of other apps, and its own after it was uninstalled.
 - Not done: a hold in a track, the meters climbed, sharing one.
 
-![track](docs/track.png)
+![track](docs/gps-track.png)
 
 `apps/noise` makes noise to fall asleep to: white, pink and brown, rain, waves, a stream, wind and a fan.
 Each has a slider, so they can be mixed. The sleep timer, from 15 minutes to 8 hours, makes it ever quieter
