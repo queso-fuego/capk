@@ -177,8 +177,8 @@ static int64_t id3v2(const source *s, int64_t at, int cover, tags *t)
         int flags = version == 2 ? 0 : h[9];
         p += head;
         if (n > stop - p) break;
-        if (version == 4 && flags & 0x02) {         /* unsynchronized, perhaps after its length */
-            int skip = flags & 0x01 ? 4 : 0;
+        int skip = version == 4 && flags & 0x01 ? 4 : 0;        /* its length comes first */
+        if (version == 4 && flags & 0x02) {         /* unsynchronized */
             uint8_t *d = n > skip && n <= MAX_COVER && !(flags & 0x0c) ? copy(&in, p + skip, (size_t)(n - skip)) : NULL;
             if (d) {
                 source one = { -1, d, (int64_t)unsync(d, (size_t)(n - skip)) };
@@ -186,7 +186,6 @@ static int64_t id3v2(const source *s, int64_t at, int cover, tags *t)
                 free(d);
             }
         } else if (!(flags & (version == 4 ? 0x0c : 0xc0))) {       /* not compressed or encrypted */
-            int skip = version == 4 && flags & 0x01 ? 4 : 0;
             id3_frame(&in, name, p + skip, n - skip, cover, t);
         }
         p += n;

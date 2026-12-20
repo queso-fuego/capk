@@ -25,8 +25,6 @@
 #include <time.h>
 #include <unistd.h>
 
-#define PUT(p, v) __atomic_store_n(p, v, __ATOMIC_RELEASE)
-#define GET(p) __atomic_load_n(p, __ATOMIC_ACQUIRE)
 #define AHEAD 4                         /* pictures decoded before their time */
 #define GIVE_UP 5000000000              /* ns that a codec may take for nothing */
 

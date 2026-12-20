@@ -821,6 +821,14 @@ static jobject intent_for(jrun *r, jobject ctx, const char *action, const char *
     return r->ok ? in : NULL;
 }
 
+/* get: getActivity, getService or getBroadcast */
+static jobject pending(jrun *r, jobject ctx, const char *get, int code, jobject intent)
+{
+    return jstatic(r, "android/app/PendingIntent", get,
+                   "(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;",
+                   ctx, (jint)code, intent, (jint)PI_FLAGS).l;
+}
+
 /* a PendingIntent that opens the app as its launcher icon does: its task comes to the front,
    or the app starts */
 static jobject open_app(jrun *r, jobject ctx)
@@ -831,18 +839,18 @@ static jobject open_app(jrun *r, jobject ctx)
     /* NEW_TASK | CLEAR_TOP | SINGLE_TOP: the app's activity comes back, however its task began
        (from the launcher or not); only a closed app gets a new one */
     jcall(r, in, "setFlags", "(I)Landroid/content/Intent;", (jint)(0x10000000 | 0x04000000 | 0x20000000));
-    return jstatic(r, "android/app/PendingIntent", "getActivity",
-                   "(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;",
-                   ctx, (jint)0, in, (jint)PI_FLAGS).l;
+    return pending(r, ctx, "getActivity", 0, in);
 }
 
 /* the two channels: one for what runs, and one that rings like an alarm. The first has the
    default importance but no sound or vibration: a low importance would make its notifications
    "silent", which the lock screen may hide. (A channel's importance is fixed when it is first
    made, hence the id capk.running, not the earlier capk.status.) Its settings are wishes: one
-   that fails is logged, and the channel is made all the same. */
+   that fails is logged, and the channel is made all the same. Once in a process is enough. */
 static void channel(jrun *r, jobject nm, int alert)
 {
+    static int made[2];
+    if (made[alert != 0]) return;
     jobject ch = jnew(r, "android/app/NotificationChannel",
                       "(Ljava/lang/String;Ljava/lang/CharSequence;I)V",
                       jtext(r, alert ? "capk.alert" : "capk.running"),
@@ -872,6 +880,7 @@ static void channel(jrun *r, jobject nm, int alert)
     o = run(r->env);
     jcall(&o, ch, "setLockscreenVisibility", "(I)V", (jint)1);    /* VISIBILITY_PUBLIC */
     jcall(r, nm, "createNotificationChannel", "(Landroid/app/NotificationChannel;)V", ch);
+    made[alert != 0] = r->ok;
 }
 
 /* a canvas as a Bitmap */
@@ -897,8 +906,8 @@ static jobject bitmap_of(jrun *r, const capk_canvas *c)
                    arr, (jint)c->w, (jint)c->h, config).l;
 }
 
-/* the small icon: the app's canvas (only its alpha counts), or the launcher icon */
-static jobject small_icon(jrun *r, jobject ctx, const capk_canvas *c)
+/* a canvas as an Icon (of a notification's small one only the alpha counts); NULL: the launcher icon */
+static jobject icon_of(jrun *r, jobject ctx, const capk_canvas *c)
 {
     const char *icon = "android/graphics/drawable/Icon";
     if (c) return jstatic(r, icon, "createWithBitmap", "(Landroid/graphics/Bitmap;)Landroid/graphics/drawable/Icon;",
@@ -912,11 +921,9 @@ static jobject small_icon(jrun *r, jobject ctx, const capk_canvas *c)
 /* a CLOCK_BOOTTIME time as wall-clock milliseconds, which notifications take */
 static jlong wall_ms(int64_t boot)
 {
-    struct timespec b, w;
-    clock_gettime(CLOCK_BOOTTIME, &b);
+    struct timespec w;
     clock_gettime(CLOCK_REALTIME, &w);
-    int64_t now_boot = (int64_t)b.tv_sec * 1000000000 + b.tv_nsec;
-    return (jlong)((int64_t)w.tv_sec * 1000 + w.tv_nsec / 1000000 + (boot - now_boot) / 1000000);
+    return (jlong)((int64_t)w.tv_sec * 1000 + w.tv_nsec / 1000000 + (boot - capk_boot_ns()) / 1000000);
 }
 
 /* the Notification that n describes, its channel made */
@@ -925,7 +932,7 @@ static jobject notice(jrun *r, jobject ctx, const capk_notice *n)
     jobject nm = service(r, ctx, "notification");
     jstring title = jtext(r, n->title ? n->title : "");
     jstring text = n->text ? jtext(r, n->text) : NULL;
-    jobject icon = small_icon(r, ctx, n->icon), open = open_app(r, ctx);
+    jobject icon = icon_of(r, ctx, n->icon), open = open_app(r, ctx);
     channel(r, nm, n->alert);
     jobject b = jnew(r, "android/app/Notification$Builder",
                      "(Landroid/content/Context;Ljava/lang/String;)V",
@@ -1030,12 +1037,38 @@ static jobject own_object(jrun *r, jobject ctx, const char *name)
     return failed(r, name) ? NULL : o;
 }
 
+/* the processor stays awake with the screen off, as long as *lock is there */
+static void stay_awake(jrun *r, jobject ctx, jobject *lock, int on, const char *tag)
+{
+    if (on && !*lock) {
+        *lock = keep(r, jcall(r, service(r, ctx, "power"), "newWakeLock",
+                              "(ILjava/lang/String;)Landroid/os/PowerManager$WakeLock;",
+                              (jint)1, jtext(r, tag)).l);                       /* PARTIAL_WAKE_LOCK */
+        jcall(r, *lock, "acquire", "()V");
+    } else if (!on && *lock) {
+        jcall(r, *lock, "release", "()V");
+        drop(r->env, lock);
+    }
+}
+
+/* 0: refused, as it is if the app is in the background */
+static int start_service(jrun *r, jobject ctx, const char *name)
+{
+    jcall(r, ctx, "startForegroundService", "(Landroid/content/Intent;)Landroid/content/ComponentName;",
+          intent_for(r, ctx, NULL, name));
+    return r->ok;
+}
+static void end_service(jrun *r, jobject *service)
+{
+    jcall(r, *service, "stopForeground", "(I)V", (jint)1);                      /* STOP_FOREGROUND_REMOVE */
+    jcall(r, *service, "stopSelf", "()V");
+    drop(r->env, service);
+}
+
 /* what a button of the notification sends: the service gets it in onStartCommand */
 static jobject media_intent(jrun *r, jobject ctx, const char *action)
 {
-    return jstatic(r, "android/app/PendingIntent", "getService",
-                   "(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;",
-                   ctx, (jint)0, intent_for(r, ctx, action, PLAY_SERVICE), (jint)PI_FLAGS).l;
+    return pending(r, ctx, "getService", 0, intent_for(r, ctx, action, PLAY_SERVICE));
 }
 
 /* The notification. From Android 13 on its buttons are the session's actions, and those here are
@@ -1047,7 +1080,7 @@ static jobject media_note(jrun *r, jobject ctx)
     jobject b = jnew(r, "android/app/Notification$Builder", "(Landroid/content/Context;Ljava/lang/String;)V",
                      ctx, jtext(r, "capk.running"));
 #define B(name, sig, ...) jcall(r, b, name, "(" sig ")Landroid/app/Notification$Builder;", __VA_ARGS__)
-    B("setSmallIcon", "Landroid/graphics/drawable/Icon;", media.icon ? media.icon : small_icon(r, ctx, NULL));
+    B("setSmallIcon", "Landroid/graphics/drawable/Icon;", media.icon ? media.icon : icon_of(r, ctx, NULL));
     B("setContentTitle", "Ljava/lang/CharSequence;", jtext(r, media.title ? media.title : ""));
     B("setContentText", "Ljava/lang/CharSequence;", jtext(r, media.artist ? media.artist : ""));
     B("setContentIntent", "Landroid/app/PendingIntent;", open_app(r, ctx));
@@ -1112,15 +1145,7 @@ static int media_open(jrun *r, jobject ctx)
    unplugged headphones hold it */
 static void media_awake(jrun *r, jobject ctx, int on)
 {
-    if (on && !media.lock) {
-        media.lock = keep(r, jcall(r, service(r, ctx, "power"), "newWakeLock",
-                                   "(ILjava/lang/String;)Landroid/os/PowerManager$WakeLock;",
-                                   (jint)1, jtext(r, "capk:media")).l);         /* PARTIAL_WAKE_LOCK */
-        jcall(r, media.lock, "acquire", "()V");
-    } else if (!on && media.lock) {
-        jcall(r, media.lock, "release", "()V");
-        drop(r->env, &media.lock);
-    }
+    stay_awake(r, ctx, &media.lock, on, "capk:media");
     if (on && !media.noisy) {
         media.noisy = keep(r, own_object(r, ctx, "capk.Noisy"));
         jobject f = jnew(r, "android/content/IntentFilter", "(Ljava/lang/String;)V",
@@ -1132,13 +1157,6 @@ static void media_awake(jrun *r, jobject ctx, int on)
         jcall(r, ctx, "unregisterReceiver", "(Landroid/content/BroadcastReceiver;)V", media.noisy);
         drop(r->env, &media.noisy);
     }
-}
-
-static void end_service(jrun *r)
-{
-    jcall(r, media.service, "stopForeground", "(I)V", (jint)1);                 /* STOP_FOREGROUND_REMOVE */
-    jcall(r, media.service, "stopSelf", "()V");
-    drop(r->env, &media.service);
 }
 
 static void media_quiet(int on)
@@ -1175,7 +1193,7 @@ void capk_media_song(capk_app *a, const capk_song *s)
     drop(env, &media.song);                     /* kept also for a session that starts later */
     media.song = keep(&r, jcall(&r, b, "build", "()Landroid/media/MediaMetadata;").l);
     drop(env, &media.icon);
-    media.icon = keep(&r, small_icon(&r, ctx, s->icon));
+    media.icon = keep(&r, icon_of(&r, ctx, s->icon));
     free(media.title);
     free(media.artist);
     media.title = s->title ? strdup(s->title) : NULL;
@@ -1200,12 +1218,7 @@ int capk_media(capk_app *a, int playing, int64_t ms, capk_media_fn *fn)
     media.fn = fn;
     int ok = !media_open(&r, ctx);
     if (ok && playing && !was && !focus(&r, ctx, media.keys, 1)) { LOGI("media: no audio focus"); ok = 0; }
-    if (ok && playing && !media.service && !media.asked) {
-        /* refused if the app is in the background */
-        jcall(&r, ctx, "startForegroundService", "(Landroid/content/Intent;)Landroid/content/ComponentName;",
-              intent_for(&r, ctx, NULL, PLAY_SERVICE));
-        media.asked = ok = r.ok;
-    }
+    if (ok && playing && !media.service && !media.asked) media.asked = ok = start_service(&r, ctx, PLAY_SERVICE);
     if (!ok) playing = 0;
     r = run(env);                                       /* the rest also after a failure */
     media.playing = playing;
@@ -1248,7 +1261,7 @@ void capk_media_stop(capk_app *a)
     jcall(&r, media.session, "release", "()V");
     drop(env, &media.session);
     drop(env, &media.keys);
-    if (media.service) end_service(&r);         /* else it stops when it comes */
+    if (media.service) end_service(&r, &media.service);         /* else it stops when it comes */
     end(env);
 }
 
@@ -1282,7 +1295,7 @@ void capk__media_service(void *jnienv, void *service_object, void *intent)
     show_note(&r, service_object);
     if (!media.session) {                               /* it was over before this came */
         r = run(env);
-        end_service(&r);
+        end_service(&r, &media.service);
         return;
     }
     jstring js = intent ? jcall(&r, intent, "getAction", "()Ljava/lang/String;").l : NULL;
@@ -1395,17 +1408,9 @@ int capk_location_status(int *seen, int *used)
     return !here.place ? -1 : here.on;
 }
 
-/* the service in the foreground, with the notice */
-static void follow_shown(jrun *r)
-{
-    jcall(r, here.service, "startForeground", "(ILandroid/app/Notification;I)V", (jint)FOLLOW_NOTE, here.note,
-          (jint)8);                                     /* FOREGROUND_SERVICE_TYPE_LOCATION */
-}
 static void follow_over(jrun *r)
 {
-    jcall(r, here.service, "stopForeground", "(I)V", (jint)1);                  /* STOP_FOREGROUND_REMOVE */
-    jcall(r, here.service, "stopSelf", "()V");
-    drop(r->env, &here.service);
+    end_service(r, &here.service);
     drop(r->env, &here.note);
 }
 
@@ -1425,10 +1430,7 @@ int capk_location_background(capk_app *a, const capk_notice *n)
         if (ok && here.service) {
             jcall(&r, service(&r, ctx, "notification"), "notify", "(ILandroid/app/Notification;)V", (jint)FOLLOW_NOTE, note);
         } else if (ok && !here.asked) {
-            /* refused if the app is in the background */
-            jcall(&r, ctx, "startForegroundService", "(Landroid/content/Intent;)Landroid/content/ComponentName;",
-                  intent_for(&r, ctx, NULL, FOLLOW_SERVICE));
-            here.asked = ok = r.ok;
+            here.asked = ok = start_service(&r, ctx, FOLLOW_SERVICE);
         }
         here.behind = ok || was;
     } else {
@@ -1436,15 +1438,7 @@ int capk_location_background(capk_app *a, const capk_notice *n)
         if (here.service) follow_over(&r);              /* else it stops when it comes */
     }
     r = run(env);
-    if (here.behind && !here.lock) {                    /* the processor stays awake with the screen off */
-        here.lock = keep(&r, jcall(&r, service(&r, ctx, "power"), "newWakeLock",
-                                   "(ILjava/lang/String;)Landroid/os/PowerManager$WakeLock;",
-                                   (jint)1, jtext(&r, "capk:location")).l);     /* PARTIAL_WAKE_LOCK */
-        jcall(&r, here.lock, "acquire", "()V");
-    } else if (!here.behind && here.lock) {
-        jcall(&r, here.lock, "release", "()V");
-        drop(env, &here.lock);
-    }
+    stay_awake(&r, ctx, &here.lock, here.behind, "capk:location");
     end(env);
     if (was != here.behind) LOGI("location: %s", here.behind ? "also in the background" : "only on the screen");
     location_apply();
@@ -1458,7 +1452,8 @@ void capk__location_service(void *jnienv, void *service_object)
     if (!here.service) here.service = J(NewGlobalRef, service_object);
     here.asked = 0;
     if (!here.note) return;                             /* a second start of one that is over */
-    follow_shown(&r);
+    jcall(&r, here.service, "startForeground", "(ILandroid/app/Notification;I)V", (jint)FOLLOW_NOTE, here.note,
+          (jint)8);                                     /* FOREGROUND_SERVICE_TYPE_LOCATION */
     if (!here.behind) { r = run(env); follow_over(&r); }        /* it was over before this came */
 }
 
@@ -1539,10 +1534,7 @@ int capk_wake_at(capk_app *a, int64_t when)
     if (!env) return -1;
     jrun r = run(env);
     jobject am = service(&r, ctx, "alarm");
-    jobject in = intent_for(&r, ctx, NULL, WAKE_RECEIVER);
-    jobject pi = jstatic(&r, "android/app/PendingIntent", "getBroadcast",
-        "(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;",
-        ctx, (jint)0, in, (jint)PI_FLAGS).l;
+    jobject pi = pending(&r, ctx, "getBroadcast", 0, intent_for(&r, ctx, NULL, WAKE_RECEIVER));
     if (!pi) r.ok = 0;
     if (!when) {
         jcall(&r, am, "cancel", "(Landroid/app/PendingIntent;)V", pi);
@@ -1632,20 +1624,14 @@ static int widget_sizes(jrun *r, jobject wm, jint id, float dots, float s[WIDGET
     return s[0][0] >= 1 && s[0][1] >= 1;
 }
 
-static jint layout_id(jrun *r, jobject ctx, const char *name)
-{
-    jobject res = jcall(r, ctx, "getResources", "()Landroid/content/res/Resources;").l;
-    jint id = jcall(r, res, "getIdentifier", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I",
-                    jtext(r, name), jtext(r, "layout"), jcall(r, ctx, "getPackageName", "()Ljava/lang/String;").l).i;
-    if (!id && r->ok) { LOGE("widget: no layout in the APK: WIDGET := 1 is missing"); r->ok = 0; }
-    return id;
-}
-
 static jobject remote_views(jrun *r, jobject ctx, const char *layout)
 {
-    jint id = layout_id(r, ctx, layout);
-    return jnew(r, "android/widget/RemoteViews", "(Ljava/lang/String;I)V",
-                jcall(r, ctx, "getPackageName", "()Ljava/lang/String;").l, id);
+    jobject res = jcall(r, ctx, "getResources", "()Landroid/content/res/Resources;").l;
+    jobject pkg = jcall(r, ctx, "getPackageName", "()Ljava/lang/String;").l;
+    jint id = jcall(r, res, "getIdentifier", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I",
+                    jtext(r, layout), jtext(r, "layout"), pkg).i;
+    if (!id && r->ok) { LOGE("widget: no layout in the APK: WIDGET := 1 is missing"); r->ok = 0; }
+    return jnew(r, "android/widget/RemoteViews", "(Ljava/lang/String;I)V", pkg, id);
 }
 
 /* one place to tap: a view of its own, laid over the picture, whose tap is sent to the receiver */
@@ -1662,10 +1648,8 @@ static jobject tap_view(jrun *r, jobject ctx, const capk__tap *t, float dots)
     jcall(r, in, "setFlags", "(I)Landroid/content/Intent;", (jint)0x10000000);      /* FLAG_RECEIVER_FOREGROUND */
     jcall(r, in, "putExtra", "(Ljava/lang/String;I)Landroid/content/Intent;", jtext(r, "what"), (jint)t->what);
     /* the request code keeps the places' intents apart: extras do not count */
-    jobject pi = jstatic(r, "android/app/PendingIntent", "getBroadcast",
-        "(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;",
-        ctx, (jint)t->what, in, (jint)PI_FLAGS).l;
-    jcall(r, v, "setOnClickPendingIntent", "(ILandroid/app/PendingIntent;)V", b, pi);
+    jcall(r, v, "setOnClickPendingIntent", "(ILandroid/app/PendingIntent;)V", b,
+          pending(r, ctx, "getBroadcast", t->what, in));
     return v;
 }
 
@@ -1678,9 +1662,7 @@ static jobject widget_views(jrun *r, jobject ctx, capk_app *a, capk__widget_draw
     int from = a->theme == CAPK_DARK, to = a->theme != CAPK_LIGHT;
     for (int dark = from; dark <= to; dark++) {
         if (draw(a, size[0], size[1], dpi, dark, &p)) { r->ok = 0; return NULL; }
-        jobject bitmap = bitmap_of(r, &p.c);
-        icon[dark] = jstatic(r, "android/graphics/drawable/Icon", "createWithBitmap",
-                             "(Landroid/graphics/Bitmap;)Landroid/graphics/drawable/Icon;", bitmap).l;
+        icon[dark] = icon_of(r, ctx, &p.c);
     }
     jobject v = remote_views(r, ctx, "widget");
     if (from < to)

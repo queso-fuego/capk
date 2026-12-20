@@ -361,7 +361,7 @@ enum { BACK10, PLAY, ON10, KEYS };
 typedef struct {
     capk_box bar, theme, allow, tabs, rows;                 /* the list */
     int across, cell_w, cell_h, pic_h, gap, x0;
-    capk_box top, back, low, seek, track, fill, turn, keys; /* the player; track: the line in seek */
+    capk_box back, low, seek, track, fill, turn, keys; /* the player; track: the line in seek */
 } layout;
 
 static layout lay(capk_app *a)
@@ -384,7 +384,6 @@ static layout lay(capk_app *a)
     L.x0 = S.x + m;
 
     int kh = capk_dp(a, 40), s = capk_dp(a, 8), u = capk_dp(a, 72);
-    L.top = (capk_box){ 0, 0, a->width, S.y + bh };
     L.back = (capk_box){ S.x + s, S.y + s, capk_dp(a, 72), kh };
     L.turn = (capk_box){ S.x + S.w - s - capk_dp(a, 72), low - s - kh, capk_dp(a, 72), kh };
     L.fill = (capk_box){ L.turn.x - s - capk_dp(a, 72), L.turn.y, capk_dp(a, 72), kh };
@@ -415,12 +414,10 @@ static const char *kind_text(const capk_video_info *f)
 static void draw_cell(capk_canvas *c, capk_app *a, const layout *L, int i, const palette *p)
 {
     clip *v = list[i];
-    capk_box b = cell(L, i), S = capk_safe(a), seen = b;
+    capk_box b = cell(L, i), seen = capk_cross(capk_cross(b, L->rows), capk_safe(a));
     int d = capk_dp(a, 4), px = px_small(a);
     char t[80], len[16];
-    if (seen.y < L->rows.y) { seen.h -= L->rows.y - seen.y; seen.y = L->rows.y; }
-    if (seen.y + seen.h > S.y + S.h) seen.h = S.y + S.h - seen.y;
-    if (seen.h > 0) capk_button(c, seen, 1, p->bg, p->bg, v->name);         /* a button, to the tests */
+    if (seen.h) capk_button(c, seen, 1, p->bg, p->bg, v->name);         /* a button, to the tests */
     clips_show(v, L->cell_w);
     capk_rect(c, b.x, b.y, b.w, L->pic_h, p->bar);
     if (v->still.px) {
@@ -497,7 +494,7 @@ static void draw_buttons(capk_canvas *c, capk_app *a)
     int px = capk_dp(a, 16), m = capk_dp(a, 12), x = L.back.x + L.back.w + m;
     drawn_ms = pos / 1000;
     if (!shown) return;
-    capk_rect(c, L.top.x, L.top.y, L.top.w, L.top.h, SHADE);
+    capk_rect(c, L.bar.x, L.bar.y, L.bar.w, L.bar.h, SHADE);
     capk_rect(c, L.low.x, L.low.y, L.low.w, L.low.h, SHADE);
     uint32_t key = RGB(52, 60, 64);
     capk_button_fit(c, a, L.back, scale(a), key, WHITE, "LIST");
@@ -578,7 +575,7 @@ static int press_player(capk_app *a, const layout *L, float x, float y)
     } else {
         int i = 0;
         while (i < KEYS && !capk_inside(capk_cell(L->keys, i, KEYS, capk_dp(a, 8)), x, y)) i++;
-        if (i == KEYS) return capk_inside(L->top, x, y) || capk_inside(L->low, x, y);
+        if (i == KEYS) return capk_inside(L->bar, x, y) || capk_inside(L->low, x, y);
         if (i == PLAY) toggle(); else jump(i == BACK10 ? -10000 : 10000);
     }
     return 1;

@@ -1,11 +1,9 @@
 /* maze's sounds: see sounds.h. Wood that is knocked on and bells are a few sines that die away, each
  * at its own speed; rolling is noise, deeper and quieter the slower it is. */
 #include "sounds.h"
+#include "capk.h"
 #include <math.h>
 #include <stdint.h>
-
-#define PUT(p, v) __atomic_store_n(p, v, __ATOMIC_RELEASE)
-#define GET(p) __atomic_load_n(p, __ATOMIC_ACQUIRE)
 
 /* from the main thread: what to play, in a ring, and numbers in thousandths */
 #define RING 16u

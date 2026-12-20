@@ -11,12 +11,14 @@
 #include <time.h>
 #include <unistd.h>
 
-int64_t capk_now_ns(void)
+static int64_t clock_ns(clockid_t id)
 {
     struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
+    clock_gettime(id, &t);
     return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
 }
+int64_t capk_now_ns(void) { return clock_ns(CLOCK_MONOTONIC); }
+int64_t capk_boot_ns(void) { return clock_ns(CLOCK_BOOTTIME); }
 
 /* ------------------------------------------------------------------ threads */
 

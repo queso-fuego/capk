@@ -51,8 +51,10 @@ void capk_scroll_move(capk_app *a, capk_scroll *s, float *y, int most)
         if (fabsf(s->fling) < (float)capk_dp(a, 30)) { s->fling = 0; capk_animate(a, 0); }
         else capk_redraw(a);                    /* with capk_gl, capk_animate alone does not call app_draw */
     }
-    if (*y > (float)most) *y = (float)most;
-    if (*y < 0) *y = 0;
+    float to = *y > (float)most ? (float)most : *y;
+    if (to < 0) to = 0;
+    if (to != *y && s->fling != 0) { s->fling = 0; capk_animate(a, 0); }        /* at the end nothing moves any more */
+    *y = to;
 }
 
 void capk_scroll_bar(capk_canvas *c, const capk_app *a, float y, int all, capk_box view, uint32_t color)

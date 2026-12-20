@@ -149,12 +149,12 @@ static void make_queue(void)
 }
 
 /* the place to go on to from at, by 1 or -1, past those that do not play; -1: none */
-static int step_from(int from, int by, int wrap)
+static int step(int by)
 {
-    for (int k = 0, i = from; k < nqueue; k++) {
+    for (int k = 0, i = at; k < nqueue; k++) {
         i += by;
         if (i < 0 || i >= nqueue) {
-            if (!wrap) return -1;
+            if (state.repeat != ALL) return -1;
             i = by > 0 ? 0 : nqueue - 1;
         }
         if (!queue[i]->bad && queue[i]->here) return i;
@@ -293,7 +293,7 @@ static void skip(int by)
     if (!now) return;
     if (by < 0 && now_ms > 3000) { seek(0); return; }
     failures = 0;
-    int i = step_from(at, by, state.repeat == ALL);
+    int i = step(by);
     if (i < 0) { if (by < 0) seek(0); return; }
     at = i;
     start(queue[i], 0, playing);
@@ -343,7 +343,7 @@ static void follow(void)
         song *s = songs[st.failed - 1];
         failed(s);
         if (!st.id) {                           /* it is not going on from another */
-            int i = failures < 20 ? step_from(at, 1, state.repeat == ALL) : -1;
+            int i = failures < 20 ? step(1) : -1;
             if (i < 0 || s != now || !playing) { player_stop(); loaded = 0; now_ms = 0; run(0); return; }
             at = i;
             start(queue[i], 0, 1);
@@ -368,8 +368,8 @@ static void follow(void)
     if (about.ms) length = about.ms;
     if (st.lost) { LOGI("music: the sound's rate changed"); start(now, now_ms, 1); return; }
     if (st.wants_next && coming < 0) {
-        int i = state.repeat == ONE && !now->bad ? at : step_from(at, 1, state.repeat == ALL);
-        song *s = i >= 0 ? queue[i] : state.repeat == ONE && !now->bad ? now : NULL;
+        int again = state.repeat == ONE && !now->bad, i = again ? at : step(1);
+        song *s = again ? now : i >= 0 ? queue[i] : NULL;
         int fd = s ? open_song(s) : -1;
         if (fd >= 0) { coming = i; player_next(fd, s->id); return; }
         if (s && s != now) { failed(s); return; }       /* the next tick tries the one after it */
@@ -566,9 +566,9 @@ static void below_text(char *d, size_t n, const song *s, int album_first)      /
     snprintf(d, n, "%s%s%s", x, *x && *y ? "  \302\267  " : "", y);             /* a middle dot */
 }
 
-static void text_at(capk_canvas *c, capk_font *f, int px, int x, int y, int w, uint32_t color, const char *s, int center)
+static void text_middle(capk_canvas *c, capk_font *f, int px, int x, int y, int w, uint32_t color, const char *s)
 {
-    int tw = center ? capk_font_width(f, px, s) : w;
+    int tw = capk_font_width(f, px, s);
     capk_font_cut(c, f, tw < w ? x + (w - tw) / 2 : x, y, w, px, color, s);
 }
 
@@ -582,10 +582,8 @@ static void draw_rows(capk_canvas *c, capk_app *a, const layout *L, const palett
         const song *s = list[i];
         int y = L->rows.y + i * rh - (int)kept.y, ty = y + (rh - bl - sl) / 2;
         if (y >= L->rows.y + L->rows.h) break;
-        capk_box seen = { x, y < L->rows.y ? L->rows.y : y, w, 0 };     /* a button, to the tests */
-        seen.h = (y + rh < L->rows.y + L->rows.h ? y + rh : L->rows.y + L->rows.h) - seen.y;
-        if (seen.y + seen.h > S.y + S.h) seen.h = S.y + S.h - seen.y;
-        if (seen.h > 0) capk_button(c, seen, 1, p->bg, p->bg, s->title);
+        capk_box seen = capk_cross(capk_cross((capk_box){ x, y, w, rh }, L->rows), S);  /* a button, to the tests */
+        if (seen.h) capk_button(c, seen, 1, p->bg, p->bg, s->title);
         int lw = 0;
         if (s->ms) {
             clock_text(len, sizeof len, s->ms);
@@ -701,10 +699,10 @@ static void draw_player(capk_canvas *c, capk_app *a, const palette *p)
 
     int big = capk_dp(a, 21), small = capk_dp(a, 15), y = L.name.y + capk_dp(a, 4);
     char text[600], t[16];
-    text_at(c, bold, big, L.name.x, y, L.name.w, p->ink, now->title, 1);
+    text_middle(c, bold, big, L.name.x, y, L.name.w, p->ink, now->title);
     y += capk_font_line(bold, big);
     below_text(text, sizeof text, now, 0);
-    if (*text) text_at(c, font, small, L.name.x, y, L.name.w, p->dim, text, 1);
+    if (*text) text_middle(c, font, small, L.name.x, y, L.name.w, p->dim, text);
 
     /* the spectrum */
     int cell = capk_dp(a, 8), n = L.bars.w / cell;
@@ -730,7 +728,7 @@ static void draw_player(capk_canvas *c, capk_app *a, const palette *p)
     }
     if (about.rate && L.track.w > capk_dp(a, 220)) {
         snprintf(text, sizeof text, "%s  %g kHz  %d kbps", kind_text(), about.rate / 1000.0, about.kbps);
-        text_at(c, font, px_small(a), L.track.x, ty, L.track.w, p->dim, text, 1);
+        text_middle(c, font, px_small(a), L.track.x, ty, L.track.w, p->dim, text);
     }
     for (int i = 0; i < KEYS; i++) key_button(c, a, capk_cell(L.keys, i, KEYS, 0), i, p);
 }

@@ -42,8 +42,6 @@ static capk_timer tick, closing;
 
 /* from the main thread to the audio thread */
 static struct { int32_t level[SOUNDS], on, quiet; int64_t ends; } ctl;     /* level: of 1000 */
-#define PUT(p, v) __atomic_store_n(p, v, __ATOMIC_RELEASE)
-#define GET(p) __atomic_load_n(p, __ATOMIC_ACQUIRE)
 
 static sounds made;                     /* the audio thread's */
 

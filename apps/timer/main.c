@@ -73,12 +73,7 @@ static const int note_id[NCD] = { N_TIMER, N_ALARM };
 static void fmt(char *out, size_t size, int64_t ns, int cs);
 static void alarm_next(void);
 
-static int64_t now(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_BOOTTIME, &ts);
-    return ts.tv_sec * SEC + ts.tv_nsec;
-}
+static int64_t now(void) { return capk_boot_ns(); }
 
 static int64_t wall(void)
 {
@@ -110,8 +105,6 @@ static void clock_text(char *out, size_t size, int64_t at)
 /* ------------------------------------------------------------------ the ring */
 
 static int32_t beeping;                 /* shared with the audio thread */
-#define PUT(p, v) __atomic_store_n(p, v, __ATOMIC_RELEASE)
-#define GET(p) __atomic_load_n(p, __ATOMIC_ACQUIRE)
 
 /* three short beeps a second, 880 Hz, with 5 ms ramps so they do not click */
 static void fill(void *user, float *out, int frames, int channels, int rate)

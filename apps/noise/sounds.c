@@ -31,11 +31,11 @@ static float any(sounds *s) { return (float)(next(s) >> 40) * 0x1p-24f; }       
 static float between(sounds *s, float lo, float hi) { return lo + (hi - lo) * any(s); }
 /* white noise of RMS 1 at 48 kHz, independent left and right. A higher rate spreads it over more frequencies:
    it is louder by as much, so that those heard stay as loud */
-static void white(sounds *s, float *l, float *r)
+static void white(sounds *s, float y[2])
 {
     uint64_t x = next(s);
-    *l = (float)(int32_t)(x >> 32) * s->unit;
-    *r = (float)(int32_t)x * s->unit;
+    y[0] = (float)(int32_t)(x >> 32) * s->unit;
+    y[1] = (float)(int32_t)x * s->unit;
 }
 
 /* ------------------------------------------------------------------ filters */
@@ -119,14 +119,14 @@ typedef float frame[2];
 
 static void play_white(sounds *s, frame *out, int n)
 {
-    for (int i = 0; i < n; i++) white(s, &out[i][0], &out[i][1]);
+    for (int i = 0; i < n; i++) white(s, out[i]);
 }
 
 static void play_pink(sounds *s, frame *out, int n)
 {
     for (int i = 0; i < n; i++) {
         float x[2];
-        white(s, &x[0], &x[1]);
+        white(s, x);
         for (int c = 0; c < 2; c++) out[i][c] = pink(s, s->pink_x[c], s->pink_y[c], x[c]);
     }
 }
@@ -137,7 +137,7 @@ static void play_brown(sounds *s, frame *out, int n)
     float k = step(s, 30);
     for (int i = 0; i < n; i++) {
         float x[2];
-        white(s, &x[0], &x[1]);
+        white(s, x);
         for (int c = 0; c < 2; c++) {
             float *b = s->brown[c];
             out[i][c] = high(&b[2], high(&b[1], low(&b[0], x[c], k), k), k);
@@ -153,7 +153,7 @@ static void play_rain(sounds *s, frame *out, int n)
     float lo = step(s, 900), hi = step(s, 6500), deep = step(s, 350), amp = 1 + s->shower;
     for (int i = 0; i < n; i++) {
         float x[2];
-        white(s, &x[0], &x[1]);
+        white(s, x);
         for (int c = 0; c < 2; c++) {
             float *b = s->rain[c], y = low(&b[1], low(&b[0], x[c], hi), hi);
             out[i][c] = amp * (high(&b[2], y, lo) + 0.9f * low(&s->rain_low[c], x[c], deep));
@@ -172,33 +172,34 @@ static void play_waves(sounds *s, frame *out, int n)
 {
     float far = step(s, 160), sub = step(s, 40);
     for (int w = 0; w < 2; w++) {
-        if (s->wave[w].secs == 0 || s->wave[w].t >= s->wave[w].secs) {
+        swell *v = &s->wave[w];
+        if (v->secs == 0 || v->t >= v->secs) {
             /* the second starts half way through the first */
-            s->wave[w].t = s->wave[w].secs == 0 ? (float)w * 5.5f : 0;
-            s->wave[w].secs = between(s, 9, 14);
-            s->wave[w].size = between(s, 0.55f, 1);
-            s->wave[w].pan = between(s, 0.25f, 0.75f);
+            v->t = v->secs == 0 ? (float)w * 5.5f : 0;
+            v->secs = between(s, 9, 14);
+            v->size = between(s, 0.55f, 1);
+            v->pan = between(s, 0.25f, 0.75f);
         }
-        float u = s->wave[w].t / s->wave[w].secs, e;
+        float u = v->t / v->secs, e;
         if (u < 0.35f) { e = u / 0.35f; e = e * e * (3 - 2 * e); e *= e; }
         else { e = 1 - (u - 0.35f) / 0.65f; e = e * e; }
-        s->wave[w].t += (float)n / (float)s->rate;
-        e *= s->wave[w].size;
-        float k = step(s, 260 * powf(2, 4.4f * e)), from = s->wave[w].env, by = (e - from) / (float)n;
-        float side[2] = { sqrtf(2 * (1 - s->wave[w].pan)), sqrtf(2 * s->wave[w].pan) };
-        s->wave[w].env = e;
+        v->t += (float)n / (float)s->rate;
+        e *= v->size;
+        float k = step(s, 260 * powf(2, 4.4f * e)), from = v->env, by = (e - from) / (float)n;
+        float side[2] = { sqrtf(2 * (1 - v->pan)), sqrtf(2 * v->pan) };
+        v->env = e;
         for (int i = 0; i < n; i++) {
             float x[2], g = from + by * (float)i;
-            white(s, &x[0], &x[1]);
+            white(s, x);
             for (int c = 0; c < 2; c++) {
-                float *b = s->wave[w].low[c];
+                float *b = v->low[c];
                 out[i][c] += side[c] * g * low(&b[1], low(&b[0], x[c], k), k);
             }
         }
     }
     for (int i = 0; i < n; i++) {
         float x[2];
-        white(s, &x[0], &x[1]);
+        white(s, x);
         for (int c = 0; c < 2; c++) out[i][c] += 0.5f * high(&s->surf[c][1], low(&s->surf[c][0], x[c], far), sub);
     }
 }
@@ -210,7 +211,7 @@ static void play_stream(sounds *s, frame *out, int n)
     float hi = step(s, 1500), lo = step(s, 350);
     for (int i = 0; i < n; i++) {
         float x[2];
-        white(s, &x[0], &x[1]);
+        white(s, x);
         for (int c = 0; c < 2; c++) out[i][c] = 0.5f * high(&s->brook[c][1], low(&s->brook[c][0], x[c], hi), lo);
     }
     for (int i = 0; i < 2; i++) {
@@ -238,7 +239,7 @@ static void play_wind(sounds *s, frame *out, int n)
     float a = s->wind_amp, b = s->whistle_amp, da = (amp - a) / (float)n, db = (w - b) / (float)n;
     for (int i = 0; i < n; i++) {
         float x[2];
-        white(s, &x[0], &x[1]);
+        white(s, x);
         a += da;
         b += db;
         /* the whistle is one thing, in one place; the rest is all around */
@@ -266,7 +267,7 @@ static void play_fan(sounds *s, frame *out, int n)
     by = (1 + 0.06f * sinf(TURN * s->blade) - chop) / (float)n;
     for (int i = 0; i < n; i++) {
         float x[2], was = co;
-        white(s, &x[0], &x[1]);
+        white(s, x);
         float hum = si * (0.05f + 0.07f * co + 0.012f * (3 - 4 * si * si));
         co = co * c1 - si * s1;
         si = si * c1 + was * s1;

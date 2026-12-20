@@ -315,7 +315,7 @@ int main(int argc, char **argv)
                    data = class_defs + 32 * nchosen;
     pos = data;
 
-    uint32_t clinit_at[NCLASSES], init_at[NCLASSES], first_code = 0;
+    uint32_t clinit_at[NCLASSES], init_at[NCLASSES];
     for (uint32_t i = 0; i < nchosen; i++) {
         /* { const-string v0, "main"; invoke-static {v0}, System.loadLibrary; return-void } */
         const uint16_t clinit[] = { 0x001a, (uint16_t)string("main"), 0x1071,
@@ -323,7 +323,6 @@ int main(int argc, char **argv)
         /* { invoke-direct {v0 = this}, super.<init>; return-void } */
         const uint16_t init[] = { 0x1070, (uint16_t)place(chosen[i]->super, "<init>", "()V"), 0x0000, 0x000e };
         clinit_at[i] = code(0, clinit, sizeof clinit / sizeof *clinit);
-        if (!i) first_code = clinit_at[i];
         init_at[i] = code(1, init, sizeof init / sizeof *init);
     }
 
@@ -374,7 +373,7 @@ int main(int argc, char **argv)
     const struct { uint32_t type, n, at; } items[] = {
         { 0x0000, 1, 0 }, { 0x0001, nstrings, string_ids }, { 0x0002, ntypes, type_ids },
         { 0x0003, nprotos, proto_ids }, { 0x0005, nmethods, method_ids }, { 0x0006, nchosen, class_defs },
-        { 0x2001, 2 * nchosen, first_code }, { 0x1001, nlists, first_list }, { 0x2002, nstrings, string_at[0] },
+        { 0x2001, 2 * nchosen, clinit_at[0] }, { 0x1001, nlists, first_list }, { 0x2002, nstrings, string_at[0] },
         { 0x2000, nchosen, class_data[0] }, { 0x1000, 1, map } };
     p32(sizeof items / sizeof *items);
     for (size_t i = 0; i < sizeof items / sizeof *items; i++) {

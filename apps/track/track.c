@@ -156,8 +156,11 @@ int gpx_load(const char *path, track *t)
         char *end = strchr(s, '>'), *over = end && end[-1] == '/' ? end : strstr(s, "</trkpt>");
         double lat, lon, alt;
         if (!end || !over) break;
+        char was = *over;
+        *over = 0;                      /* or a height that is not there is looked for in all the rest */
         if (!number(s, end, "lat=\"", &lat) && !number(s, end, "lon=\"", &lon) && fabs(lat) <= 90 && fabs(lon) <= 180)
             ok = !track_add(&new, (spot){ lat, lon, number(end, over, "<ele>", &alt) ? NAN : (float)alt });
+        *over = was;
         s = over;
     }
     free(text);

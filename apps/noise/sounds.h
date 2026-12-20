@@ -8,6 +8,7 @@ enum { WHITE, PINK, BROWN, RAIN, WAVES, STREAM, WIND, FAN, SOUNDS };
 
 typedef struct { float b1, b2; } svf;                   /* a filter with a resonance; its state */
 typedef struct { float re, im, turn, rise, fall, left, right; int blocks; } ping;   /* a drop or a bubble; blocks: for how long yet */
+typedef struct { float t, secs, size, pan, env, low[2][2]; } swell;       /* of the sea */
 #define PINGS 24
 #define POLES 7
 
@@ -22,7 +23,7 @@ typedef struct {
     float rain[2][3], rain_low[2], shower, shower_to;
     ping drop[PINGS], bubble[PINGS];
     float brook[2][2];
-    struct { float t, secs, size, pan, env, low[2][2]; } wave[2];
+    swell wave[2];
     float surf[2][2];
     svf wind[2], whistle[2];
     float gust, gust_mid, gust_to, gust_for, wind_amp, whistle_amp;

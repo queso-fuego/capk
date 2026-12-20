@@ -550,6 +550,7 @@ void app_init(capk_app *a)
         font = capk_font_system("sans-serif");
         load(a);
     }
+    capk_on_lifecycle(on_life);                 /* before the widget's own: that draws what was saved here */
     capk_widget(a, draw_widget, tap_widget);
     /* started for the widget alone: the notes stay as they are in the file, since the activity may
        come back with one of them open, kept by its number */
@@ -560,7 +561,6 @@ void app_init(capk_app *a)
     move_to(a, kept.cur);
     edit.follow = 0;                            /* it stays scrolled as it was */
     if (kept.open < 0) sort_notes();
-    capk_on_lifecycle(on_life);
 }
 
 /* ------------------------------------------------------------------ draw */
@@ -574,15 +574,6 @@ static const palette dark = {
     RGB(24, 23, 20), RGB(44, 40, 30), RGB(74, 66, 44), RGB(238, 232, 216), RGB(150, 142, 124),
     RGB(48, 45, 38), RGB(90, 190, 130), RGB(20, 24, 20),
 };
-
-/* b's part inside v, which may be empty */
-static capk_box within(capk_box b, capk_box v)
-{
-    int y0 = b.y > v.y ? b.y : v.y, y1 = b.y + b.h < v.y + v.h ? b.y + b.h : v.y + v.h;
-    b.y = y0;
-    b.h = y1 > y0 ? y1 - y0 : 0;
-    return b;
-}
 
 static void clamp_scroll(float *y, int h, int room)
 {
@@ -650,7 +641,7 @@ static void draw_list(capk_app *a, capk_canvas *c, const palette *p)
         char title[128], under[192], date[16];
         int named = summary(&notes[i], title, under, sizeof title);
         when(date, sizeof date, notes[i].edited);
-        capk_box r = { safe.x, y, safe.w, rh }, seen = within(r, v);
+        capk_box r = { safe.x, y, safe.w, rh }, seen = capk_cross(r, v);
         if (seen.h) capk_button(c, seen, 1, p->bg, p->bg, title);       /* a tap target, for tests too */
         int ty = y + (rh - line_h(px) - line_h(sp)) / 2, dw = text_w(sp, date, (int)strlen(date));
         text_cut(c, px, r.x + m, ty, r.w - 3 * m - dw, named ? p->ink : p->dim, title);
@@ -732,7 +723,7 @@ static void draw_editor(capk_app *a, capk_canvas *c, const palette *p)
         boxes += mark && first;
         if (y + 2 * lh < v.y || y > v.y + v.h + lh) continue;
         if (mark && first) {
-            capk_box seen = within(tick_box(a, r), v);
+            capk_box seen = capk_cross(tick_box(a, r), v);
             char label[16];
             snprintf(label, sizeof label, "TICK %d", boxes);
             if (seen.h) capk_button(c, seen, 1, p->bg, p->bg, label);

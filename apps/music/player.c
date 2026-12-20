@@ -11,8 +11,6 @@
 #include <string.h>
 #include <unistd.h>
 
-#define PUT(p, v) __atomic_store_n(p, v, __ATOMIC_RELEASE)
-#define GET(p) __atomic_load_n(p, __ATOMIC_ACQUIRE)
 #define RING 65536                      /* frames, a power of two: 1.4 s at 48 kHz */
 #define CHUNK 1024                      /* frames decoded at a time */
 #ifndef HURRY

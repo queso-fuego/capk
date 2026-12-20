@@ -26,9 +26,6 @@
 #define PREVIEW_SHORT 1080
 #define OUTPUT ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS_OUTPUT
 
-#define PUT(p, v) __atomic_store_n(p, v, __ATOMIC_RELEASE)
-#define GET(p) __atomic_load_n(p, __ATOMIC_ACQUIRE)
-
 enum { EV_FRAME = 1, EV_PHOTO, EV_PHOTO_FAILED, EV_LOST };
 enum { FRESH = 4 };
 

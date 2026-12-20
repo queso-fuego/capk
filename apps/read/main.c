@@ -535,7 +535,7 @@ static void draw_rows(capk_app *a, capk_canvas *c, const palette *p)
         int y = v.y + i * rh - (int)lroundf(*y0);
         if (y >= v.y + v.h) break;
         get_row(i, &r, current);
-        capk_box b = { safe.x, y, safe.w, rh }, seen = cross(b, v);
+        capk_box b = { safe.x, y, safe.w, rh }, seen = capk_cross(b, v);
         if (seen.h) capk_button(c, seen, 1, r.here ? p->line : p->bg, r.here ? p->line : p->bg, r.title);
         int x = b.x + m + r.indent * m, w = b.x + b.w - m - x, rw = *r.right ? text_w(sp, r.right) : 0;
         int ty = y + (rh - line_h(px) - (*r.under ? line_h(sp) : 0)) / 2;

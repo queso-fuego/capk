@@ -215,7 +215,7 @@ tuner: $(B)/tuner_test
 
 # the compass: its main.c with the sensors faked, and its screens in build/compass/*.png
 COMPASS := $(TOP)/apps/compass
-$(B)/compass_test: compass_test.c check.h $(wildcard $(COMPASS)/*.[ch]) $(addprefix $(TOP)/runtime/,gfx.c ui.c font.c capk.h) \
+$(B)/compass_test: compass_test.c check.h phone.h $(wildcard $(COMPASS)/*.[ch]) $(addprefix $(TOP)/runtime/,gfx.c ui.c font.c capk.h) \
                    $(TOP)/tools/png.c $(TOP)/tools/png.h | $(B)
 	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -o $@ $< $(addprefix $(COMPASS)/,sense.c shapes.c) \
 	    $(addprefix $(TOP)/runtime/,gfx.c ui.c font.c) $(TOP)/tools/png.c -lm
@@ -226,7 +226,7 @@ compass: $(B)/compass_test
 # the track recorder: its main.c with the GPS faked, and its screens in build/track/*.png
 TRACK := $(TOP)/apps/track
 TRACK_C := $(TRACK)/track.c $(COMPASS)/shapes.c $(addprefix $(TOP)/runtime/,gfx.c ui.c font.c scroll.c) $(TOP)/tools/png.c
-$(B)/track_test: track_test.c check.h $(wildcard $(TRACK)/*.[ch]) $(TRACK_C) $(TOP)/runtime/capk.h $(TOP)/tools/png.h | $(B)
+$(B)/track_test: track_test.c check.h phone.h $(wildcard $(TRACK)/*.[ch]) $(TRACK_C) $(TOP)/runtime/capk.h $(TOP)/tools/png.h | $(B)
 	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -o $@ $< $(TRACK_C) -lm
 track: $(B)/track_test
 	@rm -rf $(B)/track && mkdir -p $(B)/track
@@ -235,7 +235,7 @@ track: $(B)/track_test
 # the noise machine: its sounds measured, its main.c through whole nights, and its screens in build/noise/*.png
 NOISE := $(TOP)/apps/noise
 NOISE_C := $(NOISE)/sounds.c $(TOP)/apps/music/controls.c $(addprefix $(TOP)/runtime/,gfx.c ui.c font.c) $(TOP)/tools/png.c
-$(B)/noise_test: noise_test.c check.h $(wildcard $(NOISE)/*.[ch]) $(NOISE_C) $(TOP)/runtime/capk.h $(TOP)/tools/png.h | $(B)
+$(B)/noise_test: noise_test.c check.h phone.h $(wildcard $(NOISE)/*.[ch]) $(NOISE_C) $(TOP)/runtime/capk.h $(TOP)/tools/png.h | $(B)
 	$(HOSTTEST) $(ASAN) -O2 -D_GNU_SOURCE -o $@ $< $(NOISE_C) -lm
 noise: $(B)/noise_test
 	@rm -rf $(B)/noise && mkdir -p $(B)/noise
@@ -244,7 +244,7 @@ noise: $(B)/noise_test
 # the marble maze: its levels, marble and sounds, its main.c, and what that lays over the scene in build/maze/*.png
 MAZE := $(TOP)/apps/maze
 MAZE_C := $(MAZE)/world.c $(MAZE)/sounds.c $(addprefix $(TOP)/runtime/,gfx.c ui.c font.c) $(TOP)/tools/png.c
-$(B)/maze_test: maze_test.c check.h $(wildcard $(MAZE)/*.[ch]) $(MAZE_C) $(TOP)/runtime/capk.h $(TOP)/tools/png.h | $(B)
+$(B)/maze_test: maze_test.c check.h phone.h $(wildcard $(MAZE)/*.[ch]) $(MAZE_C) $(TOP)/runtime/capk.h $(TOP)/tools/png.h | $(B)
 	$(HOSTTEST) $(ASAN) -O2 -D_GNU_SOURCE -o $@ $< $(MAZE_C) -lm
 maze: $(B)/maze_test
 	@rm -rf $(B)/maze && mkdir -p $(B)/maze

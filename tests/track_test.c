@@ -4,31 +4,16 @@
  *   track_test DIR SANS BOLD      its screens go to DIR/NAME.png, its files to DIR/track-files */
 #define TEST "track"
 #include "check.h"
-#include <time.h>
-static int fake_clock(clockid_t id, struct timespec *t);
-#define clock_gettime fake_clock
 #define DOCUMENTS "track-files"                     /* in DIR, the test's working directory */
 #include "../apps/track/main.c"
-#include "../tools/png.h"
-#include <android/font.h>
-#include <android/font_matcher.h>
-#include <stdbool.h>
+#include "phone.h"
 
-static const char *font_path[2];
 static int64_t clock_ns = 5000000000000;
-static int fake_clock(clockid_t id, struct timespec *t)
-{
-    (void)id;
-    t->tv_sec = (time_t)(clock_ns / 1000000000);
-    t->tv_nsec = (long)(clock_ns % 1000000000);
-    return 0;
-}
 
 /* ---- the runtime and Android */
 static capk_location_fn *on_fix;
 static int no_gps, granted = 1, switched_on = 1, behind, scans, toasts;
 static char noticed[64], opened[128];
-int __android_log_print(int prio, const char *tag, const char *fmt, ...) { (void)prio; (void)tag; (void)fmt; return 0; }
 int capk_location_start(capk_app *a, int ms, capk_location_fn *fn) { (void)a; (void)ms; on_fix = no_gps ? NULL : fn; return no_gps ? -1 : 0; }
 int capk_location_status(int *seen, int *used) { *seen = 21; *used = 12; return granted ? switched_on : -1; }
 int capk_location_background(capk_app *a, const capk_notice *n)
@@ -50,29 +35,11 @@ int capk_open_url(capk_app *a, const char *url) { (void)a; snprintf(opened, size
 void capk_redraw(capk_app *a) { (void)a; }
 void capk_animate(capk_app *a, int on) { (void)a; (void)on; }
 void capk_on_lifecycle(void (*fn)(int)) { (void)fn; }
-void capk_set_theme(capk_app *a, int theme) { a->theme = theme % 3; a->dark = a->theme == CAPK_DARK; }
 int capk_timer_start(capk_timer *t, int ms, capk_call *fn, void *data) { (void)t; (void)ms; (void)fn; (void)data; return 0; }
 void capk_timer_stop(capk_timer *t) { (void)t; }
 int64_t capk_now_ns(void) { return clock_ns; }
+int64_t capk_boot_ns(void) { return clock_ns; }
 void AConfiguration_getCountry(AConfiguration *c, char *out) { (void)c; memcpy(out, "GB", 2); }
-
-struct AFont { int bold; };
-struct AFontMatcher { struct AFont font; };
-static struct AFontMatcher matcher;
-AFontMatcher *AFontMatcher_create(void) { return &matcher; }
-void AFontMatcher_destroy(AFontMatcher *m) { (void)m; }
-void AFontMatcher_setStyle(AFontMatcher *m, uint16_t w, bool i) { (void)i; m->font.bold = w > 500; }
-AFont *AFontMatcher_match(const AFontMatcher *m, const char *family, const uint16_t *text, const uint32_t n, uint32_t *run)
-{
-    (void)m; (void)family; (void)text; (void)n; (void)run;
-    return &matcher.font;
-}
-uint16_t AFont_getWeight(const AFont *f) { return f->bold ? 700 : 400; }
-bool AFont_isItalic(const AFont *f) { (void)f; return 0; }
-size_t AFont_getAxisCount(const AFont *f) { (void)f; return 0; }
-const char *AFont_getFontFilePath(const AFont *f) { return font_path[f->bold]; }
-size_t AFont_getCollectionIndex(const AFont *f) { (void)f; return 0; }
-void AFont_close(AFont *f) { (void)f; }
 
 static char state[sizeof kept];                     /* what Android keeps over a restart */
 static int have_state;
@@ -80,53 +47,10 @@ int capk_keep(capk_app *a, void *s, size_t n) { (void)a; if (have_state) memcpy(
 int capk_save(capk_app *a, const char *name, const void *d, size_t n) { (void)a; (void)name; (void)d; (void)n; return 0; }
 int capk_load_into(capk_app *a, const char *name, void *d, size_t n) { (void)a; (void)name; (void)d; (void)n; return 0; }
 
-struct AInputEvent { float x, y; int action, key; };
-int32_t AInputEvent_getType(const AInputEvent *e) { return e->key ? AINPUT_EVENT_TYPE_KEY : AINPUT_EVENT_TYPE_MOTION; }
 int32_t AInputEvent_getSource(const AInputEvent *e) { (void)e; return AINPUT_SOURCE_TOUCHSCREEN; }
-int32_t AMotionEvent_getAction(const AInputEvent *e) { return e->action; }
-float AMotionEvent_getX(const AInputEvent *e, size_t i) { (void)i; return e->x; }
-float AMotionEvent_getY(const AInputEvent *e, size_t i) { (void)i; return e->y; }
 float AMotionEvent_getAxisValue(const AInputEvent *e, int32_t axis, size_t i) { (void)e; (void)axis; (void)i; return 0; }
 int64_t AMotionEvent_getEventTime(const AInputEvent *e) { (void)e; return clock_ns; }
-int32_t AKeyEvent_getKeyCode(const AInputEvent *e) { return e->key; }
-int32_t AKeyEvent_getAction(const AInputEvent *e) { return e->action; }
 
-/* ---- the phone */
-static ANativeActivity activity;
-static capk_app fake = { .activity = &activity, .dpi = 420 };
-static capk_canvas screen;
-
-static void size(int w, int h, int top, int bottom, int left, int right)
-{
-    fake.width = w; fake.height = h;
-    fake.safe_top = top; fake.safe_bottom = bottom; fake.safe_left = left; fake.safe_right = right;
-    free(screen.px);
-    screen = (capk_canvas){ malloc((size_t)w * (size_t)h * 4), w, h, w };
-}
-static void upright(void) { size(1080, 2400, 120, 60, 0, 0); }
-
-/* draws, and checks that the buttons lie in the safe area and not on each other */
-static void draw(void)
-{
-    capk_box safe = capk_safe(&fake), b, o;
-    const char *label, *other;
-    capk__ui_frame();
-    app_draw(&fake, &screen);
-    for (int i = 0; capk__ui_drawn(i, &b, &label); i++) {
-        CHECK(b.x >= safe.x && b.y >= safe.y && b.x + b.w <= safe.x + safe.w && b.y + b.h <= safe.y + safe.h,
-              "%s is outside the safe area, at %dx%d", label, fake.width, fake.height);
-        for (int k = 0; k < i && capk__ui_drawn(k, &o, &other); k++)
-            CHECK(b.x >= o.x + o.w || o.x >= b.x + b.w || b.y >= o.y + o.h || o.y >= b.y + b.h,
-                  "%s lies on %s, at %dx%d", label, other, fake.width, fake.height);
-    }
-}
-static void shot(const char *name)
-{
-    char path[512];
-    draw();
-    snprintf(path, sizeof path, "%s.png", name);
-    if (png_write(path, screen.px, screen.w, screen.h, screen.stride, 0)) perror(path);
-}
 static void touch(int x, int y)
 {
     AInputEvent e = { (float)x, (float)y, AMOTION_EVENT_ACTION_DOWN, 0 };

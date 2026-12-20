@@ -11,8 +11,6 @@
 #include <string.h>
 
 #define MIC "android.permission.RECORD_AUDIO"
-#define PUT(p, v) __atomic_store_n(p, v, __ATOMIC_RELEASE)
-#define GET(p) __atomic_load_n(p, __ATOMIC_ACQUIRE)
 
 /* ------------------------------------------------------------------ the microphone */
 

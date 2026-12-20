@@ -5,19 +5,15 @@
 #define TEST "compass"
 #include "check.h"
 #include "../apps/compass/main.c"
-#include "../tools/png.h"
-#include <android/font.h>
-#include <android/font_matcher.h>
-#include <stdbool.h>
+#include "phone.h"
+#include <unistd.h>
 
-static const char *dir, *font_path[2];
 static int rotation, redraws, flags_set;
 static int missing[32];                             /* sensor types that this phone lacks */
 static capk_sensor_fn *on[32];
 static int64_t clock_ns = 5000000000000;            /* the events' time */
 
 /* ---- the runtime and Android */
-int __android_log_print(int prio, const char *tag, const char *fmt, ...) { (void)prio; (void)tag; (void)fmt; return 0; }
 int capk_sensor_start(capk_app *a, int type, int period_us, capk_sensor_fn *fn)
 {
     (void)a; (void)period_us;
@@ -28,26 +24,7 @@ int capk_sensor_start(capk_app *a, int type, int period_us, capk_sensor_fn *fn)
 void capk_sensor_stop(capk_app *a, int type) { (void)a; on[type] = NULL; }
 int capk_rotation(capk_app *a) { (void)a; return rotation; }
 void capk_redraw(capk_app *a) { (void)a; redraws++; }
-void capk_set_theme(capk_app *a, int theme) { a->theme = theme % 3; a->dark = a->theme == CAPK_DARK; }
 void ANativeActivity_setWindowFlags(ANativeActivity *a, uint32_t add, uint32_t remove) { (void)a; (void)remove; flags_set |= (int)add; }
-
-struct AFont { int bold; };
-struct AFontMatcher { struct AFont font; };
-static struct AFontMatcher matcher;
-AFontMatcher *AFontMatcher_create(void) { return &matcher; }
-void AFontMatcher_destroy(AFontMatcher *m) { (void)m; }
-void AFontMatcher_setStyle(AFontMatcher *m, uint16_t w, bool i) { (void)i; m->font.bold = w > 500; }
-AFont *AFontMatcher_match(const AFontMatcher *m, const char *family, const uint16_t *text, const uint32_t n, uint32_t *run)
-{
-    (void)m; (void)family; (void)text; (void)n; (void)run;
-    return &matcher.font;
-}
-uint16_t AFont_getWeight(const AFont *f) { return f->bold ? 700 : 400; }
-bool AFont_isItalic(const AFont *f) { (void)f; return 0; }
-size_t AFont_getAxisCount(const AFont *f) { (void)f; return 0; }
-const char *AFont_getFontFilePath(const AFont *f) { return font_path[f->bold]; }
-size_t AFont_getCollectionIndex(const AFont *f) { (void)f; return 0; }
-void AFont_close(AFont *f) { (void)f; }
 
 static char state[sizeof kept];                     /* what Android keeps over a restart */
 static int have_state;
@@ -61,48 +38,6 @@ int capk_load_into(capk_app *a, const char *name, void *d, size_t n)
     return sea_file != 0;
 }
 
-struct AInputEvent { float x, y; };
-int32_t AInputEvent_getType(const AInputEvent *e) { (void)e; return AINPUT_EVENT_TYPE_MOTION; }
-int32_t AMotionEvent_getAction(const AInputEvent *e) { (void)e; return AMOTION_EVENT_ACTION_DOWN; }
-float AMotionEvent_getX(const AInputEvent *e, size_t i) { (void)i; return e->x; }
-float AMotionEvent_getY(const AInputEvent *e, size_t i) { (void)i; return e->y; }
-
-/* ---- the phone */
-static ANativeActivity activity;
-static capk_app app = { .activity = &activity, .dpi = 420 };
-static capk_canvas screen;
-
-static void size(int w, int h, int top, int bottom, int left, int right)
-{
-    app.width = w; app.height = h;
-    app.safe_top = top; app.safe_bottom = bottom; app.safe_left = left; app.safe_right = right;
-    free(screen.px);
-    screen = (capk_canvas){ malloc((size_t)w * (size_t)h * 4), w, h, w };
-}
-static void upright(void) { size(1080, 2400, 120, 60, 0, 0); rotation = 0; }
-
-/* draws, and checks that the buttons lie in the safe area and not on each other */
-static void draw(void)
-{
-    capk_box safe = capk_safe(&app), b, o;
-    const char *label, *other;
-    capk__ui_frame();
-    app_draw(&app, &screen);
-    for (int i = 0; capk__ui_drawn(i, &b, &label); i++) {
-        CHECK(b.x >= safe.x && b.y >= safe.y && b.x + b.w <= safe.x + safe.w && b.y + b.h <= safe.y + safe.h,
-              "%s is outside the safe area, at %dx%d", label, app.width, app.height);
-        for (int k = 0; k < i && capk__ui_drawn(k, &o, &other); k++)
-            CHECK(b.x >= o.x + o.w || o.x >= b.x + b.w || b.y >= o.y + o.h || o.y >= b.y + b.h,
-                  "%s lies on %s, at %dx%d", label, other, app.width, app.height);
-    }
-}
-static void shot(const char *name)
-{
-    char path[512];
-    draw();
-    snprintf(path, sizeof path, "%s/%s.png", dir, name);
-    if (png_write(path, screen.px, screen.w, screen.h, screen.stride, 0)) perror(path);
-}
 static int press(const char *want)
 {
     capk_box b;
@@ -110,8 +45,8 @@ static int press(const char *want)
     draw();
     for (int i = 0; capk__ui_drawn(i, &b, &label); i++)
         if (!strcmp(label, want)) {
-            AInputEvent e = { (float)(b.x + b.w / 2), (float)(b.y + b.h / 2) };
-            return app_input(&app, &e);
+            AInputEvent e = { (float)(b.x + b.w / 2), (float)(b.y + b.h / 2), AMOTION_EVENT_ACTION_DOWN, 0 };
+            return app_input(&fake, &e);
         }
     return 0;
 }
@@ -173,7 +108,7 @@ static void event(int type, float x, float y, float z, float w, float v, int sta
     ASensorEvent e = { .type = type, .timestamp = clock_ns };
     e.u.data[0] = x; e.u.data[1] = y; e.u.data[2] = z; e.u.data[3] = w; e.u.data[4] = v;
     if (type == ASENSOR_TYPE_MAGNETIC_FIELD) e.u.vector.status = (int8_t)status;
-    on[type](&app, &e);
+    on[type](&fake, &e);
 }
 static float ut = 48, hpa = 1010;
 static int accuracy = ASENSOR_STATUS_ACCURACY_HIGH;
@@ -338,7 +273,7 @@ static int seen(uint32_t color, point at, int r)
 static void test_app(void)
 {
     upright();
-    app_init(&app);
+    app_init(&fake);
     CHECK(flags_set & AWINDOW_FLAG_KEEP_SCREEN_ON, "the screen does not stay on");
     CHECK(on[ASENSOR_TYPE_ROTATION_VECTOR] && on[ASENSOR_TYPE_MAGNETIC_FIELD] && on[ASENSOR_TYPE_PRESSURE] &&
           !on[ASENSOR_TYPE_ACCELEROMETER], "COMPASS has not its sensors on, and only those");
@@ -346,9 +281,9 @@ static void test_app(void)
     hold(held(247, 20, 0), 1);
     CHECK(apart(now_heading(), 247) < 0.2, "heading %.1f, held at 247", (double)now_heading());
     shot("compass");
-    layout L = lay(&app);
-    L.pic.y += capk_dp(&app, 14);
-    L.pic.h -= capk_dp(&app, 14);
+    layout L = lay(&fake);
+    L.pic.y += capk_dp(&fake, 14);
+    L.pic.h -= capk_dp(&fake, 14);
     circle d = dial_in(L.pic);
     CHECK(seen(light.north, on_dial(d, 0.4f, -247), 2) && !seen(light.north, on_dial(d, 0.4f, -67), 2),
           "the needle does not point north");
@@ -361,7 +296,7 @@ static void test_app(void)
 
     NEED(press("MARK"), "no MARK button");
     hold(held(325, 0, 0), 1);
-    app.dark = 1;
+    fake.dark = 1;
     shot("compass-mark");
     CHECK(seen(dark.mark, on_dial(d, 0.93f, 34), 2), "the mark is not at the right");
     ut = 130;
@@ -371,7 +306,7 @@ static void test_app(void)
     accuracy = 0;
     hold(held(325, 0, 0), 3);
     shot("compass-inexact");
-    capk_box b = lay(&app).read;
+    capk_box b = lay(&fake).read;
     CHECK(seen(dark.warn, (point){ (float)(b.x + b.w / 2), (float)(b.y + b.h / 2) }, b.h / 2), "no word of a low accuracy");
     accuracy = 3;
     hold(held(325, 0, 0), 1);
@@ -383,7 +318,7 @@ static void test_app(void)
     CHECK(seen(dark.warn, (point){ (float)(b.x + b.w / 2), (float)(b.y + b.h / 2) }, b.h / 2), "no word of an error of 30");
     uncertain = 0.1f;
     hold(held(325, 0, 0), 1);
-    app.dark = 0;
+    fake.dark = 0;
     NEED(press("CLEAR MARK") && !kept.marked[COMPASS], "CLEAR MARK does not clear it");
 
     NEED(press("LEVEL"), "no LEVEL tab");
@@ -391,7 +326,7 @@ static void test_app(void)
           on[ASENSOR_TYPE_ACCELEROMETER], "LEVEL has not its sensors on, and only those");
     hold(times(about(0, 3), about(1, -4)), 2);
     shot("level-flat");
-    d = dial_in(lay(&app).pic);
+    d = dial_in(lay(&fake).pic);
     CHECK(seen(light.liquid, on_dial(d, 0.5f * 0.83f, 53), 4), "the bubble is not at the upper right");
     CHECK(!seen(light.liquid, d.at, 4), "the bubble is in the middle");
     NEED(press("SET ZERO"), "no SET ZERO button");
@@ -419,16 +354,16 @@ static void test_app(void)
     CHECK(sea == 1014 && sea_file == 1014, "the pressure at the sea: %d, saved %d", (int)sea, (int)sea_file);
     clock_ns += 60000000000;
     hold(held(0, 0, 0), 30);
-    app.dark = 1;
+    fake.dark = 1;
     shot("air-gap");
-    app.dark = 0;
+    fake.dark = 0;
 
     /* stopped by Android and started again */
     memcpy(state, &kept, sizeof kept);
     have_state = 1;
     memset(&kept, 0, sizeof kept);
     sea = 1013;
-    app_init(&app);
+    app_init(&fake);
     CHECK(kept.tab == AIR && kept.marked[AIR] && sea == 1014, "a restart forgets the tab, the mark or the sea");
 
     /* a turned screen, and small and large ones */
@@ -438,7 +373,7 @@ static void test_app(void)
         for (int tab = 0; tab < TABS; tab++) {
             const int *z = sizes[i];
             size(z[0], z[1], z[2], z[3], z[4], z[5]);
-            app.dpi = i == 1 || i == 3 ? 320 : i == 2 ? 240 : 420;
+            fake.dpi = i == 1 || i == 3 ? 320 : i == 2 ? 240 : 420;
             rotation = i ? 0 : 90;
             press(tab_names[tab]);
             hold(held(100, tab == LEVEL ? 80 : 0, i ? 3 : 93), 1);
@@ -450,18 +385,19 @@ static void test_app(void)
         }
 
     /* a phone with fewer sensors */
-    app.dpi = 420;
+    fake.dpi = 420;
+    rotation = 0;
     upright();
     missing[ASENSOR_TYPE_ROTATION_VECTOR] = missing[ASENSOR_TYPE_PRESSURE] = 1;
     memset(on, 0, sizeof on);
-    app_init(&app);
+    app_init(&fake);
     CHECK(kept.tab == COMPASS && !press("AIR"), "no barometer, but an AIR tab");
     hold(held(45, 0, 0), 1);
     CHECK(has[COMPASS] && apart(now_heading(), 45) < 0.3, "without a gyroscope: heading %.1f", (double)now_heading());
     missing[ASENSOR_TYPE_GEOMAGNETIC_ROTATION_VECTOR] = missing[ASENSOR_TYPE_ACCELEROMETER] = 1;
     missing[ASENSOR_TYPE_MAGNETIC_FIELD] = 1;
     memset(on, 0, sizeof on);
-    app_init(&app);
+    app_init(&fake);
     hold(held(45, 0, 0), 1);
     CHECK(!press("MARK") && press("LEVEL") && !press("SET ZERO"), "buttons that no sensor is there for");
     shot("none");
@@ -469,8 +405,7 @@ static void test_app(void)
 
 int main(int argc, char **argv)
 {
-    if (argc != 4) return 2;
-    dir = argv[1];
+    if (argc != 4 || chdir(argv[1])) return 2;
     font_path[0] = argv[2];
     font_path[1] = argv[3];
     test_heading();

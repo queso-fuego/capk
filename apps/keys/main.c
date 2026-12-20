@@ -21,8 +21,6 @@
 typedef struct { int32_t note, gate, strikes; } voice_ctl;
 static voice_ctl ctl[VOICES];
 static int32_t wave_ctl;
-#define PUT(p, v) __atomic_store_n(p, v, __ATOMIC_RELEASE)
-#define GET(p) __atomic_load_n(p, __ATOMIC_ACQUIRE)
 
 /* ---- main thread */
 enum { SINE, TRIANGLE, SQUARE, SAW, NWAVES };

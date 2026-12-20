@@ -45,6 +45,14 @@ capk_box capk_inset(capk_box b, int d)
     return r;
 }
 
+capk_box capk_cross(capk_box a, capk_box b)
+{
+    int x0 = a.x > b.x ? a.x : b.x, y0 = a.y > b.y ? a.y : b.y;
+    int x1 = a.x + a.w < b.x + b.w ? a.x + a.w : b.x + b.w, y1 = a.y + a.h < b.y + b.h ? a.y + a.h : b.y + b.h;
+    capk_box r = { x0, y0, x1 > x0 ? x1 - x0 : 0, y1 > y0 ? y1 - y0 : 0 };
+    return r;
+}
+
 void capk_text_right(capk_canvas *c, capk_box b, int scale, uint32_t color, const char *s)
 {
     capk_text(c, b.x + b.w - capk_text_width(scale, s), b.y, scale, color, s);

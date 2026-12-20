@@ -30,6 +30,10 @@
 /* Pixels are RGBX_8888: in memory R,G,B,X -> little-endian uint32 0xXXBBGGRR */
 #define RGB(r, g, b) ((uint32_t)(r) | (uint32_t)(g) << 8 | (uint32_t)(b) << 16 | 0xff000000u)
 
+/* a value that one thread sets and another reads, such as the audio thread */
+#define PUT(p, v) __atomic_store_n(p, v, __ATOMIC_RELEASE)
+#define GET(p) __atomic_load_n(p, __ATOMIC_ACQUIRE)
+
 typedef struct {
     uint32_t *px;
     int w, h, stride;        /* stride in pixels */
@@ -97,6 +101,7 @@ int  capk_timer_start(capk_timer *t, int ms, capk_call *fn, void *data);
 void capk_timer_stop(capk_timer *t);
 void capk_timer_free(capk_timer *t);
 int64_t capk_now_ns(void);              /* CLOCK_MONOTONIC in nanoseconds, as frame_ns; on any thread */
+int64_t capk_boot_ns(void);             /* CLOCK_BOOTTIME, which counts on while the phone sleeps */
 
 /* drawing helpers */
 void capk_clear(capk_canvas *c, uint32_t color);
@@ -124,6 +129,7 @@ int      capk_inside(capk_box b, float x, float y);
 /* the i-th of n equal cells across row, gap pixels apart; together they fill the row */
 capk_box capk_cell(capk_box row, int i, int n, int gap);
 capk_box capk_inset(capk_box b, int d);         /* d pixels smaller on every side */
+capk_box capk_cross(capk_box a, capk_box b);    /* what both have; w or h is 0 if nothing */
 /* where a w x h picture goes in b, centered: as big as fits, or (fill) so that none of b is left */
 capk_box capk_fit(capk_box b, int w, int h, int fill);
 /* the screen inside the system bars and the camera cutout (a->safe_*): where buttons and text

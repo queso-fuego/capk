@@ -18,7 +18,6 @@ typedef struct {
     int n;                                      /* PDF: how many on the page */
 } hit;
 
-capk_box cross(capk_box a, capk_box b);         /* what both have; w or h is 0 if nothing (pdfview.c) */
 
 /* ---- pdfview.c */
 int   pdfview_open(capk_app *a, int fd, place at, int single, int invert, void (*changed)(capk_app *a));

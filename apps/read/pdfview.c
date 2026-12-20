@@ -137,14 +137,6 @@ static int pages_seen(float dx, int *which, capk_box *b)
     return n;
 }
 
-capk_box cross(capk_box a, capk_box b)
-{
-    int x0 = a.x > b.x ? a.x : b.x, y0 = a.y > b.y ? a.y : b.y;
-    int x1 = a.x + a.w < b.x + b.w ? a.x + a.w : b.x + b.w, y1 = a.y + a.h < b.y + b.h ? a.y + a.h : b.y + b.h;
-    capk_box r = { x0, y0, x1 > x0 ? x1 - x0 : 0, y1 > y0 ? y1 - y0 : 0 };
-    return r;
-}
-
 /* ------------------------------------------------------------------ what was drawn */
 
 static void drop(drawn *d)
@@ -246,7 +238,7 @@ static void on_pdf(capk_app *a, void *user, const capk_pdf_event *e)
 static void tint(capk_canvas *c, capk_box b, uint32_t color)
 {
     capk_box all = { 0, 0, c->w, c->h };
-    b = cross(b, all);
+    b = capk_cross(b, all);
     for (int y = b.y; y < b.y + b.h; y++) {
         uint32_t *px = c->px + (size_t)y * (size_t)c->stride + b.x;
         for (int x = 0; x < b.w; x++) {
@@ -263,7 +255,7 @@ static void tint(capk_canvas *c, capk_box b, uint32_t color)
 /* page i in b, of which only what is in the box in shows */
 static void draw_page(capk_app *a, capk_canvas *c, const palette *p, int i, capk_box b, capk_box in)
 {
-    capk_box on = cross(b, in);
+    capk_box on = capk_cross(b, in);
     if (!on.w || !on.h) return;
     capk_pdf_view v = whole_view(i);
     drawn *d = find_drawn(whole, N_PAGES, &v);
@@ -292,7 +284,7 @@ static void draw_page(capk_app *a, capk_canvas *c, const palette *p, int i, capk
         float sx = b.w / pw, sy = b.h / ph;
         capk_box m = { b.x + (int)(f->x0 * sx), b.y + (int)(f->y0 * sy), (int)((f->x1 - f->x0) * sx) + 1,
                        (int)((f->y1 - f->y0) * sy) + 1 };
-        tint(c, cross(m, on), p->mark);
+        tint(c, capk_cross(m, on), p->mark);
     }
 }
 
@@ -301,7 +293,7 @@ static void draw_page(capk_app *a, capk_canvas *c, const palette *p, int i, capk
 static capk_pdf_view sharp_view(int i, capk_box b, capk_box on)
 {
     for (int k = 0; k < nasked; k++) if (covers(&asked[k], i, b, on)) return asked[k];
-    capk_box more = cross(b, capk_inset(on, -view.w / 8));
+    capk_box more = capk_cross(b, capk_inset(on, -view.w / 8));
     return (capk_pdf_view){ i, b.w, b.h, more.x - b.x, more.y - b.y, more.w, more.h };
 }
 
@@ -316,7 +308,7 @@ static void ask(const int *which, const capk_box *b, int n, int moving)
         if (!find_drawn(whole, N_PAGES, &v)) want[k++] = v;
     }
     for (int i = 0; i < n && !moving; i++) {
-        capk_box on = cross(b[i], view);
+        capk_box on = capk_cross(b[i], view);
         int have = 0;
         v = whole_view(which[i]);
         if (!on.w || !on.h || (v.pw >= b[i].w && v.ph >= b[i].h)) continue;
@@ -349,7 +341,7 @@ void pdfview_draw(capk_app *a, capk_canvas *c, capk_box v, const palette *p, flo
 {
     int which[N_SEEN];
     capk_box b[N_SEEN], all = { 0, 0, c->w, c->h };
-    view = cross(v, all);
+    view = capk_cross(v, all);
     if (!pdfview_pages() || !view.w || !view.h) return;
     clamp();
     int n = pages_seen(dx, which, b);
@@ -357,7 +349,7 @@ void pdfview_draw(capk_app *a, capk_canvas *c, capk_box v, const palette *p, flo
     for (int i = 0; i < n; i++) {
         capk_box in = view;                             /* a page sliding in or out has a screen of its own */
         if (single) in.x += (int)lroundf(dx) + (which[i] - page) * (view.w + gap());
-        draw_page(a, c, p, which[i], b[i], cross(in, view));
+        draw_page(a, c, p, which[i], b[i], capk_cross(in, view));
     }
     if (n) ask(which, b, n, moving);
 }

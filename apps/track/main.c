@@ -59,14 +59,8 @@ static entry *list;
 static int nlist;
 static capk_scroll scroll;
 
-static int64_t boot_ns(void)
-{
-    struct timespec t;
-    clock_gettime(CLOCK_BOOTTIME, &t);
-    return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
-}
-static int rec_secs(void) { return (int)((boot_ns() - rec.start) / 1000000000); }
-static int known(void) { return now.ns && boot_ns() - now.ns < (int64_t)STALE * 1000000000; }
+static int rec_secs(void) { return (int)((capk_boot_ns() - rec.start) / 1000000000); }
+static int known(void) { return now.ns && capk_boot_ns() - now.ns < (int64_t)STALE * 1000000000; }
 
 static void path_of(char *path, size_t size, const char *name) { snprintf(path, size, DIR_NAME "/%s", name); }
 
@@ -196,7 +190,7 @@ static void rec_start(capk_app *a)
     track_clear(&rec.way);
     rec.on = 1;
     rec.bad = 0;
-    rec.start = boot_ns();
+    rec.start = capk_boot_ns();
     if (tell(a, 1)) capk_toast(a, "It records only while the app is open");
     capk_permission(a, "android.permission.POST_NOTIFICATIONS", 1);
     LOGI("track: recording");
@@ -513,7 +507,7 @@ void app_draw(capk_app *a, capk_canvas *c)
 
 /* ------------------------------------------------------------------ input */
 
-static void back(capk_app *a) { show(a, kept.screen == PAST ? LIST : HERE); }
+static void back(capk_app *a) { show(a, kept.screen == LIST ? HERE : LIST); }       /* on HERE, to the list */
 
 static void press_here(capk_app *a, const layout *L, float x, float y)
 {
@@ -560,10 +554,8 @@ int app_input(capk_app *a, const AInputEvent *e)
         miles = !miles;
         capk_save(a, UNITS, &miles, sizeof miles);
         if (rec.on) tell(a, 0);
-    } else if (capk_inside(L.left, x, y)) {
-        if (kept.screen == HERE) show(a, LIST);
-        else back(a);
-    } else if (kept.screen == HERE) press_here(a, &L, x, y);
+    } else if (capk_inside(L.left, x, y)) back(a);
+    else if (kept.screen == HERE) press_here(a, &L, x, y);
     else if (kept.screen == PAST && capk_inside(L.key, x, y)) press_delete(a);
     if (was_sure) sure = 0;                             /* anything else takes it back */
     capk_redraw(a);
