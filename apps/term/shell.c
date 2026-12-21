@@ -3,6 +3,7 @@
 #include "capk.h"
 #include "shell.h"
 #include <android/looper.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -244,6 +245,27 @@ int shell_dir(const shell *t, char *dir, size_t n)
         if (k > 0) { dir[k] = 0; return 0; }
     }
     return -1;
+}
+
+int shell_busy(const shell *t)
+{
+    DIR *d = opendir("/proc");
+    int n = 0;
+    for (struct dirent *e; d && (e = readdir(d)); ) {
+        char path[300], s[400], state;
+        int p = atoi(e->d_name), session;
+        if (p <= 0 || p == t->pid) continue;
+        snprintf(path, sizeof path, "/proc/%d/stat", p);
+        int f = open(path, O_RDONLY | O_CLOEXEC);
+        ssize_t k = f < 0 ? -1 : read(f, s, sizeof s - 1);
+        if (f >= 0) close(f);
+        if (k <= 0) continue;
+        s[k] = 0;
+        const char *after = strrchr(s, ')');    /* its name may have anything in it */
+        if (after && sscanf(after + 1, " %c %*d %*d %d", &state, &session) == 2 && session == t->pid) n += !strchr("ZXTt", state);
+    }
+    if (d) closedir(d);
+    return n;
 }
 
 int shell_name(const shell *t, char *name, size_t n)

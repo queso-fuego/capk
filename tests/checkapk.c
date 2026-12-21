@@ -13,7 +13,7 @@
  *             RSA PKCS#1 v1.5 signature over signed-data verified, cert key == signer key
  *   manifest  binary XML decoded: package, NativeActivity, lib_name=main, MAIN; hasCode=true,
  *             and the receivers capk.Wake and capk.Widget,
- *             services capk.Play, capk.Follow and capk.Record and provider capk.Share declared, the last
+ *             services capk.Play, capk.Follow, capk.Record and capk.Stay and provider capk.Share declared, the last
  *             closed to other apps but for the files they are given
  *   dex       classes.dex, with the two classes for screen readers: header, size and checksum, only capk's classes in
  *             it, their native methods exported by each libmain.so
@@ -474,7 +474,7 @@ static int check_dex(P b, size_t n)
     static const struct { const char *type, *tag, *name; } known[] = {
         { "Lcapk/Wake;", "receiver", "capk.Wake" }, { "Lcapk/Play;", "service", "capk.Play" },
         { "Lcapk/Widget;", "receiver", "capk.Widget" }, { "Lcapk/Job;", "service", "capk.Job" }, { "Lcapk/Follow;", "service", "capk.Follow" },
-        { "Lcapk/Record;", "service", "capk.Record" }, { "Lcapk/Share;", "provider", "capk.Share" }, { "Lcapk/Keys;", NULL, NULL }, { "Lcapk/Noisy;", NULL, NULL },
+        { "Lcapk/Record;", "service", "capk.Record" }, { "Lcapk/Stay;", "service", "capk.Stay" }, { "Lcapk/Share;", "provider", "capk.Share" }, { "Lcapk/Keys;", NULL, NULL }, { "Lcapk/Noisy;", NULL, NULL },
         { "Lcapk/Access;", NULL, NULL }, { "Lcapk/Nodes;", NULL, NULL }, { "Lcapk/Place;", NULL, NULL }, { "Lcapk/Sky;", NULL, NULL },
         { "Lcapk/Near;", NULL, NULL }, { "Lcapk/Link;", NULL, NULL }, { "Lcapk/Radio;", NULL, NULL } };
     enum { KNOWN = sizeof known / sizeof *known };
@@ -530,8 +530,9 @@ static int check_dex(P b, size_t n)
         if (!strcmp(known[k].type, "Lcapk/Access;") || !strcmp(known[k].type, "Lcapk/Nodes;"))
             NEED(has[k], "classes.dex has no %s: a screen reader finds nothing", known[k].type);
     static const struct { const char *name, *type; uint32_t value; } services[] = {
-        { "capk.Play", "mediaPlayback", 2 }, { "capk.Follow", "location", 8 }, { "capk.Record", "microphone", 128 } };
-    for (int i = 0; i < 3; i++) {
+        { "capk.Play", "mediaPlayback", 2 }, { "capk.Follow", "location", 8 }, { "capk.Record", "microphone", 128 },
+        { "capk.Stay", "specialUse", 0x40000000 } };
+    for (size_t i = 0; i < sizeof services / sizeof *services; i++) {
         const elem *e = findel("service", "name", services[i].name);
         const attr *type = e ? getattr(e, "foregroundServiceType") : NULL;
         NEED(!e || (type && type->has_int && type->int_ == services[i].value), "%s: foregroundServiceType is not %s",

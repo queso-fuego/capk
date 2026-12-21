@@ -30,6 +30,21 @@ int capk_save(capk_app *a, const char *n, const void *d, size_t size) { (void)a;
 void *capk_load(capk_app *a, const char *n, size_t *size) { (void)a; (void)n; *size = 0; return NULL; }
 int capk_load_into(capk_app *a, const char *n, void *d, size_t size) { (void)a; (void)n; (void)d; (void)size; return 0; }
 
+static void (*life)(int);
+void capk_on_lifecycle(void (*fn)(int)) { life = fn; }
+static int asked_for, notices, noticed, stays_awake;    /* what the notification says, while there is one */
+static char notice_title[100];
+int capk_permission(capk_app *a, const char *name, int ask) { (void)a; (void)name; asked_for += ask; return 0; }
+int capk_background(capk_app *a, const capk_notice *n, int awake)
+{
+    (void)a;
+    noticed = n != NULL;
+    notices += noticed;
+    stays_awake = awake;
+    if (n) snprintf(notice_title, sizeof notice_title, "%s", n->title);
+    return 0;
+}
+
 static int meta;
 static struct { float x, y; } second;
 static int fingers = 1;
@@ -441,6 +456,33 @@ static int drawn(const char *name)
     return 0;
 }
 
+static int busy_within(int want) { for (int i = 0; i < 100; i++) { if ((shell_busy(front->sh) > 0) == want) return 1; turn(20); } return 0; }
+static void test_away(void)
+{
+    /* a shell that only waits is left to Android */
+    CHECK(busy_within(0), "a shell with nothing in it is busy: %d", shell_busy(front->sh));
+    life(0); CHECK(!noticed && !looking.on, "a waiting shell keeps the app going"); life(1); CHECK(!asked_for, "it asks for a permission");
+    /* a program, until it ends */
+    type_in("sleep 1.5\n"); CHECK(busy_within(1), "sleep does not count");
+    CHECK(!noticed, "it goes on while it is on the screen");
+    life(0); CHECK(noticed && stays_awake && !strcmp(notice_title, "sleep is running"), "left: %d, %s", noticed, notice_title);
+    int n = notices; fire(&looking); CHECK(notices == n && noticed, "the same is told again");
+    CHECK(busy_within(0), "sleep does not end"); fire(&looking); CHECK(!noticed && !looking.on, "it goes on after the last program");
+    life(1); CHECK(!asked_for, "nothing was kept, and it asks");
+    /* one behind the shell, a pipeline, one that was stopped; two shells */
+    type_in("sleep 30 & sleep 31 | cat &\n"); for (int i = 0; i < 100 && shell_busy(front->sh) != 3; i++) turn(20);
+    CHECK(shell_busy(front->sh) == 3, "%d programs behind, not 3", shell_busy(front->sh));
+    life(0); CHECK(noticed && !strcmp(notice_title, "A program is running"), "behind: %s", notice_title);
+    life(1); CHECK(!noticed && !looking.on && asked_for == 1, "back on the screen: %d, asked %d times", noticed, asked_for);
+    add_tab(&fake); wait_text("$ "); type_in("printf '\\033[?1049h'; sleep 32\n"); CHECK(busy_within(1), "the second shell"); for (int i = 0; i < 50 && !front->term.alt; i++) turn(20);
+    life(0); CHECK(noticed && stays_awake && !strcmp(notice_title, "Programs run in 2 shells"), "two: %s", notice_title);
+    close_tab(tabs[0]); fire(&looking); CHECK(noticed && !stays_awake && !strcmp(notice_title, "sleep is running"), "a program that has the screen keeps the phone awake: %s", notice_title);
+    life(1); CHECK(asked_for == 1, "it asks twice");
+    tap_on("CTRL"); type_in("z"); CHECK(busy_within(0), "a stopped program counts");
+    type_in("kill %1; printf '\\033[?1049l'\n"); for (int i = 0; i < 50 && front->term.alt; i++) turn(20);
+    rest();
+}
+
 static void test_tabs(const char *home)
 {
     char want[600];
@@ -599,6 +641,7 @@ static void test_app(const char *home)
     /* the end of the shell, and another */
     type_in("exit 3\n"); CHECK(wait_text("has ended (3)"), "the end is not told"); CHECK(front->over && !front->sh, "it still runs"); shot("ended");
     type_in("x"); CHECK(!front->over && front->sh, "a key starts no other"); type_in("echo ag''ain\n"); CHECK(wait_text("again"), "the second shell does nothing");
+    test_away();
     test_tabs(home);
 }
 

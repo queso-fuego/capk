@@ -3406,6 +3406,25 @@ static void test_term(void)
     NEED(press("CLOSE SHELL") && wait_log("term: 1 shells", 2000), "a second press does not close the shell");
     type_line("log -p i -t capk still$who");
     CHECK(wait_log("stillfirst", 5000), "the first shell does not go on");
+    /* left with the screen off, a program runs on, and the notification goes when it ends */
+    sh("logcat -c");
+    sh("shell input keyevent HOME");
+    msleep(1500);
+    CHECK(!log_has("app: also in the background"), "a shell that only waits keeps the app going");
+    launch();
+    msleep(1000);
+    type_line("i=0; while [ $i -lt 14 ]; do sleep 1; i=$((i+1)); log -p i -t capk tick$i; done");
+    msleep(1000);
+    sh("shell input keyevent BACK");                    /* the keyboard, if it is there, and the app */
+    sh("shell input keyevent HOME");
+    CHECK(wait_log("app: also in the background", 3000), "a program does not keep the app going");
+    char *left = out(NULL, "shell dumpsys activity services org.capk.term");
+    CHECK(strstr(left, "capk.Stay") && strstr(left, "isForeground=true"), "there is no service in the foreground");
+    free(left);
+    CHECK(wait_log("tick14", 20000), "the program does not run on");
+    CHECK(wait_log("app: only on the screen", 6000), "the notification stays after its end");
+    launch();
+    msleep(1000);
     /* the end of the shell, and another */
     sh("logcat -c");
     type_line("exit 3");

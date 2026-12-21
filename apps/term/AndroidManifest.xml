@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Pure-C NativeActivity app: no Java -->
+<!-- NativeActivity app in C; its classes.dex holds only the class that capk_background needs, written by
+     tools/mkdex.c -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
           package="org.capk.term"
           android:versionCode="1"
@@ -8,6 +9,11 @@
     <!-- for the bell, and for ping, nc and the like, which run as the app -->
     <uses-permission android:name="android.permission.VIBRATE"/>
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- for programs to run on in the background and with the screen off -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <application android:label="C Terminal" android:icon="@mipmap/icon" android:hasCode="true" android:debuggable="true"
                  android:extractNativeLibs="false">
         <activity android:name="android.app.NativeActivity"
@@ -19,5 +25,6 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <service android:name="capk.Stay" android:exported="false" android:foregroundServiceType="specialUse"/>
     </application>
 </manifest>

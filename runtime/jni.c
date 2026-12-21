@@ -1343,10 +1343,12 @@ typedef struct {
     int id, type;                       /* the notification's, as PLAY_NOTE; FOREGROUND_SERVICE_TYPE_... */
     int want;                           /* the app wants it */
     int asked;                          /* for the service, which is not there yet */
+    int dozes;                          /* the phone may sleep with the screen off */
     jobject object, note, lock;         /* global references */
 } behind;
 static behind follow = { .service = "capk.Follow", .tag = "location", .id = 0x6b71, .type = 8 };
 static behind record = { .service = "capk.Record", .tag = "record", .id = 0x6b72, .type = 128 };
+static behind stay = { .service = "capk.Stay", .tag = "app", .id = 0x6b73, .type = 0x40000000 };
 
 static void behind_over(jrun *r, behind *b)
 {
@@ -1379,7 +1381,7 @@ static int go_on(behind *b, capk_app *a, const capk_notice *n)
     r = run(env);
     char tag[32];
     snprintf(tag, sizeof tag, "capk:%s", b->tag);
-    stay_awake(&r, ctx, &b->lock, b->want, tag);
+    stay_awake(&r, ctx, &b->lock, b->want && !b->dozes, tag);
     end(env);
     if (was != b->want) LOGI("%s: %s", b->tag, b->want ? "also in the background" : "only on the screen");
     return ok ? 0 : -1;
@@ -1406,6 +1408,14 @@ int capk_record_background(capk_app *a, const capk_notice *n)
 }
 
 void capk__record_service(void *jnienv, void *service_object) { service_came(&record, jnienv, service_object); }
+
+int capk_background(capk_app *a, const capk_notice *n, int awake)
+{
+    stay.dozes = !awake;
+    return go_on(&stay, a, n);
+}
+
+void capk__stay_service(void *jnienv, void *service_object) { service_came(&stay, jnienv, service_object); }
 
 /* ------------------------------------------------------------------ where the phone is */
 

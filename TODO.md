@@ -14,6 +14,8 @@ Perhaps, for fun: a live wallpaper, an on-screen keyboard. Not planned: Vulkan (
 these apps), and more games or sensor apps, which would mostly repeat what is there.
 
 ## Features
+- [x] **Going on in the background**, for any app: `capk_background` (`STAY := 1`). term's programs run on when it
+      is left, until the last one has ended.
 - [x] **Several shells in term**, with a row of tabs that names what runs in each.
 - [x] **Playlists in music**: made, named, filled from all songs with a search or from the player, changed while they
       play, and put in order by dragging.
@@ -130,7 +132,6 @@ these apps), and more games or sensor apps, which would mostly repeat what is th
 - [x] **A terminal**: `apps/term` runs `/system/bin/sh` on a pty, with an emulator of xterm's that is a file of
       its own (`vt.c`). `platform/` has what it takes to start a program: `fork`, `execve`, the pty's functions,
       `termios.h`, `signal.h`; and `capk_font_has` says if a font has a character.
-      Not done: going on in the background (a foreground service, as the recorder's).
 - [x] **Video in camera**: `capk_camera_video` and `capk_camera_record`. The camera draws into the window of an
       H.264 encoder (`AMediaCodec`), and `runtime/mp4.c` writes the file: `AMediaMuxer`'s would be lost if the
       app is ended. Android's AAC encoder has 2048 samples before the sound, which the file says to skip.

@@ -701,6 +701,17 @@ struct capk_notice {
 };
 int   capk_notify(capk_app *a, int id, const capk_notice *n);
 void  capk_notify_cancel(capk_app *a, int id);
+/* For other work than sound or places: the app goes on in the background, after Back too (a->activity is NULL
+   then), as long as the notification n is shown, and Android neither freezes it nor ends it for its memory,
+   unless there is hardly any left. With awake the processor stays on while the screen is off, which costs battery;
+   without, all waits while the phone sleeps. Call it again to change either, and with n NULL when the work is
+   done. Start it while the app is on the screen, or in capk_on_lifecycle's fn as it leaves it: 0, or -1 if
+   Android says no. Without the permission POST_NOTIFICATIONS it works, but the notification does not show.
+   Needs STAY := 1 in the app's Makefile, which adds the class capk.Stay to the APK (tools/mkdex.c), and in the
+   manifest the permissions FOREGROUND_SERVICE, FOREGROUND_SERVICE_SPECIAL_USE, POST_NOTIFICATIONS and
+   WAKE_LOCK (android.permission.*), android:hasCode="true" and, inside <application>,
+   <service android:name="capk.Stay" android:exported="false" android:foregroundServiceType="specialUse"/>. */
+int   capk_background(capk_app *a, const capk_notice *n, int awake);
 
 /* Android freezes an app soon after it leaves the screen, and then its looper and timerfds
    wait. capk_wake_at(a, when) thaws it at `when` (CLOCK_BOOTTIME, ns) with an alarm, so a
@@ -972,6 +983,7 @@ int  capk__widget_show(capk_app *a, capk__widget_draw *draw);    /* how many wid
 int  capk__widget_tapped(void *env, void *intent, int *what);    /* 1 a tap, 0 draw it, -1 neither */
 extern int capk__recording;                               /* set by jni.c: capk_record_background */
 void capk__record_service(void *env, void *service);      /* from record.c */
+void capk__stay_service(void *env, void *service);        /* from stay.c */
 extern int capk__background;                              /* set by jni.c: capk_media keeps the sound going */
 void capk__media_event(int what, int64_t arg);            /* from play.c, these four */
 void capk__media_focus(int change);

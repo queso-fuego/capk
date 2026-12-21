@@ -348,8 +348,10 @@ press picks a word, whose ends can then be moved, to copy it. + starts another s
 - Lines, blocks and braille are drawn by `glyphs.c`, so that they meet; the rest are the phone's fonts.
 - The shell may do what the app may: read and write its own folder, and use the network. Android runs no program
   that an app wrote itself, so nothing can be installed; a script goes with `sh script`.
-- In the background it is frozen, as any app, and ends when Android needs the memory.
-- Not done: going on in the background, accents put over a letter that comes before them
+- Left while a program runs, it goes on, with a notification, until the last one has ended; also with the screen
+  off, but for programs that have the screen to themselves, such as vi. With nothing in its shells it is frozen,
+  as any app, and ends when Android needs the memory.
+- Not done: accents put over a letter that comes before them
   (as macOS names files).
 
 ![term](docs/term.png)
@@ -976,6 +978,10 @@ What the runtime offers, and an app that shows each:
   closed and the screen off, by a foreground service whose notification is `notice`. `RECORD := 1` in the app's
   Makefile puts its class, `capk.Record`, in the APK, written by `tools/mkdex.c`, with its methods in C
   (`runtime/record.c`). The manifest declares it and four permissions: see `capk.h` and `apps/recorder`.
+- **Other work in the background**: `capk_background(a, &notice, awake)` does the same for what is neither sound nor
+  a place, such as a program in `apps/term`. `STAY := 1` puts its class, `capk.Stay`, in the APK
+  (`runtime/stay.c`). Its service is of the type `specialUse`, for which Google Play wants a reason; Android itself
+  does not ask.
 - **Sensors**: `capk_sensor_start(a, ASENSOR_TYPE_ACCELEROMETER, period_us, fn)` calls `fn`
   with each sensor event on the main thread, only while the app is resumed (the sensor is off
   while paused). It returns -1 if the device has no such sensor. `<android/sensor.h>` follows

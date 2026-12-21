@@ -3,7 +3,8 @@
  * A tap brings the keyboard up; under the text are the keys that it lacks, where CTRL and ALT go with the
  * next key. A drag looks back, or in a program with a screen of its own is the arrow keys, or the wheel; two
  * fingers, or A- and A+, change the size. A long press picks a word, and then its ends can be moved.
- * + starts another shell, and with more than one a row of tabs shows them. A shell runs on while the app is in the background, until Android needs the memory. */
+ * + starts another shell, and with more than one a row of tabs shows them. A program runs on
+ * when the app is left, with a notification; shells that only wait are left to Android. */
 #include "capk.h"
 #include "glyphs.h"
 #include "shell.h"
@@ -308,7 +309,9 @@ static void add_tab(capk_app *a)                /* one more, in the folder of th
     t->term.user = t;
     front = was;
     if (vt_open(&t->term, cols, rows)) { ntabs--; free(t); capk_toast(a, "There is no memory for another shell"); return; }
-    if (ntabs == 1) { want_cols = cols; want_rows = rows; }
+    want_cols = cols;
+    want_rows = rows;
+    if (ntabs > 1) capk_timer_start(&resting, 80, on_rest, NULL);       /* the tabs took some rows from the others */
     show_tab(t);
     start_shell(t, has ? dir : NULL);
 }
@@ -428,7 +431,8 @@ static void press_close(void)
 {
     char name[64], text[120];
     if (ntabs < 2) return;
-    if (front->sh && sure != front && shell_name(front->sh, name, sizeof name)) {
+    if (front->sh && sure != front && shell_busy(front->sh)) {
+        if (!shell_name(front->sh, name, sizeof name)) strcpy(name, "A program");
         sure = front;
         snprintf(text, sizeof text, "%s is running: press again to end it", name);
         capk_toast(app, text);
@@ -442,6 +446,63 @@ static void tab_name(const tab *t, char *s, size_t n)
 {
     if (!t->sh) snprintf(s, n, "ended");
     else if (shell_name(t->sh, s, n) && *t->term.title) snprintf(s, n, "%s", t->term.title);
+}
+
+/* ------------------------------------------------------------------ in the background */
+
+/* When the app is left while programs run, a notification keeps it going until they have ended. A shell that
+   only waits is left to Android, which freezes the app. */
+static capk_timer looking;
+static int away, staying, asked_once;
+static char stay_title[100];
+
+static const capk_canvas *notice_icon(void)             /* a prompt */
+{
+    static uint32_t dots[48 * 48];
+    static capk_canvas c = { dots, 48, 48, 48 };
+    uint32_t on = RGB(255, 255, 255);
+    capk_line(&c, 9, 12, 21, 24, 5, on);
+    capk_line(&c, 21, 24, 9, 36, 5, on);
+    capk_rect(&c, 24, 34, 16, 5, on);
+    return &c;
+}
+
+static void keep_on(void *data)
+{
+    char title[sizeof stay_title] = "", name[64];
+    int busy = 0, awake = 0;
+    (void)data;
+    for (int i = 0; away && i < ntabs; i++) {
+        if (!tabs[i]->sh || !shell_busy(tabs[i]->sh)) continue;
+        if (!shell_name(tabs[i]->sh, name, sizeof name)) strcpy(name, "A program");
+        busy++;
+        awake |= !tabs[i]->term.alt;                    /* vi and the like wait for the user, who is not there */
+    }
+    if (busy == 1) snprintf(title, sizeof title, "%s is running", name);
+    else if (busy) snprintf(title, sizeof title, "Programs run in %d shells", busy);
+    static int was_awake;
+    if (busy && (!staying || awake != was_awake || strcmp(title, stay_title))) {
+        capk_notice n = { .title = title, .icon = notice_icon() };
+        if (!capk_background(app, &n, awake)) staying = 1;
+        strcpy(stay_title, title);
+        was_awake = awake;
+    } else if (!busy && staying) {
+        capk_background(app, NULL, 0);
+        staying = 0;
+    }
+    if (staying) capk_timer_start(&looking, 2000, keep_on, NULL);
+    else capk_timer_stop(&looking);
+}
+
+static void on_life(int resumed)
+{
+    int stayed = staying;
+    away = !resumed;
+    keep_on(NULL);
+    if (resumed && stayed && !asked_once) {             /* else the notification does not show */
+        asked_once = 1;
+        capk_permission(app, "android.permission.POST_NOTIFICATIONS", 1);
+    }
 }
 
 static int tab_key(int code, int meta, int down)        /* ctrl tab, ctrl shift tab; ctrl shift T and W */
@@ -942,6 +1003,7 @@ void app_init(capk_app *a)
     app = a;
     capk_load_into(a, "term.state", &kept, sizeof kept);
     if (!(kept.dp >= LEAST_DP && kept.dp <= MOST_DP)) kept.dp = 13;
+    capk_on_lifecycle(on_life);
     if (!mono) {
         mono = capk_font_system("monospace");
         for (int i = 1; i < 4; i++) styled[i] = capk_font_system_style("monospace", i & 1, i & 2);
