@@ -20,6 +20,7 @@ AAudioStream_getBufferSizeInFrames
 AAudioStream_getChannelCount
 AAudioStream_getFormat
 AAudioStream_getFramesPerBurst
+AAudioStream_getFramesRead
 AAudioStream_getFramesWritten
 AAudioStream_getPerformanceMode
 AAudioStream_getSampleRate

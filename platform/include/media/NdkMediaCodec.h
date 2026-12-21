@@ -32,6 +32,9 @@ AMediaCodec   *AMediaCodec_createEncoderByType(const char *mime_type);
 media_status_t AMediaCodec_delete(AMediaCodec *codec);
 media_status_t AMediaCodec_configure(AMediaCodec *codec, const AMediaFormat *format, ANativeWindow *surface,
                                      AMediaCrypto *crypto, uint32_t flags);
+/* an encoder's window, whose pictures it encodes, after configure and before start; to release (API 26) */
+media_status_t AMediaCodec_createInputSurface(AMediaCodec *codec, ANativeWindow **surface);
+media_status_t AMediaCodec_signalEndOfInputStream(AMediaCodec *codec);          /* the last picture was sent (API 26) */
 media_status_t AMediaCodec_start(AMediaCodec *codec);
 media_status_t AMediaCodec_stop(AMediaCodec *codec);
 media_status_t AMediaCodec_flush(AMediaCodec *codec);   /* forgets every buffer, queued or handed out */

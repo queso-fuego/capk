@@ -1197,6 +1197,98 @@ static void test_camera(void)
     finish();
 }
 
+/* camera's videos: one that is stopped, one that ends as the app is left and one as it is closed, one that is cut short as the
+   process ends, which the next start makes whole, and one of the other camera. What the picture shows does
+   not matter: that the phone's decoder makes one of it, for the thumbnail and the review, does. */
+static int video_saved(const char *log, char *path, size_t n, int least_ms)
+{
+    char ms[32] = "";
+    if (!wait_log(log, 8000) || !log_value("camera: saved ", " ", path, n)) return 0;
+    int made = log_value(" frames of sound, ", " ", ms, sizeof ms) && atoi(ms) >= least_ms;
+    CHECK(made, "%s ms of %d are in %s", ms, least_ms, path);
+    return 1;
+}
+static void test_film(void)
+{
+    screen s;
+    char path[5][160] = { "" }, v[64];
+    if (start("camera", &s)) return;
+    sh("shell pm grant org.capk.camera " CAMERA);
+    sh("shell pm grant org.capk.camera android.permission.RECORD_AUDIO");
+    restart(&s);
+    NEED(wait_log(" on the screen", 5000), "no frames come");
+    msleep(300);
+    sh("logcat -c");
+    NEED(press("PHOTO") && wait_log(" on the screen", 5000), "PHOTO does not change to VIDEO");
+    NEED(press("RECORD") && wait_log("film: the first picture", 5000), "RECORD does not");
+    CHECK(log_has("with sound"), "it has no sound");
+    msleep(3000);
+    CHECK(!button_now("VIDEO") && !button_now("BACK"), "while it records, the camera can be changed");
+    NEED(press("STOP") && video_saved("camera: saved ", path[0], sizeof *path, 2800), "STOP saves nothing");
+    char *row = out(NULL, "shell ls -a /storage/emulated/0/DCIM/capk");
+    CHECK(strstr(row, strrchr(path[0], '/') + 1) && !strstr(row, " .CAPK"), "it is not there, or a hidden one is: %.200s", row);
+    free(row);
+    msleep(1500);
+    NEED(button_now("LAST"), "it is not shown small");
+    NEED(press("LAST"), "no LAST");
+    msleep(1500);
+    CHECK(button_now("PLAY") && button_now("SHARE"), "it is not shown whole");
+    press("PLAY");
+    msleep(2500);
+    row = out(NULL, "shell dumpsys activity activities");
+    const char *top = strstr(row, "opResumedActivity");
+    CHECK(top && !strstr(top, "org.capk.camera") + (strstr(top, "org.capk.camera") > strchr(top, '\n')), "PLAY opens nothing");
+    free(row);
+    sh("shell input keyevent BACK");                    /* the player's */
+    msleep(1500);
+    CHECK(button_now("PLAY"), "BACK does not come back from it");
+    sh("shell input keyevent BACK");                    /* the review's */
+    msleep(500);
+    NEED(button_now("RECORD"), "BACK does not leave the review");
+
+    sh("logcat -c");                                    /* left */
+    NEED(press("RECORD") && wait_log("film: the first picture", 5000), "RECORD does not, the second time");
+    msleep(1500);
+    sh("shell input keyevent HOME");
+    NEED(video_saved("camera: saved ", path[1], sizeof *path, 1300), "left, it is not saved");
+    launch();
+    msleep(1500);
+
+    sh("logcat -c");                                    /* cut short */
+    NEED(press("RECORD") && wait_log("film: the first picture", 5000), "RECORD does not, the third time");
+    msleep(2500);
+    sh("shell am force-stop org.capk.camera");
+    sh("logcat -c");
+    launch();
+    NEED(video_saved("camera: saved ", path[2], sizeof *path, 2000), "cut short, it is not saved");
+    row = out(NULL, "shell 'ls -a /storage/emulated/0/DCIM/capk; run-as org.capk.camera ls files'");
+    CHECK(!strstr(row, "\n.CAPK") && !strstr(row, ".index"), "it leaves files: %.300s", row);
+    free(row);
+    wait_log(" on the screen", 5000);
+
+    sh("logcat -c");                                    /* the front camera, and photos again */
+    if (press("BACK") && wait_log(" on the screen", 5000)) {
+        sh("logcat -c");
+        NEED(press("PHOTO") && wait_log(" on the screen", 5000) && press("RECORD") && wait_log("film: the first picture", 5000),
+             "RECORD does not with the front camera");
+        msleep(1500);
+        NEED(press("STOP") && video_saved("camera: saved ", path[3], sizeof *path, 1300), "nor does STOP");
+        wait_log(" on the screen", 5000);
+        msleep(500);
+        sh("logcat -c");
+        NEED(press("VIDEO") && wait_log(" on the screen", 5000), "VIDEO does not change to PHOTO");
+        CHECK(log_value(", photos ", "\n", v, sizeof v) && button_now("SHOOT"), "it takes no photos then");
+        sh("logcat -c");                                /* BACK closes the activity */
+        NEED(press("PHOTO") && wait_log(" on the screen", 5000) && press("RECORD") && wait_log("film: the first picture", 5000),
+             "RECORD does not, the last time");
+        msleep(1500);
+        sh("shell input keyevent BACK");
+        NEED(video_saved("camera: saved ", path[4], sizeof *path, 1300), "closed, it is not saved");
+    }
+    for (int i = 0; i < 5; i++) if (strstr(path[i], "/DCIM/capk/CAPK_")) sh("shell rm -f %s", path[i]);
+    finish();
+}
+
 /* Two images, which fetch's test serves (/capk-test.webp, /capk-test.png) and view's test
    puts in shared storage */
 /* an animated WebP, 48x48, RGB(200, 30, 150) then RGB(30, 160, 90), 300 ms each,
@@ -3034,7 +3126,7 @@ int main(int argc, char **argv)
         { "tilt", test_tilt }, { "keys", test_keys }, { "pad", test_pad }, { "fetch", test_fetch },
         { "devinfo", test_devinfo }, { "timer", test_timer }, { "calc", test_calc },
         { "snake", test_snake }, { "tuner", test_tuner }, { "view", test_view },
-        { "camera", test_camera }, { "fonts", test_fonts }, { "gltests", test_gltests },
+        { "camera", test_camera }, { "film", test_film }, { "fonts", test_fonts }, { "gltests", test_gltests },
         { "notes", test_notes }, { "widget", test_widget }, { "sheet", test_sheet }, { "read", test_read }, { "share", test_share },
         { "scan", test_scan }, { "music", test_music }, { "video", test_video },
         { "compass", test_compass }, { "track", test_track }, { "noise", test_noise }, { "recorder", test_recorder },

@@ -103,7 +103,8 @@ static int open_stream(line *l, int channels)
        latency; a device that lacks it gets the default input */
     int live = l->direction == AAUDIO_DIRECTION_INPUT && !relaxed;
     aaudio_result_t r = try_open(l, channels, live ? AAUDIO_INPUT_PRESET_VOICE_PERFORMANCE
-                                : l->direction == AAUDIO_DIRECTION_INPUT ? AAUDIO_INPUT_PRESET_GENERIC : 0);
+                                : l->direction != AAUDIO_DIRECTION_INPUT ? 0
+                                : capk__audio_camera ? AAUDIO_INPUT_PRESET_CAMCORDER : AAUDIO_INPUT_PRESET_GENERIC);
     if (r != AAUDIO_OK && live) {
         LOGI("record: no VOICE_PERFORMANCE input (%s), the default instead",
              AAudio_convertResultToText(r));
@@ -194,6 +195,16 @@ static int setup(capk_app *a)
 }
 
 void capk_audio_relaxed(int on) { relaxed = on; }
+
+int capk__audio_camera;             /* the input opened next is for a camera's sound */
+
+int64_t capk__audio_in_ns(int frames)
+{
+    int64_t frame, ns, read = AAudioStream_getFramesRead(in.stream);
+    if (AAudioStream_getTimestamp(in.stream, CLOCK_MONOTONIC, &frame, &ns) == AAUDIO_OK)
+        return ns + (read - frame) * 1000000000 / in.rate;
+    return capk_now_ns() - (int64_t)frames * 1000000000 / in.rate;      /* not known yet */
+}
 
 int capk_audio_start(capk_app *a, int channels, capk_audio_fill *fill, void *user)
 {

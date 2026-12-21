@@ -7,6 +7,7 @@
  * three canvases: the converter fills `back`, the main thread draws `front`, and they trade
  * through `mid` with an atomic exchange, whose FRESH bit says mid holds a frame not yet
  * shown. A byte down a pipe on the main looper says a frame, a photo or an error has come.
+ * For a film (film.c) a session has the window of an encoder instead of the photos' reader.
  * The camera is closed on pause, so other apps can have it, and opened again on resume. */
 #include "capk.h"
 #include <android/looper.h>
@@ -43,13 +44,15 @@ static int resumed, state, pipe_fd[2] = { -1, -1 };
 static int want = -1, want_w, want_h;   /* the camera asked for, and its size */
 static int open_i = -1;                 /* the camera the buffers are for */
 static int frame_w, frame_h, jpeg_w, jpeg_h;
+static const capk__film_hooks *film;     /* NULL: photos */
+static int film_w, film_h;
 
 static ACameraDevice *dev;
 static ACameraCaptureSession *session;
 static AImageReader *preview, *still;
 static ACaptureSessionOutputContainer *outputs;
-static ACaptureSessionOutput *preview_out, *still_out;
-static ACameraOutputTarget *preview_target, *still_target;
+static ACaptureSessionOutput *preview_out, *still_out, *film_out;
+static ACameraOutputTarget *preview_target, *still_target, *film_target;
 static ACaptureRequest *repeat_req, *still_req;
 
 /* frames: buf[back] is the converter's, buf[front] the main thread's, mid between them */
@@ -173,6 +176,48 @@ static int pick_sizes(const camera *c, int max_w, int max_h)
     return 0;
 }
 
+/* a film's sizes: the largest up to 1920x1080 that is 16:9, or else of any shape, and the frames' of the same
+   shape within 1280x720, as they are only to look at, and are converted without the GPU */
+static int pick_film(const camera *c)
+{
+    ACameraMetadata *m = NULL;
+    if (ACameraManager_getCameraCharacteristics(mgr, c->id, &m) != ACAMERA_OK) return -1;
+    ACameraMetadata_const_entry e;
+    film_w = film_h = frame_w = frame_h = jpeg_w = jpeg_h = 0;
+    int any = ACameraMetadata_getConstEntry(m, ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS, &e) == ACAMERA_OK;
+    for (int wide = 1; any && wide >= 0 && !film_w; wide--)
+        for (uint32_t i = 0; i + 4 <= e.count; i += 4) {
+            const int32_t *v = e.data.i32 + i;
+            if (v[0] != AIMAGE_FORMAT_PRIVATE || v[3] != OUTPUT || v[1] > 1920 || v[2] > 1080 || (v[1] | v[2]) & 1 ||
+                (wide && !same_shape(v[1], v[2], 16, 9)) || area(v[1], v[2]) <= area(film_w, film_h)) continue;
+            int yw = 0, yh = 0;
+            for (uint32_t k = 0; k + 4 <= e.count; k += 4) {
+                const int32_t *y = e.data.i32 + k;
+                if (y[0] == AIMAGE_FORMAT_YUV_420_888 && y[3] == OUTPUT && y[1] <= 1280 && y[2] <= 960 &&
+                    same_shape(y[1], y[2], v[1], v[2]) && area(y[1], y[2]) > area(yw, yh)) { yw = y[1]; yh = y[2]; }
+            }
+            if (yw) { film_w = v[1]; film_h = v[2]; frame_w = yw; frame_h = yh; }
+        }
+    ACameraMetadata_free(m);
+    if (!film_w) { LOGE("camera %s: no size for a film", c->id); return -1; }
+    LOGI("camera %s: frames %dx%d, films %dx%d", c->id, frame_w, frame_h, film_w, film_h);
+    return 0;
+}
+
+/* 30 frames a second, also in the dark, if the camera has that */
+static void steady_rate(const camera *c, ACaptureRequest *r)
+{
+    ACameraMetadata *m = NULL;
+    ACameraMetadata_const_entry e;
+    int32_t want_fps[2] = { 30, 30 };
+    if (ACameraManager_getCameraCharacteristics(mgr, c->id, &m) != ACAMERA_OK) return;
+    if (ACameraMetadata_getConstEntry(m, ACAMERA_CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES, &e) == ACAMERA_OK)
+        for (uint32_t i = 0; i + 2 <= e.count; i += 2)
+            if (e.data.i32[i] == 30 && e.data.i32[i + 1] == 30)
+                ACaptureRequest_setEntry_i32(r, ACAMERA_CONTROL_AE_TARGET_FPS_RANGE, 2, want_fps);
+    ACameraMetadata_free(m);
+}
+
 /* degrees clockwise to turn camera c's frames (and photos) upright on the screen: the sensor's
    own turn, less the screen's for a back camera; for a front one, which is then mirrored,
    plus it */
@@ -273,6 +318,7 @@ static void deliver_photo(const void *data, size_t size)
 /* everything the camera holds, in the order it lets go */
 static void close_camera(void)
 {
+    if (film) film->ending();
     if (session) ACameraCaptureSession_close(session);
     session = NULL;
     if (dev) ACameraDevice_close(dev);         /* waits for its captures to end */
@@ -282,12 +328,15 @@ static void close_camera(void)
     repeat_req = still_req = NULL;
     if (preview_target) ACameraOutputTarget_free(preview_target);
     if (still_target) ACameraOutputTarget_free(still_target);
-    preview_target = still_target = NULL;
+    if (film_target) ACameraOutputTarget_free(film_target);
+    preview_target = still_target = film_target = NULL;
     if (outputs) ACaptureSessionOutputContainer_free(outputs);
     outputs = NULL;
     if (preview_out) ACaptureSessionOutput_free(preview_out);
     if (still_out) ACaptureSessionOutput_free(still_out);
-    preview_out = still_out = NULL;
+    if (film_out) ACaptureSessionOutput_free(film_out);
+    preview_out = still_out = film_out = NULL;
+    if (film) film->closed();
     if (preview) AImageReader_delete(preview);  /* waits for on_preview to return */
     if (still) AImageReader_delete(still);
     preview = still = NULL;
@@ -307,7 +356,17 @@ static void free_buffers(void)
     open_i = -1;
 }
 
-/* the reader for one stream and the session output and request target for its window */
+/* the session output and request target for a window */
+static int add_window(ANativeWindow *win, ACaptureSessionOutput **out, ACameraOutputTarget **t)
+{
+    if (!win) return -1;
+    if (ACaptureSessionOutput_create(win, out) != ACAMERA_OK) { *out = NULL; return -1; }
+    if (ACaptureSessionOutputContainer_add(outputs, *out) != ACAMERA_OK) return -1;
+    if (ACameraOutputTarget_create(win, t) != ACAMERA_OK) { *t = NULL; return -1; }
+    return 0;
+}
+
+/* the reader for one stream, and those for its window */
 static int add_output(int w, int h, int format, int images, AImageReader_ImageListener *l,
                       AImageReader **r, ACaptureSessionOutput **out, ACameraOutputTarget **t)
 {
@@ -315,10 +374,7 @@ static int add_output(int w, int h, int format, int images, AImageReader_ImageLi
     if (AImageReader_new(w, h, format, images, r) != AMEDIA_OK) { *r = NULL; return -1; }
     if (AImageReader_setImageListener(*r, l) != AMEDIA_OK ||
         AImageReader_getWindow(*r, &win) != AMEDIA_OK) return -1;
-    if (ACaptureSessionOutput_create(win, out) != ACAMERA_OK) { *out = NULL; return -1; }
-    if (ACaptureSessionOutputContainer_add(outputs, *out) != ACAMERA_OK) return -1;
-    if (ACameraOutputTarget_create(win, t) != ACAMERA_OK) { *t = NULL; return -1; }
-    return 0;
+    return add_window(win, out, t);
 }
 
 static const char *status_text(camera_status_t s)
@@ -338,7 +394,7 @@ static int open_camera(void)
     const camera *c = &cams[want];
     if (open_i != want) {
         free_buffers();
-        if (pick_sizes(c, want_w, want_h)) { state = CAPK_CAMERA_FAILED; return -1; }
+        if (film ? pick_film(c) : pick_sizes(c, want_w, want_h)) { state = CAPK_CAMERA_FAILED; return -1; }
         for (int i = 0; i < 3; i++)
             if (!(buf[i].px = malloc((size_t)frame_w * frame_h * sizeof *buf[i].px))) {
                 free_buffers();
@@ -366,6 +422,7 @@ static int open_camera(void)
     }
     if (add_output(frame_w, frame_h, AIMAGE_FORMAT_YUV_420_888, 3, &preview_listener, &preview,
                    &preview_out, &preview_target)) goto fail;
+    if (film && add_window(film->window(film_w, film_h), &film_out, &film_target)) goto fail;
     if (jpeg_w && add_output(jpeg_w, jpeg_h, AIMAGE_FORMAT_JPEG, 2, &still_listener, &still,
                              &still_out, &still_target)) goto fail;
     step = "session";
@@ -375,10 +432,12 @@ static int open_camera(void)
         goto fail;
     }
     step = "requests";
-    if (ACameraDevice_createCaptureRequest(dev, TEMPLATE_PREVIEW, &repeat_req) != ACAMERA_OK) {
+    if (ACameraDevice_createCaptureRequest(dev, film ? TEMPLATE_RECORD : TEMPLATE_PREVIEW, &repeat_req)
+        != ACAMERA_OK) {
         repeat_req = NULL;
         goto fail;
     }
+    if (film) steady_rate(c, repeat_req);
     if (ACaptureRequest_addTarget(repeat_req, preview_target) != ACAMERA_OK) goto fail;
     if (still_target) {
         if (ACameraDevice_createCaptureRequest(dev, TEMPLATE_STILL_CAPTURE, &still_req)
@@ -515,6 +574,32 @@ int capk_camera_photo(capk_app *a, capk_photo_fn *fn, void *user)
     }
     return 0;
 }
+
+void capk__camera_reopen(void)
+{
+    if (!dev) return;
+    close_camera();
+    if (resumed) open_camera();
+}
+
+void capk__camera_film(const capk__film_hooks *f)
+{
+    if (f == film) return;
+    int on = dev != NULL;
+    if (on) close_camera();
+    film = f;
+    if (want < 0) return;
+    free_buffers();                             /* other sizes */
+    if (on && resumed) open_camera();
+}
+
+int capk__camera_shoot(void)
+{
+    if (!session || !film_target || ACaptureRequest_addTarget(repeat_req, film_target) != ACAMERA_OK) return -1;
+    return ACameraCaptureSession_setRepeatingRequest(session, NULL, 1, &repeat_req, NULL) == ACAMERA_OK ? 0 : -1;
+}
+
+int capk__camera_turn(void) { return want < 0 ? 0 : turn_for(&cams[want]); }
 
 void capk_camera_stop(capk_app *a)
 {

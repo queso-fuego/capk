@@ -366,6 +366,25 @@ const capk_canvas *capk_camera_frame(capk_app *a);
    capk_media_scan, for the gallery to show it. */
 typedef void capk_photo_fn(capk_app *a, void *user, const void *jpeg, size_t size);
 int  capk_camera_photo(capk_app *a, capk_photo_fn *fn, void *user);
+/* Films (runtime/film.c, mp4.c). capk_camera_video(a, 1), before capk_camera_start or while the camera is on,
+   makes it a video camera: the frames then are 16:9, as the film will be, and there are no photos; with 0, all
+   of it is as before. capk_camera_record starts a film once frames come: 1920x1080 pixels, or less if the
+   camera has no such size, 30 a second in H.264, about 120 MB a minute, and with sound if the app holds
+   RECORD_AUDIO, for which it has to ask before. It takes over two files, open for reading and writing and
+   empty: the film, and its index, which is for the app's own directory (internalDataPath). -1 if it does not
+   start: they are closed then.
+   The film ends with capk_camera_record_stop, and also when the app is paused, when the camera is lost and
+   when the phone is full. over(), on the main thread, says that it is written and closed, and the index can
+   be deleted: bad is 0, 1 if its end is missing, or -1 if there is no film at all. capk_camera_record_ms is
+   how long it is, or -1 if none is recorded: ask it now and then, as that also ends one that cannot go on.
+   If the app was ended in the middle of a film, the two files are still there. capk_camera_rescue makes a
+   film of them, on a thread of the app's; it closes them: 0, or -1 if there is nothing in it. */
+typedef void capk_film_fn(capk_app *a, void *user, int bad);
+void    capk_camera_video(capk_app *a, int on);
+int     capk_camera_record(capk_app *a, int file, int index, capk_film_fn *over, void *user);
+void    capk_camera_record_stop(capk_app *a);
+int64_t capk_camera_record_ms(capk_app *a);
+int     capk_camera_rescue(int file, int index);
 void capk_camera_stop(capk_app *a);
 
 /* state kept across a restart (runtime/capk.c). Android may stop an app in the background,
@@ -443,7 +462,7 @@ int  capk_decode_seek(capk_decoder *d, int64_t ms);
 const capk_decode_info *capk_decode_about(const capk_decoder *d);
 void capk_decode_close(capk_decoder *d);              /* NULL is fine */
 
-/* sound written (runtime/encode.c, m4a.c), as AAC with 1 or 2 channels. capk_encode_open writes to fd, which it
+/* sound written (runtime/encode.c, mp4.c), as AAC with 1 or 2 channels. capk_encode_open writes to fd, which it
    takes over, a stream that can be played at any time up to what was written last (an .aac file): a
    recording that is cut short is not lost. rate is what capk_audio_record returned, or another usual one;
    for a voice 64 to 96 kbps are plenty. NULL if that cannot be. capk_encode_write takes interleaved floats,
@@ -792,8 +811,39 @@ char *capk_opened_text(capk_app *a, char *title, size_t size);
                android:exported="false" android:grantUriPermissions="true"/> */
 int   capk_share_text(capk_app *a, const char *text);
 int   capk_share_file(capk_app *a, const char *name);
+/* The same file opened in the app that the user has for its kind, or picks: 0, or -1 if there is none. */
+int   capk_open_file(capk_app *a, const char *name);
 
 /* internal */
+/* between camera.c and film.c, so that an app without films does not link the encoders: a window for the video,
+   which camera.c asks for as it opens; the camera is about to close, and has closed */
+typedef struct {
+    ANativeWindow *(*window)(int w, int h);
+    void (*ending)(void), (*closed)(void);
+} capk__film_hooks;
+void capk__camera_film(const capk__film_hooks *f);        /* NULL: photos */
+int  capk__camera_shoot(void);                            /* the camera's pictures go to that window too */
+int  capk__camera_turn(void);                             /* degrees clockwise that turn them upright */
+void capk__camera_reopen(void);
+extern int capk__audio_camera;                            /* audio.c: for the input that is opened next */
+int64_t capk__audio_in_ns(int frames);                    /* in take(): when its first frame was heard */
+capk_encoder *capk__encode_to(int (*put)(void *user, const uint8_t *d, size_t n), void *user,
+                              int rate, int channels, int kbps);        /* each frame of AAC to put(), without a header */
+/* mp4.c: a film's frames go into a file after capk__mp4_begin, and a line on each into another, the index,
+   after its head; capk__mp4_film makes the file whole, and closes both. sound: it is for an .m4a. */
+typedef struct {
+    uint32_t magic;
+    int32_t w, h, turn;                                   /* of the pictures as they are encoded; clockwise */
+    int32_t rate, channels, delay;                        /* the sound, 0 without; samples that come before it */
+    uint32_t nsps, npps;                                  /* H.264's parameters */
+    uint8_t sps[256], pps[128];
+} capk__film_head;
+typedef struct { uint32_t size, kind; int64_t us; } capk__film_line;
+enum { CAPK__FILM = 0x6d6c6631, CAPK__PICTURE = 0, CAPK__KEY, CAPK__SOUND };
+int    capk__mp4_begin(int fd, int sound);
+int    capk__mp4_film(int fd, int index);
+int    capk__mp4_parameters(const uint8_t *d, size_t n, capk__film_head *f);     /* sps and pps, from the encoder's */
+size_t capk__mp4_units(const uint8_t *d, size_t n, uint8_t *out);                /* a frame of its, as a file has them */
 const char *capk__data_dir(void);                         /* internalDataPath, kept */
 void capk__wake(void *env, void *context);                /* from wake.c: the alarm came; and widget.c */
 extern void (*capk__on_theme)(capk_app *a);               /* capk_set_theme was called */

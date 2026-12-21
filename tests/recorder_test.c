@@ -1,5 +1,5 @@
 /* Host-side test of apps/recorder under ASan/UBSan: main.c is in here, with sound.c, its threads and
- * runtime/m4a.c as they are; the microphone, the encoder, the decoder and the touches are faked. The
+ * runtime/mp4.c as they are; the microphone, the encoder, the decoder and the touches are faked. The
  * encoder's frames hold the samples' numbers, so that what was said is found again in the files.
  *   recorder_test DIR SANS BOLD      its screens go to DIR/NAME.png, its files to DIR/Recordings */
 #define TEST "recorder"

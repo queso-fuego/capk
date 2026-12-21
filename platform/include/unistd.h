@@ -14,6 +14,7 @@ ssize_t pread(int fd, void *buf, size_t n, off_t off);
 ssize_t readlink(const char *path, char *buf, size_t n);
 int close(int fd);
 off_t lseek(int fd, off_t off, int whence);
+int ftruncate(int fd, off_t size);
 int pipe(int fds[2]);
 int pipe2(int fds[2], int flags);
 int dup(int fd);

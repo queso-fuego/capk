@@ -1,6 +1,6 @@
 /* capk sound written: floats through Android's AAC encoder (AMediaCodec) into a stream of frames, each
  * with a header of its own (ADTS), so that the file can be played up to its last frame whatever ends the
- * app. m4a.c makes an M4A file of such a stream. */
+ * app. mp4.c makes an M4A file of such a stream. */
 #include "capk.h"
 #include <media/NdkMediaCodec.h>
 #include <errno.h>
@@ -12,16 +12,19 @@
 
 struct capk_encoder {
     AMediaCodec *codec;
-    int fd, rate, rate_index, channels, failed;
+    int (*put)(void *user, const uint8_t *d, size_t n);     /* takes a frame: 0 or -1 */
+    void *user;
+    int fd, rate, rate_index, channels, failed;             /* fd: -1 with another put */
     int64_t frames;                     /* given to the codec */
 };
 
 /* ADTS has these rates only, by their place here */
 static const int rates[] = { 96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000 };
 
-/* one frame of n bytes, after its header */
-static int write_frame(capk_encoder *e, const uint8_t *d, size_t n)
+/* one frame of n bytes into the stream, after its header */
+static int write_frame(void *user, const uint8_t *d, size_t n)
 {
+    capk_encoder *e = user;
     uint8_t f[8192];
     size_t all = n + 7;
     if (all > sizeof f) return -1;
@@ -55,26 +58,33 @@ static int drain(capk_encoder *e, int64_t wait_us)
         uint8_t *d = AMediaCodec_getOutputBuffer(e->codec, (size_t)i, &room);
         int bad = 0;
         if (d && info.size > 0 && !(info.flags & AMEDIACODEC_BUFFER_FLAG_CODEC_CONFIG))
-            bad = write_frame(e, d + info.offset, (size_t)info.size);
+            bad = e->put(e->user, d + info.offset, (size_t)info.size);
         AMediaCodec_releaseOutputBuffer(e->codec, (size_t)i, 0);
         if (bad) return -1;
         if (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) return 1;
     }
 }
 
-capk_encoder *capk_encode_open(int fd, int rate, int channels, int kbps)
+static int find_rate(int rate)
 {
     int k = 0, known = sizeof rates / sizeof *rates;
     while (k < known && rates[k] != rate) k++;
-    capk_encoder *e = fd >= 0 && k < known && channels >= 1 && channels <= 2 ? calloc(1, sizeof *e) : NULL;
+    return k < known ? k : -1;
+}
+
+capk_encoder *capk__encode_to(int (*put)(void *, const uint8_t *, size_t), void *user, int rate, int channels, int kbps)
+{
+    int k = find_rate(rate);
+    capk_encoder *e = k >= 0 && channels >= 1 && channels <= 2 ? calloc(1, sizeof *e) : NULL;
     if (e) e->codec = AMediaCodec_createEncoderByType("audio/mp4a-latm");
     if (!e || !e->codec) {
         LOGE("encode: no encoder for %d Hz, %d channels", rate, channels);
         free(e);
-        if (fd >= 0) close(fd);
         return NULL;
     }
-    e->fd = fd;
+    e->put = put;
+    e->user = user;
+    e->fd = -1;
     e->rate = rate;
     e->rate_index = k;
     e->channels = channels;
@@ -90,10 +100,17 @@ capk_encoder *capk_encode_open(int fd, int rate, int channels, int kbps)
     if (s != AMEDIA_OK) {
         LOGE("encode: the encoder does not start (%d)", (int)s);
         AMediaCodec_delete(e->codec);
-        close(fd);
         free(e);
         return NULL;
     }
+    return e;
+}
+
+capk_encoder *capk_encode_open(int fd, int rate, int channels, int kbps)
+{
+    capk_encoder *e = fd >= 0 ? capk__encode_to(write_frame, NULL, rate, channels, kbps) : NULL;
+    if (e) { e->fd = fd; e->user = e; }
+    else if (fd >= 0) close(fd);
     return e;
 }
 
@@ -140,8 +157,7 @@ int capk_encode_close(capk_encoder *e)
     }
     AMediaCodec_stop(e->codec);
     AMediaCodec_delete(e->codec);
-    if (fsync(e->fd)) over = -1;
-    if (close(e->fd)) over = -1;
+    if (e->fd >= 0 && (fsync(e->fd) | close(e->fd))) over = -1;
     free(e);
     return over == 1 ? 0 : -1;
 }

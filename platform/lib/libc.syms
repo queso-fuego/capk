@@ -41,6 +41,7 @@ freeifaddrs
 fseek
 fsync
 ftell
+ftruncate
 fwrite
 gai_strerror
 getaddrinfo

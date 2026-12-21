@@ -92,6 +92,7 @@ int32_t AAudioStream_getBufferSizeInFrames(AAudioStream *s);
 int32_t AAudioStream_getBufferCapacityInFrames(AAudioStream *s);
 int32_t AAudioStream_getFramesPerBurst(AAudioStream *s);
 int64_t AAudioStream_getFramesWritten(AAudioStream *s);
+int64_t        AAudioStream_getFramesRead(AAudioStream *s);     /* by the app, of an input stream, since it opened */
 aaudio_result_t AAudioStream_getTimestamp(AAudioStream *s, clockid_t clock, int64_t *frame, int64_t *ns);
 int32_t AAudioStream_getXRunCount(AAudioStream *s);
 int32_t AAudioStream_getSampleRate(AAudioStream *s);

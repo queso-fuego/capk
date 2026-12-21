@@ -121,13 +121,21 @@ one that another app shares with this one, or opens with it, is shown.
 
 ![view](docs/view.png)
 
-`apps/camera` shows the camera's live picture and takes photos, saved in `DCIM/capk` in shared
-storage, where the gallery finds them. The round shutter, a volume key or a hardware camera key
-takes one; the button beside it goes between the cameras (BACK, FRONT), and the last photo shows
-small on the other side, a tap on it showing it whole, to SHARE. The front camera's picture is mirrored,
-as a mirror would show it, and its photos are not. The first start asks for the camera; if
-refused, an ALLOW button. Waydroid passes a desktop webcam through, but its camera HAL cannot
-fill the frames an app reads, so there the app says the camera failed. Here on a Pixel 8:
+`apps/camera` shows the camera's live picture and takes photos and videos, saved in `DCIM/capk` in shared
+storage, where the gallery finds them. PHOTO / VIDEO at the top says which. The round shutter, a volume key
+or a hardware camera key takes a photo, or starts and stops a video; the button beside it goes between the
+cameras (BACK, FRONT). The last photo or video shows small on the other side, and a tap on it shows it whole,
+to SHARE, or to PLAY in the phone's video app. The front camera's picture is mirrored, as a mirror would
+show it, and what it takes is not. The first start asks for the camera; if refused, an ALLOW button.
+- A video is 1920x1080 at 30 pictures a second, H.264 and AAC in an MP4 file, about 120 MB a minute. The first
+  change to VIDEO asks for the microphone; without it, videos have no sound.
+- Leaving the app ends a video and saves it. If the app is ended in the middle of one, the next start saves
+  what there is.
+- Waydroid passes a desktop webcam through, but its camera HAL cannot fill the frames an app reads, so there
+  the app says the camera failed.
+- Not done: a light, zoom, a hold in a video, 4K, photos while a video is recorded.
+
+Here on a Pixel 8, before it had videos:
 
 ![camera](docs/camera.png)
 
@@ -508,8 +516,10 @@ it, and delete the two overlay files.
 - `tests/recorder_test.c` runs all of `apps/recorder` under ASan/UBSan and then TSan, with the microphone and the
   codecs faked: each sample said must be in the file, also over a hold, at a microphone's other rates, and when
   the phone is full or the app ended in the middle; its screens are left in `tests/build/recorder/`
-- `tests/m4a_test.c` makes M4A files (`runtime/m4a.c`) of streams cut off at every byte; with ffmpeg on the
-  build machine, those of real ones must decode to the very samples of the stream
+- `tests/mp4_test.c` makes M4A files (`runtime/mp4.c`) of streams cut off at every byte. With ffmpeg on the
+  build machine (`mp4_test.sh`), those of real ones must decode to the very samples of the stream, and films
+  to the very pictures, turned each way, with a click in the sound within 4 ms of its time, though the sound's
+  clock is wrong by a thousandth; also cut off, and on a full phone
 - `tests/maze_test.c` steers a marble through all 99 levels of `apps/maze` as a careful player would, without a
   fall; shakes it at random for a quarter of an hour, when it must never be in a wall; measures the sounds; and runs
   the app with the sensor faked, held in five ways on a turned screen, under ASan/UBSan
@@ -559,7 +569,8 @@ next app. To find buttons it sets `debug.capk.test=1`, in which
 the runtime answers F12 by logging the screen size, the insets and each button the last frame
 drew.
 
-Three tests check a feature, not one app. `sheet` shares from app to app through Android's own share
+Four tests check a feature, not one app. `film` is `camera`'s videos: stopped, left, closed and cut short by the
+end of the app, each must be saved whole, and the first be shown by the phone's own decoder and player. `sheet` shares from app to app through Android's own share
 sheet: text to `notes`, the note to `scan`, its QR code to `view` as a picture, that picture to `scan`,
 which reads it, and what it says to `notes` again. `rotation` turns each app to landscape and back
 (`wm user-rotation`). Each app must redraw at the new size in the same process, with every
@@ -685,6 +696,7 @@ What the runtime offers, and an app that shows each:
   - What other apps share comes as with "Open with": `capk_opened_file` gives the file and
     `capk_opened_text` the text and its title, in `app_init`, if the manifest has an intent filter for
     `SEND`. `apps/view`, `apps/notes` and `apps/scan` have one.
+  - `capk_open_file(a, name)` opens the file in the app that the user has for its kind.
 - **The camera**: `capk_camera_count` and `capk_camera_facing` list the cameras.
   `capk_camera_start(a, i, max_w, max_h)` opens camera `i`, asking for the `CAMERA` permission
   first if the app does not hold it, as `capk_audio_record` does.
@@ -703,6 +715,13 @@ What the runtime offers, and an app that shows each:
   - The camera is closed while the app is paused, for other apps to use, and opened again on
     resume. `capk_camera_state` says when it is waiting for the permission, or another app has
     it.
+  - **Films** (`runtime/film.c`, `mp4.c`): `capk_camera_video(a, 1)` makes it a video camera, and
+    `capk_camera_record(a, file, index, over, user)` records until `capk_camera_record_stop`, a pause or a full
+    phone. The camera draws straight into the encoder's window, so nothing copies the pictures.
+    - The frames go into the MP4 file as they come, and a line on each into the index, in the app's own
+      directory. The file's tables are made of that at the end, or by `capk_camera_rescue` after the app was ended.
+    - Pictures and sound go by different clocks, which may part by a few ms a minute. Both are timed, and the
+      pictures' times are told in the sound's, which is what players go by.
   - `apps/camera` uses it all. An app that never starts a camera does not link
     `libcamera2ndk` or `libmediandk`.
 - **Compressed sound** (`runtime/decode.c`): `capk_decode_open(fd, rate, channels)` opens an MP3,
@@ -710,7 +729,7 @@ What the runtime offers, and an app that shows each:
   `capk_audio_start` returned: Android's codec decodes, and capk resamples and mixes the channels.
   `capk_decode_seek` goes to a millisecond, `capk_decode_about` says what the file is. It blocks, so
   it belongs on a thread of the app's, which `capk_thread` starts. `apps/music` uses it.
-- **Sound written** (`runtime/encode.c`, `m4a.c`): `capk_encode_open(fd, rate, channels, kbps)` and
+- **Sound written** (`runtime/encode.c`, `mp4.c`): `capk_encode_open(fd, rate, channels, kbps)` and
   `capk_encode_write` make a stream of AAC frames of floats, by Android's encoder. Such a file (`.aac`) can be
   played however it ends, but not sought in; `capk_encode_m4a(from, to)` puts it into an M4A file. capk
   writes that itself: Android's `AMediaMuxer` takes more than a minute for an hour of sound, this 0.2 s.

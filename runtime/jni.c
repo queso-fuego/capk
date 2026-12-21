@@ -2301,25 +2301,30 @@ int capk_share_text(capk_app *a, const char *text)
     return r.ok ? 0 : -1;
 }
 
+/* the address at which capk.Share gives a file, whose whole path goes to path; NULL if it cannot be read */
+static jobject address_of(jrun *r, jobject act, const char *name, char *path, size_t size)
+{
+    int n = name[0] == '/' ? snprintf(path, size, "%s", name) : snprintf(path, size, "%s/%s", capk__data_dir(), name);
+    if (n >= (int)size || access(path, R_OK)) { LOGE("share: cannot read %s", name); r->ok = 0; return NULL; }
+    jstring package = jcall(r, act, "getPackageName", "()Ljava/lang/String;").l;
+    jstring authority = package ? jcall(r, package, "concat", "(Ljava/lang/String;)Ljava/lang/String;", jtext(r, ".files")).l : NULL;
+    const char *const set = "(Ljava/lang/String;)Landroid/net/Uri$Builder;";
+    jobject b = jnew(r, "android/net/Uri$Builder", "()V");
+    jcall(r, b, "scheme", set, jtext(r, "content"));
+    jcall(r, b, "authority", set, authority);
+    jcall(r, b, "path", set, jtext(r, path));
+    return jcall(r, b, "build", "()Landroid/net/Uri;").l;
+}
+
 int capk_share_file(capk_app *a, const char *name)
 {
     char path[1024];
-    int n = name[0] == '/' ? snprintf(path, sizeof path, "%s", name)
-                           : snprintf(path, sizeof path, "%s/%s", capk__data_dir(), name);
-    if (n >= (int)sizeof path || access(path, R_OK)) { LOGE("share: cannot read %s", name); return -1; }
     JNIEnv *env = begin(a);
     if (!env) return -1;
     if (J(EnsureLocalCapacity, 32)) { (*env)->ExceptionClear(env); end(env); return -1; }
     jrun r = run(env);
-    jobject act = a->activity->clazz;
-    jstring package = jcall(&r, act, "getPackageName", "()Ljava/lang/String;").l;
-    jstring authority = package ? jcall(&r, package, "concat", "(Ljava/lang/String;)Ljava/lang/String;", jtext(&r, ".files")).l : NULL;
-    const char *const set = "(Ljava/lang/String;)Landroid/net/Uri$Builder;";
-    jobject b = jnew(&r, "android/net/Uri$Builder", "()V");
-    jcall(&r, b, "scheme", set, jtext(&r, "content"));
-    jcall(&r, b, "authority", set, authority);
-    jcall(&r, b, "path", set, jtext(&r, path));
-    jobject uri = jcall(&r, b, "build", "()Landroid/net/Uri;").l;
+    jobject act = a->activity->clazz, uri = address_of(&r, act, name, path, sizeof path);
+    if (!uri) { end(env); return -1; }
     jobject intent = sending(&r, type_of(&r, path));
     jcall(&r, intent, "putExtra", "(Ljava/lang/String;Landroid/os/Parcelable;)Landroid/content/Intent;",
           jtext(&r, "android.intent.extra.STREAM"), uri);
@@ -2329,6 +2334,23 @@ int capk_share_file(capk_app *a, const char *name)
     jcall(&r, intent, "setClipData", "(Landroid/content/ClipData;)V", clip);
     jcall(&r, intent, "addFlags", "(I)Landroid/content/Intent;", (jint)1);      /* FLAG_GRANT_READ_URI_PERMISSION */
     share_sheet(&r, act, intent);
+    end(env);
+    return r.ok ? 0 : -1;
+}
+
+int capk_open_file(capk_app *a, const char *name)
+{
+    char path[1024];
+    JNIEnv *env = begin(a);
+    if (!env) return -1;
+    if (J(EnsureLocalCapacity, 32)) { (*env)->ExceptionClear(env); end(env); return -1; }
+    jrun r = run(env);
+    jobject act = a->activity->clazz, uri = address_of(&r, act, name, path, sizeof path);
+    if (!uri) { end(env); return -1; }
+    jobject intent = jnew(&r, "android/content/Intent", "(Ljava/lang/String;)V", jtext(&r, "android.intent.action.VIEW"));
+    jcall(&r, intent, "setDataAndType", "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;", uri, type_of(&r, path));
+    jcall(&r, intent, "addFlags", "(I)Landroid/content/Intent;", (jint)1);
+    jcall(&r, act, "startActivity", "(Landroid/content/Intent;)V", intent);     /* throws if no app takes it */
     end(env);
     return r.ok ? 0 : -1;
 }

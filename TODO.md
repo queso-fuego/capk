@@ -3,9 +3,6 @@
 Ideas for capk, roughly in order of usefulness. Each new feature should get a small example app.
 
 ## Next
-- [ ] **Video in camera**, the second half of the recorder: `AMediaCodec` encodes from a surface that the
-      camera draws into, `runtime/encode.c` has the sound, and `runtime/m4a.c` would get a second track.
-      `AMediaMuxer` is slow for long recordings, and its file is lost if the app ends.
 - [ ] **Accessibility**: the apps are drawn on a canvas, so TalkBack sees none of their buttons or
       text. `capk_button` knows each button's box and label, so many apps might need few changes.
       Probably a class from `tools/mkdex.c` (`AccessibilityNodeProvider`).
@@ -109,6 +106,10 @@ these apps), and more games or sensor apps, which would mostly repeat what is th
       a full path. The system's file picker would need Java to get its answer back
       (`onActivityResult`), so view draws its own browser.
 
+- [x] **Video in camera**: `capk_camera_video` and `capk_camera_record`. The camera draws into the window of an
+      H.264 encoder (`AMediaCodec`), and `runtime/mp4.c` writes the file: `AMediaMuxer`'s would be lost if the
+      app is ended. Android's AAC encoder has 2048 samples before the sound, which the file says to skip.
+      Not done: a light, zoom, a hold, 4K, H.265, photos while it records, recording on in the background.
 - [x] **A recorder** of voice memos, which records on in the background: `capk_encode_...` makes AAC of the
       microphone's sound, `capk_encode_m4a` an M4A file, and `capk_record_background` is a foreground
       service from `tools/mkdex.c` (`RECORD := 1`), which shares its code with the location's.

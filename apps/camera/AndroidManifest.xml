@@ -6,6 +6,8 @@
           android:versionName="1.0">
     <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="35"/>
     <uses-permission android:name="android.permission.CAMERA"/>
+    <!-- a film's sound -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <!-- a camera is needed; android:required="false" would let phones without one install it -->
     <uses-feature android:name="android.hardware.camera.any"/>
     <application android:label="C Camera" android:icon="@mipmap/icon" android:hasCode="true" android:debuggable="true"
