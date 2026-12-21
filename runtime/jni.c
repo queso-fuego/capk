@@ -2732,6 +2732,52 @@ int capk__pdf_find(capk__pdf *p, int page, const char *text, capk_pdf_box **box)
     return n;
 }
 
+/* All that is on the page, selected: the text comes in the order it is read, with a \r\n after each line, and a
+   box for each. (getTextContents gives the same text, but no boxes.) */
+char *capk__pdf_text(capk__pdf *p, int page, capk_pdf_box **box, int *n)
+{
+#define SELECTION "android/graphics/pdf/models/selection/"
+    JNIEnv *env = p->env;
+    char *text = NULL;
+    size_t len = 0;
+    *box = NULL;
+    *n = 0;
+    if (J(PushLocalFrame, 32) < 0) { (*env)->ExceptionClear(env); return NULL; }
+    jrun r = run(env);
+    jobject o = pdf_page(p, &r, page);
+    jobject from = jnew(&r, SELECTION "SelectionBoundary", "(I)V", (jint)0), to = jnew(&r, SELECTION "SelectionBoundary", "(I)V", (jint)INT32_MAX);
+    jobject all = jcall(&r, o, "selectContent", "(L" SELECTION "SelectionBoundary;L" SELECTION "SelectionBoundary;)L" SELECTION "PageSelection;", from, to).l;
+    jobject parts = all ? jcall(&r, all, "getSelectedTextContents", "()Ljava/util/List;").l : NULL;
+    jint count = parts ? jcall(&r, parts, "size", "()I").i : 0;
+    for (jint i = 0; i < count && r.ok; i++) {
+        jobject part = jcall(&r, parts, "get", "(I)Ljava/lang/Object;", i).l;
+        jstring js = jcall(&r, part, "getText", "()Ljava/lang/String;").l;
+        jobject bounds = jcall(&r, part, "getBounds", "()Ljava/util/List;").l;
+        char *s = js ? cstr(env, js) : NULL, *longer = s ? realloc(text, len + strlen(s) + 2) : NULL;
+        if (longer) {
+            text = longer;
+            len += (size_t)sprintf(text + len, "%s\n", s);
+        }
+        free(s);
+        jint rects = jcall(&r, bounds, "size", "()I").i;
+        capk_pdf_box *more = longer && rects > 0 ? realloc(*box, (size_t)(*n + rects) * sizeof *more) : NULL;
+        if (more) *box = more;
+        for (jint k = 0; more && k < rects && r.ok; k++) {
+            jobject rect = jcall(&r, bounds, "get", "(I)Ljava/lang/Object;", k).l;
+            more[(*n)++] = (capk_pdf_box){ jget_float(&r, rect, "left"), jget_float(&r, rect, "top"),
+                                           jget_float(&r, rect, "right"), jget_float(&r, rect, "bottom") };
+            J(DeleteLocalRef, rect);
+        }
+        J(DeleteLocalRef, bounds);
+        J(DeleteLocalRef, js);
+        J(DeleteLocalRef, part);
+    }
+    pdf_page_done(p, o);
+    J(PopLocalFrame, NULL);
+    return text;
+#undef SELECTION
+}
+
 void capk__pdf_close(capk__pdf *p)
 {
     JNIEnv *env = p->env;

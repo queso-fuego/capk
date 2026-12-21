@@ -146,6 +146,37 @@ static void test_field(void)
 }
 
 /* more than it has room for, and any bytes: nothing is written past an end, and a label is not cut in a character */
+/* two columns: the left one first, not row by row */
+static void test_order(void)
+{
+    static const char *const want[] = { "TOP", "Page 1", "left 1", "left 2", "right 1", "right 2", "BOTTOM" };
+    for (int bar = 0; bar < 2; bar++) {
+        begin();
+        button(0, 700, 400, 60, "BOTTOM");
+        capk_access(&cv, (capk_box){ 180, 380, 40, 40 }, CAPK_BUTTON, "Page 1");
+        capk_access(&cv, (capk_box){ 0, 100, 190, 200 }, CAPK_TEXT, "left 1");
+        capk_access_is(CAPK_AFTER, NULL);
+        capk_access(&cv, (capk_box){ 0, 400, 190, 200 }, CAPK_TEXT, "left 2");
+        capk_access_is(CAPK_AFTER, NULL);
+        capk_access(&cv, (capk_box){ 210, 100, 190, 250 }, CAPK_TEXT, "right 1");
+        capk_access_is(CAPK_AFTER, NULL);
+        capk_access(&cv, (capk_box){ 210, 420, 190, 200 }, CAPK_TEXT, "right 2");
+        capk_access_is(CAPK_AFTER, NULL);
+        if (bar) capk_rect(&cv, 170, 370, 60, 60, 0);          /* what they follow is hidden: they stay together */
+        button(0, 0, 400, 60, "TOP");
+        const node *n = end(bar ? 6 : 7, "two columns");
+        for (int i = 0, k = 0; i < 7; i++) {
+            if (bar && i == 1) continue;
+            CHECK(!strcmp(n[k].label, want[i]), "%d: number %d is %s, not %s", bar, k, n[k].label, want[i]);
+            k++;
+        }
+    }
+    begin();
+    capk_access(&cv, (capk_box){ 0, 100, 190, 200 }, CAPK_TEXT, "the first of all");
+    capk_access_is(CAPK_AFTER, NULL);
+    end(1, "after nothing");
+}
+
 static void test_much(void)
 {
     static char big[LABEL * 2 + 1];
@@ -170,6 +201,7 @@ static void test_much(void)
             else if (what == 2) capk_access_slider(&cv, b, s, (float)(rand() % 9) / 3 - 1, k % 2 ? s : NULL);
             else if (what < 5) capk_text(&cv, b.x, b.y, 1, 0, s);
             else capk_access(&cv, b, 1 + rand() % 3, rand() % 3 ? s : NULL);
+            if (rand() % 4 == 0) capk_access_is(CAPK_AFTER, NULL);
         }
         reader_at = nshown ? shown[rand() % nshown].id : 0;
         capk__access->end(&app, &cv);
@@ -187,7 +219,7 @@ int main(void)
     capk_text(&cv, 0, 0, 1, 1, "before anything asks");
     capk_access_is(CAPK_ON, "nothing");
     capk__access_begin();
-    void (*const tests[])(void) = { test_names, test_hidden, test_ids, test_field, test_much };
+    void (*const tests[])(void) = { test_names, test_hidden, test_ids, test_field, test_order, test_much };
     for (size_t i = 0; i < sizeof tests / sizeof *tests; i++) { stopped = 0; tests[i](); }
     printf("access: %d checks, %d failed\n", checks, fails);
     return fails != 0;

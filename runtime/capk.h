@@ -176,14 +176,18 @@ const char *capk_text_wrap(capk_canvas *c, capk_box b, int scale, uint32_t color
    says it in words, or is NULL: so many percent.
    capk_access_is says more of the one before it, a capk_button too: that it is a switch, on or off; the
    one chosen of several; that it does something else when held down; that it is to be read out when it
-   changes; and say, if it is not NULL, is read out for a label that is a sign or cut short. */
+   changes; and say, if it is not NULL, is read out for a label that is a sign or cut short. What is on the
+   screen is read row by row; CAPK_AFTER: this one right after the one before it, wherever the two are, as for
+   the columns of a page. */
 enum { CAPK_TEXT = 1, CAPK_BUTTON, CAPK_PICTURE, CAPK_FIELD, CAPK_LIST, CAPK_SLIDER };
-enum { CAPK_ON = 16, CAPK_OFF = 32, CAPK_CHOSEN = 64, CAPK_HOLD = 128, CAPK_LIVE = 256 };
+enum { CAPK_ON = 16, CAPK_OFF = 32, CAPK_CHOSEN = 64, CAPK_HOLD = 128, CAPK_LIVE = 256, CAPK_AFTER = 512 };
 void     capk_access(capk_canvas *c, capk_box b, int kind, const char *label);
 void     capk_access_slider(capk_canvas *c, capk_box b, const char *label, float at, const char *value);
 /* for a list that scrolls without capk_scroll_bar: view is where it is, at how far down it is, of most */
 void     capk_access_list(capk_canvas *c, capk_box view, float at, float most);
 void     capk_access_is(int what, const char *say);
+/* 1 once a screen reader or the like has asked what is on the screen: for work that is only for these */
+int      capk_access_on(void);
 /* 1 while touches explore the screen for a screen reader: show no controls that go away again */
 int      capk_access_touch(const capk_app *a);
 
@@ -844,19 +848,24 @@ int  capk_video_still(int fd, int64_t ms, int max, capk_canvas *img, capk_video_
    capk_pdf_want says what to draw now, the most important first, and replaces what was asked before
    and not started: call it from app_draw with what is missing. A view is the box x, y, w, h of
    the page drawn pw x ph pixels big.
-   capk_pdf_find looks for text in every page from page first on and round again; NULL stops. It
-   returns -1 where Android cannot: capk_pdf_finds says whether it can (since 15). */
+   - CAPK_PDF_TEXT: what page has written on it, asked for with capk_pdf_read: n lines in the order they
+     are read, each with its box; if Android does not say where each is, all have the box around them all.
+     They are gone when fn returns. n 0: no text, as on a scanned page.
+   capk_pdf_find looks for text in every page from page first on and round again; NULL stops. It and
+   capk_pdf_read return -1 where Android cannot: capk_pdf_finds says whether it can (since 15). */
 typedef struct capk_pdf capk_pdf;
 typedef struct { int page, pw, ph, x, y, w, h; } capk_pdf_view;
 typedef struct { float x0, y0, x1, y1; } capk_pdf_box;
-enum { CAPK_PDF_READY, CAPK_PDF_FAILED, CAPK_PDF_SIZES, CAPK_PDF_DRAWN, CAPK_PDF_FOUND, CAPK_PDF_SEARCHED };
+typedef struct { const char *text; capk_pdf_box box; } capk_pdf_line;
+enum { CAPK_PDF_READY, CAPK_PDF_FAILED, CAPK_PDF_SIZES, CAPK_PDF_DRAWN, CAPK_PDF_FOUND, CAPK_PDF_SEARCHED, CAPK_PDF_TEXT };
 typedef struct {
     int what;
     const char *error;
     capk_pdf_view view;      /* DRAWN */
     capk_canvas *img;
-    int page, n;             /* FOUND */
+    int page, n;             /* FOUND, TEXT */
     const capk_pdf_box *box;
+    const capk_pdf_line *line;       /* TEXT */
 } capk_pdf_event;
 typedef void capk_pdf_fn(capk_app *a, void *user, const capk_pdf_event *e);
 capk_pdf *capk_pdf_open(capk_app *a, int fd, capk_pdf_fn *fn, void *user);    /* NULL: no thread */
@@ -865,6 +874,7 @@ void  capk_pdf_size(const capk_pdf *p, int page, float *w, float *h);          /
 void  capk_pdf_want(capk_pdf *p, const capk_pdf_view *v, int n);
 int   capk_pdf_finds(const capk_app *a);
 int   capk_pdf_find(capk_pdf *p, const char *text, int first);
+int   capk_pdf_read(capk_pdf *p, int page);
 void  capk_pdf_close(capk_pdf *p);       /* fn is not called again; NULL is fine */
 
 /* Look for files (runtime/walk.c): found gets each one in dir, and in the folders in it, whose name
@@ -988,6 +998,7 @@ capk__pdf *capk__pdf_open(int fd, int *pages, char *err, size_t n);            /
 int  capk__pdf_size(capk__pdf *p, int page, float *w, float *h);               /* 0 or -1 */
 int  capk__pdf_draw(capk__pdf *p, const capk_pdf_view *v, uint32_t *px);       /* v->w x v->h pixels */
 int  capk__pdf_find(capk__pdf *p, int page, const char *text, capk_pdf_box **box);  /* how many; malloc'd */
+char *capk__pdf_text(capk__pdf *p, int page, capk_pdf_box **box, int *n);     /* lines, and n boxes for them; both malloc'd, or NULL */
 void capk__pdf_close(capk__pdf *p);
 /* gfx.c: a YUV 4:2:0 frame (w and h even), turned clockwise by turn degrees, then mirrored
    left to right if mirror, into c->px (room for w * h pixels): sets c->w, h and stride */
@@ -1022,6 +1033,7 @@ typedef struct {
     int id, parent, kind;                  /* parent: the id of the list it is in, or 0 */
     capk_box box;                          /* on the canvas */
     const char *label, *value;
+    int chain;                             /* in_order's: the one it follows */
     capk_edit *edit;
     int at, most;                          /* a list: how far down it is, and can be; a slider: of 1000;
                                               a field: its cursor, and the selection's other end */

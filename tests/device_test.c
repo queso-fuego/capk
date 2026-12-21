@@ -3388,6 +3388,38 @@ static void test_access(void)
     free(d);
     CHECK(act(CLICK, "FAN"), "the fan cannot be turned off");
     finish();
+
+    /* a PDF's text, which Android has since 15 */
+    char *sdk = out(NULL, "shell getprop ro.build.version.sdk");
+    int reads = atoi(sdk) >= 35;
+    free(sdk);
+    if (start("read", &s)) return;
+    char *mode = out(NULL, "shell appops get org.capk.read MANAGE_EXTERNAL_STORAGE");
+    int had = strstr(mode, "allow") != NULL;
+    free(mode);
+    if (!had) sh("shell appops set org.capk.read MANAGE_EXTERNAL_STORAGE allow");
+    bytes p = make_pdf(40);
+    sh("shell mkdir -p " BOOKS);
+    CHECK(!put(BOOKS "/capk-access.pdf", p.d, p.n), "the PDF does not copy");
+    free(p.d);
+    CHECK(open_test_book("capk-access.pdf", "application/pdf") && wait_log("pdf: 40 pages", 3000), "the PDF does not open");
+    free(found());                          /* only once something asks are the pages read */
+    /* it knows the book again from an earlier test, and where that left it */
+    for (int i = 0; i < 40 && act(BACK, ""); i++) msleep(500);
+    free(found());
+    msleep(500);
+    d = found();
+    CHECK(node(d, "widget.Button", reads ? "Page 1 of 40\"" : "Page 1 of 40, as a picture", NULL), "the page has no number");
+    CHECK(node(d, "widget.TextView", "This is page 1 of the sample.", NULL) == reads, "the page's text is %s", reads ? "not found" : "there");
+    free(d);
+    CHECK(act(FORWARD, ""), "the pages do not scroll");
+    msleep(1000);
+    d = found();
+    CHECK(!node(d, "widget.Button", "Page 1 of", NULL) && node(d, "widget.TextView", "This is page 2 of the sample", NULL) == reads, "it is where it was, or page 2 is not read");
+    free(d);
+    sh("shell rm -r " BOOKS);
+    finish();
+    if (!had) sh("shell appops set org.capk.read MANAGE_EXTERNAL_STORAGE default");
 }
 
 int main(int argc, char **argv)

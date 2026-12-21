@@ -1,4 +1,5 @@
 #include "views.h"
+#include "paragraphs.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,6 +34,9 @@ static capk_pdf_box *found;             /* what a search found: boxes, and the p
 static int *found_page, nfound;
 static hit *hits;
 static int nhits, searching;
+/* what is written on the pages around here, while a screen reader is on */
+static struct { int page, used, known, n; paragraph *p; } written[N_SEEN + 2];
+enum { N_WRITTEN = sizeof written / sizeof *written };
 
 /* ------------------------------------------------------------------ where the pages are */
 
@@ -226,6 +230,12 @@ static void on_pdf(capk_app *a, void *user, const capk_pdf_event *e)
         for (; i > 0 && hits[i - 1].at.a > e->page; i--) hits[i] = hits[i - 1];
         hits[i] = (hit){ { e->page, y > 0 ? (int)(y * 10000) : 0 }, .n = e->n };
         snprintf(hits[i].text, sizeof hits[i].text, "Page %d", e->page + 1);
+    } else if (e->what == CAPK_PDF_TEXT) {
+        for (int i = 0; i < N_WRITTEN; i++)
+            if (written[i].used && !written[i].known && written[i].page == e->page) {
+                written[i].n = paragraphs(e->line, e->n, &written[i].p);
+                written[i].known = 1;
+            }
     } else if (e->what == CAPK_PDF_SEARCHED) {
         searching = 0;
     }
@@ -354,6 +364,72 @@ void pdfview_draw(capk_app *a, capk_canvas *c, capk_box v, const palette *p, flo
     if (n) ask(which, b, n, moving);
 }
 
+/* ------------------------------------------------------------------ for a screen reader */
+
+static void forget_words(int i)
+{
+    free(written[i].p);
+    memset(&written[i], 0, sizeof written[i]);
+}
+
+/* the place of page i's words, which are asked for if need be; -1: they cannot be */
+static int words_of(int i)
+{
+    int to = 0;
+    for (int k = 0; k < N_WRITTEN; k++) if (written[k].used && written[k].page == i) return k;
+    for (int k = 0; k < N_WRITTEN; k++) {           /* a free one, or the farthest from here */
+        if (!written[k].used) { to = k; break; }
+        if (abs(written[k].page - page) > abs(written[to].page - page)) to = k;
+    }
+    if (capk_pdf_read(pdf, i)) return -1;
+    forget_words(to);
+    written[to].page = i;
+    written[to].used = 1;
+    return to;
+}
+
+int pdfview_words(void)
+{
+    int k = pdfview_pages() ? words_of(page) : -1;
+    return k < 0 || !written[k].known ? -1 : written[k].n > 0;
+}
+
+/* what scrolls: at is in thousandths of a page, but for the end */
+void pdfview_access_list(capk_canvas *c)
+{
+    int which[N_SEEN];
+    capk_box b[N_SEEN];
+    if (single || !pdfview_pages() || !view.w || !view.h) return;
+    int n = pages_seen(0, which, b);
+    capk_box last = b[n - 1];
+    int end = which[n - 1] == pdfview_pages() - 1 && last.y + last.h <= view.y + view.h + 1;
+    float at = ((float)page + top) * 1000;
+    capk_access_list(c, view, at, end ? at : (float)pdfview_pages() * 1000);
+}
+
+void pdfview_access(capk_canvas *c)
+{
+    int which[N_SEEN];
+    capk_box b[N_SEEN];
+    if (!pdfview_pages() || !view.w || !view.h) return;
+    int n = pages_seen(0, which, b);
+    for (int i = 0; i < n; i++) {
+        float w, h;
+        int k = words_of(which[i]);
+        capk_pdf_size(pdf, which[i], &w, &h);
+        float sx = (float)b[i].w / w, sy = (float)b[i].h / h;
+        for (int j = 0; k >= 0 && j < written[k].n; j++) {
+            const paragraph *p = &written[k].p[j];
+            int x = b[i].x + (int)(p->box.x0 * sx), y = b[i].y + (int)(p->box.y0 * sy);
+            capk_box in = capk_cross((capk_box){ x, y, (int)((p->box.x1 - p->box.x0) * sx) + 1, (int)((p->box.y1 - p->box.y0) * sy) + 1 }, view);
+            if (!in.w || !in.h) continue;
+            capk_access(c, in, CAPK_TEXT, p->text);
+            capk_access_is(CAPK_AFTER, NULL);
+        }
+    }
+    if (single && pdfview_can_turn(1)) words_of(page + 1);      /* it is there when that page is */
+}
+
 /* ------------------------------------------------------------------ the book */
 
 int pdfview_open(capk_app *a, int fd, place at, int one, int inv, void (*changed)(capk_app *a))
@@ -376,6 +452,7 @@ void pdfview_close(void)
     pdf = NULL;
     *error = 0;
     drop_all();
+    for (int i = 0; i < N_WRITTEN; i++) forget_words(i);
 }
 
 const char *pdfview_error(void) { return *error ? error : NULL; }

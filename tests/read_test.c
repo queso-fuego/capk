@@ -8,8 +8,10 @@
 #include "check.h"
 #include "books.h"
 #include "../apps/read/main.c"
+#include "../apps/read/paragraphs.h"
 #include "../tools/png.h"
 #include <android/font_matcher.h>
+#include <jni.h>
 #include <poll.h>
 #include <stdarg.h>
 
@@ -198,6 +200,27 @@ int capk__pdf_find(capk__pdf *p, int page, const char *text, capk_pdf_box **box)
     (*box)[1] = (capk_pdf_box){ 300, 570, 400, 585 };
     return 2;
 }
+/* page 1 as Android gives a page of two columns; page 3 is a scan; the others have their number, and
+   page 2 more lines than boxes */
+static int pdf_texts;
+char *capk__pdf_text(capk__pdf *p, int page, capk_pdf_box **box, int *n)
+{
+    static const capk_pdf_box first[] = { { 34, 37, 323, 62 }, { 34, 122, 291, 135 }, { 34, 137, 292, 149 }, { 34, 151, 120, 162 },
+                                          { 34, 178, 291, 191 }, { 34, 192, 160, 205 }, { 320, 122, 578, 135 }, { 320, 137, 400, 149 } };
+    char s[300];
+    (void)p;
+    *box = NULL;
+    *n = 0;
+    __atomic_add_fetch(&pdf_texts, 1, __ATOMIC_ACQ_REL);
+    if (page == 2) return NULL;
+    if (page == 0) snprintf(s, sizeof s, "The keeper\r\nIt was a bright cold day in the harbour,\r\nand the gulls had been up since before\r\nanybody else.\r\n"
+                            "The keeper walked slowly along the well-\r\nknown wall.\r\nRight of it was the sea, wide and grey as\r\nstone.\r\n");
+    else snprintf(s, sizeof s, "Page number %d\r\n%s", page + 1, page == 1 ? "and more\r\n" : "");
+    *n = page ? 1 : 8;
+    *box = malloc((size_t)*n * sizeof **box);
+    memcpy(*box, first, (size_t)*n * sizeof **box);
+    return strdup(s);
+}
 void capk__pdf_close(capk__pdf *p)
 {
     capk_font_free(p->font);
@@ -224,7 +247,9 @@ static void frame(void)
     want_redraw = 0;
     the_app.dt = 1 / 60.0f;
     capk__ui_frame();
+    if (capk__access) capk__access->begin(&screen);
     app_draw(&the_app, &screen);
+    if (capk__access) capk__access->end(&the_app, &screen);
 }
 /* what comes in and the drawing it asks for, for at least ms, and until all is quiet */
 static void pump(int ms)
@@ -469,6 +494,146 @@ static void check_epub(void)
     shot("library");
 }
 
+/* ---- a screen reader. The part of jni.c that talks to Android is not here */
+void capk__access_ring(int *id, uint32_t *color, int *thick) { *id = 0; *color = 0; *thick = 1; }
+void capk__access_changed(capk_app *a, int changed) { (void)a; (void)changed; }
+void capk__access_typed(const capk__node *n, const char *old) { (void)n; (void)old; }
+jobject capk__access_provider(JNIEnv *env, jobject v) { (void)env; (void)v; return NULL; }
+jobject capk__access_info(JNIEnv *env, int id) { (void)env; (void)id; return NULL; }
+jobject capk__access_focus(JNIEnv *env, int w) { (void)env; (void)w; return NULL; }
+int capk__access_do(JNIEnv *env, int id, int action, jobject args) { (void)env; (void)id; (void)action; (void)args; return 0; }
+
+/* the next frame's nodes; where one that starts so is, or -1 */
+static int heard(const char *label)
+{
+    int n;
+    frame();
+    const capk__node *all = capk__access_nodes(&n);
+    for (int i = 0; i < n; i++) if (!strncmp(all[i].label, label, strlen(label))) return i;
+    return -1;
+}
+
+/* lines as "x0 y0 x1 y1 text", a paragraph to each string of want */
+static void one_page(const char *what, const char *const *lines, const char *const *want)
+{
+    capk_pdf_line l[40];
+    int n = 0, k = 0;
+    for (; lines[n]; n++) {
+        int at = 0;
+        capk_pdf_box *b = &l[n].box;
+        if (sscanf(lines[n], "%f %f %f %f %n", &b->x0, &b->y0, &b->x1, &b->y1, &at) != 4) abort();
+        l[n].text = lines[n] + at;
+    }
+    paragraph *p;
+    int got = paragraphs(l, n, &p);
+    while (want[k]) k++;
+    CHECK(got == k, "%s: %d paragraphs, not %d", what, got, k);
+    for (int i = 0; i < got && i < k; i++) CHECK(!strcmp(p[i].text, want[i]), "%s: [%s], not [%s]", what, p[i].text, want[i]);
+    free(p);
+}
+static void check_paragraphs(void)
+{
+#define L (const char *const[])
+    one_page("indented", L{ "58 79 204 92 It was a bright cold", "34 94 204 107 day in the harbour, and the", "34 108 156 119 internationalization.",
+                            "58 122 204 135 It was a bright cold", "34 137 204 150 day.", NULL },
+             L{ "It was a bright cold day in the harbour, and the internationalization.", "It was a bright cold day.", NULL });
+    one_page("spaced", L{ "34 100 300 112 One two three", "34 114 300 126 four.", "34 140 300 152 Five six", "34 154 300 166 seven", NULL },
+             L{ "One two three four.", "Five six seven", NULL });
+    one_page("double spaced", L{ "34 100 300 112 One two three", "34 126 300 138 four five six", "34 152 290 164 seven eight nine", "34 190 300 202 ten", NULL },
+             L{ "One two three four five six seven eight nine", "ten", NULL });
+    one_page("a heading", L{ "34 100 200 124 Heading", "34 126 300 138 Text", "34 140 300 152 goes on", NULL }, L{ "Heading", "Text goes on", NULL });
+    one_page("a list", L{ "34 100 300 112 \342\200\242 one thing that is long", "44 114 120 126 enough", "34 128 300 140 \342\200\242 another", "34 142 300 154 12. third", NULL },
+             L{ "\342\200\242 one thing that is long enough", "\342\200\242 another", "12. third", NULL });
+    one_page("short lines", L{ "34 100 300 112 The first of these lines is long", "34 114 90 126 a verse", "34 128 100 140 of three", NULL },
+             L{ "The first of these lines is long a verse", "of three", NULL });
+    one_page("centered", L{ "100 100 300 112 A title that is in", "150 114 250 126 the middle", NULL }, L{ "A title that is in the middle", NULL });
+    one_page("hyphens", L{ "34 100 300 112 a foot-", "34 114 300 126 ball, so\302\255", "34 128 300 140 lar and \357\277\276", "34 142 300 154 x \002", NULL },
+             L{ "a foot-ball, solar and - x", NULL });
+    one_page("Hebrew", L{ "34 100 300 112 \327\251\327\234\327\225\327\235 \327\242\327\225\327\234\327\235", "200 114 300 126 \327\251\327\234\327\225\327\235.",
+                          "34 128 276 140 \327\251\327\234\327\225\327\235 \327\242", NULL },
+             L{ "\327\251\327\234\327\225\327\235 \327\242\327\225\327\234\327\235 \327\251\327\234\327\225\327\235.", "\327\251\327\234\327\225\327\235 \327\242", NULL });
+    one_page("Japanese", L{ "34 100 300 112 \346\227\245\346\234\254", "34 114 300 126 \350\252\236", NULL }, L{ "\346\227\245\346\234\254\350\252\236", NULL });
+    one_page("no places", L{ "34 100 300 400 One.", "34 100 300 400 Two", NULL }, L{ "One. Two", NULL });
+    one_page("nothing", L{ "0 0 0 0 \001", "0 0 9 9  ", NULL }, L{ NULL });
+#undef L
+    /* noise, and long ones: none too long, none cut in a character */
+    for (int round = 0; round < 3000; round++) {
+        char text[60][90];
+        capk_pdf_line l[60];
+        int n = rand() % 60;
+        for (int i = 0; i < n; i++) {
+            int len = round % 2 ? rand() % 30 : 80;
+            for (int k = 0; k < len; k++) text[i][k] = round % 2 ? (char)(rand() % 255 + 1) : k % 9 ? 'x' : ' ';
+            text[i][len] = 0;
+            l[i] = (capk_pdf_line){ text[i], { (float)(rand() % 40), (float)(i * 12 + rand() % 9), (float)(rand() % 90), (float)(i * 12 + rand() % 14) } };
+            if (round % 5 == 0) l[i].box = l[0].box;
+        }
+        paragraph *p;
+        int got = paragraphs(l, n, &p);
+        for (int i = 0; i < got; i++) CHECK(p[i].text[0] && strlen(p[i].text) < 3300, "%zu bytes in one", strlen(p[i].text));
+        free(p);
+    }
+}
+
+/* the same PDF for who does not see it */
+static int await_words(const char *label)
+{
+    for (int i = 0; i < 100; i++) { if (heard(label) >= 0) return 1; pump(30); }
+    return 0;
+}
+static void check_read_out(void)
+{
+    static const char *const order[] = { "Page 1 of 40", "The keeper", "It was a bright cold day in the harbour, and the gulls had been up since before anybody else.",
+                                         "The keeper walked slowly along the well-known wall.", "Right of it was the sea, wide and grey as stone." };
+    CHECK(__atomic_load_n(&pdf_texts, __ATOMIC_ACQUIRE) == 0, "pages are read with nobody to read them to");
+    capk__access_begin();
+    CHECK(press("sample") && now->pdf, "the PDF does not open");
+    pdfview_mode(now->single = 0, now->invert = 0);
+    pdfview_go((place){ 0, 0 });
+    await_words("The keeper");
+    pump(300);                                  /* and the pages after it */
+    int n, at = heard("Page 1 of 40");
+    const capk__node *all = capk__access_nodes(&n);
+    CHECK(at > 0 && (all[0].kind & 15) == CAPK_LIST && all[0].at == 0 && all[0].most == 40000, "the pages cannot be scrolled");
+    if (at < 0) { for (int i = 0; i < n; i++) printf("  node %d: %d [%.60s]\n", i, all[i].kind, all[i].label); return; }
+    for (int i = 0; i < 5; i++) CHECK(at >= 0 && at + i < n && !strcmp(all[at + i].label, order[i]), "%d is [%s]", i, at + i < n ? all[at + i].label : "");
+    capk_box v = pdf_box(&the_app), b = all[at + 4].box;
+    CHECK(b.x > v.x + v.w / 2 && b.x + b.w <= v.x + v.w && b.y > v.y + v.w * 120 / 612 && b.y < v.y + v.w * 124 / 612, "the right column is at %d, %d", b.x, b.y);
+    int texts = __atomic_load_n(&pdf_texts, __ATOMIC_ACQUIRE);
+    CHECK(texts <= 6, "%d pages read for one screen", texts);
+    pump(300);
+    CHECK(texts == __atomic_load_n(&pdf_texts, __ATOMIC_ACQUIRE), "a page is read again");
+    tap((float)(all[at].box.x + all[at].box.w / 2), (float)(all[at].box.y + all[at].box.h / 2)); pump(350);
+    CHECK(has("BOOKMARKS"), "a tap on the page's number shows no bars");
+    CHECK(heard("LIBRARY") >= 0 && heard("The keeper walked") > heard("LIBRARY"), "the bars are not read before the page");
+    middle();
+    pdfview_go((place){ 39, 0 });
+    pump(50);
+    heard("");
+    all = capk__access_nodes(&n);
+    CHECK((all[0].kind & 15) == CAPK_LIST && all[0].at == all[0].most, "past the end it goes on");
+
+    pdfview_mode(now->single = 1, 0);
+    pdfview_go((place){ 0, 0 });
+    CHECK(await_words("The keeper") && heard("The page before") < 0 && heard("The next page") > heard("Right of it"), "a single page is not read");
+    tap(1000, 1200); await_words("Page number 2");
+    CHECK(heard("Page number 2 and more") > heard("Page 2 of 40"), "nor the one it turns to");
+    tap(1000, 1200);
+    CHECK(await_words("Page 3 of 40, a picture without text"), "a scan is not told of");
+    drag(900, 1200, 500, 1200, 1);
+    for (int i = 0; i < 40; i++) { tap(1000, 1200); pump(10); }
+    CHECK(await_words("Page number 40") && heard("The next page") < 0, "the last page is not read");
+    activity.sdkVersion = 34;
+    launch(1);
+    pump(50);
+    CHECK(heard("Page 40 of 40, as a picture") >= 0, "an older Android is not told of");
+    activity.sdkVersion = 37;
+    middle();
+    press("LIBRARY");
+    pump(100);
+    capk__access = NULL;
+}
+
 static void check_pdf(void)
 {
     capk_box b;
@@ -668,6 +833,8 @@ int main(int argc, char **argv)
     CHECK(nbooks == 3 && count() == 3, "%d books found, not 3", nbooks);
     check_epub();
     check_pdf();
+    check_paragraphs();
+    check_read_out();
     check_files();
     CHECK(!strstr(logged, "cannot"), "something failed: %s", strstr(logged, "cannot"));
     if (!fails) printf("ok   read: library, EPUB and PDF, places, marks, search, links, open with; %d checks\n", checks);

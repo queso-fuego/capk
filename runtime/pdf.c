@@ -13,6 +13,7 @@
 #define MAX_WANT 16
 #define MEASURE 32                      /* pages in one event, at most; fewer if a command waits */
 #define MAX_PIXELS (64 << 20)
+#define MAX_READ 32                     /* pages whose text was asked for */
 
 struct capk_pdf {                       /* the main thread's */
     capk_app *app;
@@ -24,8 +25,8 @@ struct capk_pdf {                       /* the main thread's */
     float (*size)[2];
 };
 
-typedef struct {                        /* a command: what to draw, or what to look for */
-    int finding, n, first, find;
+typedef struct {                        /* a command: what to draw, what to look for, or a page to read */
+    int finding, reading, n, first, find;
     unsigned got;                       /* the main thread's, when it sent this */
     char *text;
     capk_pdf_view want[MAX_WANT];
@@ -39,6 +40,8 @@ typedef struct {
     capk_pdf_view view;
     capk_canvas img;
     capk_pdf_box *box;
+    char *text;                         /* TEXT: what the lines are in */
+    capk_pdf_line *line;
 } event;
 
 typedef struct {                        /* the thread's */
@@ -51,6 +54,7 @@ typedef struct {                        /* the thread's */
     unsigned drawn;                     /* how many */
     char *text;                         /* what to look for, or NULL */
     int find, first, searched;          /* from page first, searched pages so far */
+    int read[MAX_READ], nread;          /* the pages to read */
 } worker;
 
 static void on_event(void *data);
@@ -86,7 +90,7 @@ static int commanded(const worker *w, int wait)
 static int commands(worker *w, int wait)
 {
     for (;; wait = 0) {
-        if (!commanded(w, wait)) return 1;
+        if (w->nread == MAX_READ || !commanded(w, wait)) return 1;
         command *c;
         if (read(w->cmd, &c, sizeof c) != (ssize_t)sizeof c) return 0;
         if (c->finding) {
@@ -95,6 +99,8 @@ static int commands(worker *w, int wait)
             w->find = c->find;
             w->first = c->first;
             w->searched = 0;
+        } else if (c->reading) {
+            w->read[w->nread++] = c->first;
         } else {
             w->now = *c;
             for (unsigned k = c->got; k != w->drawn && w->drawn - k <= MAX_WANT; k++)
@@ -153,6 +159,45 @@ static void search(worker *w)
     if (e) { e->find = w->find; post(e); }
 }
 
+/* the lines of text, which it cuts up, into line if that is not NULL; how many */
+static int cut(char *text, capk_pdf_line *line)
+{
+    int n = 0;
+    for (char *s = text; *(s += strspn(s, "\r\n")); n++) {
+        size_t len = strcspn(s, "\r\n");
+        int last = !s[len];
+        if (line) { line[n].text = s; s[len] = 0; }
+        s += len + (line && !last);
+    }
+    return n;
+}
+
+static void read_page(worker *w)
+{
+    event *e = new_event(w, CAPK_PDF_TEXT);
+    int page = w->read[0], boxes = 0;
+    memmove(w->read, w->read + 1, (size_t)--w->nread * sizeof *w->read);
+    if (!e) return;
+    int64_t t0 = capk_now_ns();
+    e->page = page;
+    e->text = capk__pdf_text(w->r, page, &e->box, &boxes);
+    int n = e->text ? cut(e->text, NULL) : 0;
+    if (n && boxes && (e->line = calloc((size_t)n, sizeof *e->line))) {
+        capk_pdf_box all = e->box[0];
+        for (int i = 1; i < boxes; i++) {
+            const capk_pdf_box *b = &e->box[i];
+            if (b->x0 < all.x0) all.x0 = b->x0;
+            if (b->y0 < all.y0) all.y0 = b->y0;
+            if (b->x1 > all.x1) all.x1 = b->x1;
+            if (b->y1 > all.y1) all.y1 = b->y1;
+        }
+        e->n = cut(e->text, e->line);
+        for (int i = 0; i < n; i++) e->line[i].box = boxes == n ? e->box[i] : all;
+    }
+    e->ms = (int)((capk_now_ns() - t0) / 1000000);
+    post(e);
+}
+
 static void work(void *arg)
 {
     worker *w = arg;
@@ -173,9 +218,10 @@ static void work(void *arg)
         post(e);
     }
     if (!w->r) w->pages = 0;
-    while (commands(w, !w->now.n && w->measured == w->pages && !w->text)) {
-        if (!w->r) { w->now.n = 0; free(w->text); w->text = NULL; continue; }
-        if (w->now.n) draw(w);
+    while (commands(w, !w->now.n && w->measured == w->pages && !w->text && !w->nread)) {
+        if (!w->r) { w->now.n = w->nread = 0; free(w->text); w->text = NULL; continue; }
+        if (w->nread) read_page(w);                     /* takes milliseconds */
+        else if (w->now.n) draw(w);
         else if (w->measured < w->pages) measure(w);
         else if (w->text) search(w);
     }
@@ -196,7 +242,7 @@ static void on_event(void *data)
 {
     event *e = data;
     capk_pdf *p = e->pdf;
-    capk_pdf_event out = { e->what, e->error[0] ? e->error : NULL, e->view, &e->img, e->page, e->n, e->box };
+    capk_pdf_event out = { e->what, e->error[0] ? e->error : NULL, e->view, &e->img, e->page, e->n, e->box, e->line };
     int tell = p->fn != NULL;
     if (e->what == CAPK_PDF_READY) {
         p->pages = 0;
@@ -216,6 +262,8 @@ static void on_event(void *data)
         p->got++;
         LOGI("pdf: page %d drawn %dx%d of %dx%d in %d ms%s", e->view.page + 1, e->view.w, e->view.h, e->view.pw,
              e->view.ph, e->ms, e->img.px ? "" : ": failed");
+    } else if (e->what == CAPK_PDF_TEXT) {
+        LOGI("pdf: page %d has %d lines of text, read in %d ms", e->page + 1, e->n, e->ms);
     } else if (e->find != p->find) {
         tell = 0;                                   /* of an earlier search */
     }
@@ -223,6 +271,8 @@ static void on_event(void *data)
     free(e->img.px);
     free(e->size);
     free(e->box);
+    free(e->text);
+    free(e->line);
     free(e);
 }
 
@@ -288,6 +338,17 @@ int capk_pdf_find(capk_pdf *p, const char *text, int first)
     c->find = p->find;
     c->first = p->pages && first >= 0 ? first % p->pages : 0;
     if (text && !(c->text = strdup(text))) { free(c); return -1; }
+    send(p, c);
+    return 0;
+}
+
+int capk_pdf_read(capk_pdf *p, int page)
+{
+    if (!p || page < 0 || page >= p->pages || !capk_pdf_finds(p->app)) return -1;
+    command *c = calloc(1, sizeof *c);
+    if (!c) return -1;
+    c->reading = 1;
+    c->first = page;
     send(p, c);
     return 0;
 }

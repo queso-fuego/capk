@@ -140,7 +140,7 @@ READ  := $(TOP)/apps/read
 READTEST := $(HOSTTEST) -D_GNU_SOURCE -I$(READ)
 READ_DEPS  := books.h $(wildcard $(READ)/*.[ch]) $(wildcard $(TOP)/runtime/*.[ch]) $(TOP)/tools/png.c $(TOP)/tools/png.h
 EPUB_SRCS  := $(addprefix $(READ)/,layout.c epub.c html.c zip.c) $(addprefix $(TOP)/runtime/,font.c gfx.c) $(TOP)/tools/png.c
-READ_SRCS  := $(EPUB_SRCS) $(addprefix $(READ)/,library.c pdfview.c epubview.c) $(addprefix $(TOP)/runtime/,pdf.c ui.c edit.c loop.c walk.c)
+READ_SRCS  := $(EPUB_SRCS) $(addprefix $(READ)/,library.c pdfview.c paragraphs.c epubview.c) $(addprefix $(TOP)/runtime/,pdf.c access.c ui.c edit.c loop.c walk.c)
 
 $(B)/epub_test: epub_test.c check.h $(READ_DEPS) | $(B)
 	$(READTEST) $(ASAN) -o $@ $< $(EPUB_SRCS) -lz -lm -lpthread

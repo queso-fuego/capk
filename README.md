@@ -184,6 +184,9 @@ was left.
 - EPUB is read in C, from the zip to the lines on the page: a tap at the side or a swipe turns
   it, the text is serif or sans in any size, with three margins, on light, sepia or dark paper,
   and links and footnotes work, with Back to return.
+- A screen reader gets a PDF's text too, on Android 15 and later, though a page is drawn as a picture. A PDF has
+  no paragraphs, only lines and where they are, so `paragraphs.c` puts them together from how far apart, how long
+  and how far in they are. Each is then a text at its place on the page, read column by column.
 - Not done: for PDF, the chapter list, files with a password, and search before Android 15. For
   EPUB, copy-protected books, the book's own fonts, SVG, tables (each cell becomes a paragraph),
   and the scripts `capk_font` does not draw. For both, selecting text and covers in the library.
@@ -600,7 +603,7 @@ it, and delete the two overlay files.
   makes (`tests/books.h`), then on 745 damaged copies, which must be refused or read without a
   bad access. `epub_test -r FONT... -- BOOK...` reads books of yours and prints only counts
 - `tests/read_test.c` runs the whole of `apps/read` on a screen in memory, with touches from the
-  test and Android faked, `PdfRenderer` included; under ASan/UBSan, then TSan for its threads.
+  test and Android faked, `PdfRenderer` and a screen reader included; under ASan/UBSan, then TSan for its threads.
   Both need the DejaVu fonts (`FONTS=DIR`), and are skipped without them
 - `tests/png_test.c` decodes what `tools/png.c` writes, with its own inflate, and compares
   every pixel
@@ -680,7 +683,7 @@ What the runtime offers, and an app that shows each:
     the reader is, in the color set for it in the phone.
   - What the runtime cannot know the app says: `capk_access` names a thing drawn some other way, or puts
     texts together (a value and its name); `capk_access_is` says that a button is on, off or the one
-    chosen, and what to read out for a sign such as `^`; `capk_access_slider` is a bar to set. See
+    chosen, what to read out for a sign such as `^`, or that it follows the one before it, as columns do; `capk_access_slider` is a bar to set. See
     `apps/noise` and `apps/keys`.
   - `adb shell uiautomator dump` shows what is found.
 - **The phone's files** (`runtime/walk.c`): `capk_walk` finds all those of a kind in shared storage,
@@ -758,7 +761,8 @@ What the runtime offers, and an app that shows each:
   `PdfRenderer` draws on a thread of its own, since a page can take seconds.
   - `capk_pdf_want` says which views to draw now, the most important first: a whole page, or a
     part of one at any scale. What was asked before and is no longer wanted is dropped.
-  - `capk_pdf_find` searches the text, on Android 15 and later.
+  - `capk_pdf_find` searches the text, on Android 15 and later. `capk_pdf_read` gives a page's text there, line by
+    line, and where each line is.
 - **Books and files from elsewhere**: `capk_all_files(a, ask)` says whether the app may read all of
   shared storage (`MANAGE_EXTERNAL_STORAGE` in the manifest), and opens the Settings page for
   it. `capk_opened_file` gives the file of an "Open with" as a descriptor, if the manifest has an

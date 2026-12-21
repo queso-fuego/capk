@@ -4,14 +4,15 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
 
 ## Next
 - [ ] **NFC**: reads and writes tags. As Bluetooth LE, but much smaller; needs the phone and some tags.
-- [ ] **PDFs read out**: for a screen reader a page of a PDF in `read` is a picture. `PdfRenderer` gives
-      its text on newer Android, as `read` uses to search.
 - [ ] **More text**: color emoji (notes would gain most), shaping (Arabic, Indic), CFF outlines (CJK)
 
 Perhaps, for fun: a live wallpaper, an on-screen keyboard. Not planned: Vulkan (GLES 3 is enough for
 these apps), and more games or sensor apps, which would mostly repeat what is there.
 
 ## Features
+- [x] **PDFs read out**: a screen reader finds a PDF's paragraphs in `read`, column by column (Android 15 and
+      later): `capk_pdf_read`, and `apps/read/paragraphs.c`. Not done: headings, tables and links as such,
+      which PdfRenderer does not tell of; text in a scan.
 - [x] **Screen readers**: TalkBack finds and works every app's buttons, texts, lists, sliders and text
       fields. The runtime notes what is drawn; `capk_access` names the rest (`runtime/access.c`).
 - [x] **Assets**: pack `apps/NAME/assets/` into the APK; `capk_asset()` reads one.

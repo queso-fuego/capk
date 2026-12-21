@@ -21,13 +21,17 @@ static const uint32_t *screen;                   /* this frame's canvas */
 static int screen_w, screen_h;
 
 /* c's own 0, 0 on the screen: c may be a part of the frame's canvas, but a picture drawn elsewhere
-   is not on the screen: 0 */
+   is not on the screen: 0. That may be on another thread, so these are read with care, and before anything
+   else is */
 static int origin(const capk_canvas *c, int *x, int *y)
 {
-    if (!noting || !c || c->px < screen || c->px >= screen + (size_t)screen_w * (size_t)screen_h) return 0;
-    ptrdiff_t at = c->px - screen;
-    *x = (int)(at % screen_w);
-    *y = (int)(at / screen_w);
+    if (!c || !GET(&noting)) return 0;
+    const uint32_t *from = GET(&screen);
+    int w = GET(&screen_w), h = GET(&screen_h);
+    if (c->px < from || c->px >= from + (size_t)w * (size_t)h) return 0;
+    ptrdiff_t at = c->px - from;
+    *x = (int)(at % w);
+    *y = (int)(at / w);
     return 1;
 }
 
@@ -46,7 +50,7 @@ static const char *keep(const char *s, size_t n)
 static void note(capk_canvas *c, capk_box b, int kind, const char *label, size_t n, capk_edit *e)
 {
     int x, y;
-    if (nnoted == MOST || !origin(c, &x, &y)) return;
+    if (!origin(c, &x, &y) || nnoted == MOST) return;
     capk_box part = { x, y, c->w, c->h };
     b.x += x;
     b.y += y;
@@ -96,12 +100,15 @@ static void on_list(capk_canvas *c, capk_box b, float at, float most)
 static void on_rect(capk_canvas *c, int x, int y, int w, int h)
 {
     int ox, oy, n = 0;
-    if (!nnoted || w < 24 || h < 24 || !origin(c, &ox, &oy)) return;
+    if (w < 24 || h < 24 || !origin(c, &ox, &oy) || !nnoted) return;
     x += ox;
     y += oy;
-    for (int i = 0; i < nnoted; i++) {
+    for (int i = 0, lost = 0; i < nnoted; i++) {
         capk_box b = noted[i].box;
-        if (b.x >= x && b.y >= y && b.x + b.w <= x + w && b.y + b.h <= y + h) continue;
+        int next = noted[i].kind & CAPK_AFTER;
+        if (b.x >= x && b.y >= y && b.x + b.w <= x + w && b.y + b.h <= y + h) { lost |= !next; continue; }
+        if (next && lost) noted[i].kind &= ~CAPK_AFTER;      /* what it followed is gone: the others follow it */
+        lost = 0;
         noted[n++] = noted[i];
     }
     nnoted = n;
@@ -130,16 +137,30 @@ static int beside(const node *a, const node *b)
     int p = a->box.y + a->box.h / 2, q = b->box.y + b->box.h / 2;
     return p >= b->box.y && p < b->box.y + b->box.h && q >= a->box.y && q < a->box.y + a->box.h;
 }
-/* as they are read: row by row, and each from the left */
-static void in_order(node *n, int count)
+/* as they are read: row by row, and each from the left; but one with CAPK_AFTER after that before it */
+static void in_order(node *n, int all)
 {
+    static node next[MOST], out[MOST];
+    int count = 0, follow = 0, k = 0;
+    for (int i = 0; i < all; i++) {
+        int chained = n[i].kind & CAPK_AFTER && count;
+        n[i].chain = chained ? n[count - 1].chain : i + 1;
+        if (chained) next[follow++] = n[i];
+        else n[count++] = n[i];
+    }
     qsort(n, (size_t)count, sizeof *n, by_top);
     for (int i = 0; i < count; ) {
-        int k = i + 1;
-        while (k < count && beside(&n[i], &n[k])) k++;
-        qsort(n + i, (size_t)(k - i), sizeof *n, by_left);
-        i = k;
+        int e = i + 1;
+        while (e < count && beside(&n[i], &n[e])) e++;
+        qsort(n + i, (size_t)(e - i), sizeof *n, by_left);
+        i = e;
     }
+    if (!follow) return;
+    for (int i = 0; i < count; i++) {
+        out[k++] = n[i];
+        for (int j = 0; j < follow; j++) if (next[j].chain == n[i].chain) out[k++] = next[j];
+    }
+    memcpy(n, out, (size_t)k * sizeof *n);
 }
 
 /* a text in a button, or in what else the app gave a box, is not a node of its own; it follows the
@@ -253,10 +274,10 @@ static int compare(void)
 
 static void begin_frame(const capk_canvas *c)
 {
-    noting = 1;
-    screen = c->px;
-    screen_w = c->stride;
-    screen_h = c->h;
+    PUT(&screen, c->px);
+    PUT(&screen_w, c->stride);
+    PUT(&screen_h, c->h);
+    PUT(&noting, 1);
     nnoted = 0;
     used = 0;
 }
@@ -283,7 +304,7 @@ static void ring(const capk_app *a, capk_canvas *c)
 
 static void end_frame(capk_app *a, capk_canvas *c)
 {
-    noting = 0;
+    PUT(&noting, 0);
     take_texts();
     take_lists();
     give_ids();

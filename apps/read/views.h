@@ -46,6 +46,13 @@ int   pdfview_find(const char *text);           /* NULL: no more; -1 if this And
 int   pdfview_hits(const hit **h);              /* in the book's order */
 int   pdfview_searching(void);
 
+/* For a screen reader: the pages as a list, if they scroll; and what is written on those on the screen, each
+   paragraph at its place, read after the thing named last (CAPK_AFTER). pdfview_words: 1 if the page at the top has any, 0 if it is only a picture, -1 if
+   that is not known yet, or not to be known on this Android. */
+void  pdfview_access_list(capk_canvas *c);
+void  pdfview_access(capk_canvas *c);
+int   pdfview_words(void);
+
 /* ---- epubview.c */
 int   epubview_open(capk_app *a, const char *path, place at, char *err, size_t n, void (*changed)(capk_app *a));
 void  epubview_close(void);

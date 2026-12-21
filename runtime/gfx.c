@@ -5,6 +5,7 @@
 #include <string.h>
 
 const capk__access_hooks *capk__access;    /* set by access.c once a screen reader asks */
+int capk_access_on(void) { return capk__access != NULL; }
 
 static void hspan(capk_canvas *c, int x0, int x1, int y, uint32_t color)
 {

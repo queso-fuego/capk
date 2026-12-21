@@ -675,6 +675,21 @@ static void turners(capk_app *a, capk_canvas *c)
     if (can_turn(1)) capk_access(c, (capk_box){ s.x + s.w - w, s.y, w, s.h }, CAPK_BUTTON, "The next page");
 }
 
+/* for a screen reader: a PDF's page is a picture, so its number, which a tap in the middle brings the bars
+   up from, and then what is written on it */
+static void access_page(capk_app *a, capk_canvas *c)
+{
+    if (!pdfview_pages() || slide != 0 || pinching) return;
+    char s[80];
+    int words = pdfview_words(), w = words > 0 ? capk_dp(a, 48) : a->width / 3, h = words > 0 ? w : a->height / 3;
+    snprintf(s, sizeof s, "Page %d of %d%s", pdfview_place().a + 1, pdfview_pages(),
+             words == 0 ? ", a picture without text" : words < 0 && !capk_pdf_finds(a) ? ", as a picture" : "");
+    pdfview_access_list(c);
+    capk_access(c, (capk_box){ (a->width - w) / 2, (a->height - h) / 2, w, h }, CAPK_BUTTON, s);
+    if (paged()) capk_access_is(CAPK_LIVE, NULL);   /* another page is told of */
+    pdfview_access(c);
+}
+
 static void draw_book(capk_app *a, capk_canvas *c, const palette *p)
 {
     int px = px_small(a), busy = moving || slide != 0 || pinching;
@@ -691,8 +706,8 @@ static void draw_book(capk_app *a, capk_canvas *c, const palette *p)
     }
     if (now->pdf) {
         pdfview_draw(a, c, pdf_box(a), p, slide, busy);
-        capk_access(c, (capk_box){ a->width / 3, a->height / 3, a->width / 3, a->height / 3 }, CAPK_BUTTON, "A page of a PDF, as a picture");
         turners(a, c);
+        if (capk_access_on()) access_page(a, c);
         return;
     }
     capk_box b = text_box(a), safe = capk_safe(a);
