@@ -342,6 +342,22 @@ press picks a word, whose ends can then be moved, to copy it.
 
 ![term](docs/term.png)
 
+`apps/blue` shows the Bluetooth LE devices around, the strongest signal first: what each seems to be, who made it,
+and how strong it is. A tap opens one, with its signal over the last minute, which helps to find it, and what it
+tells everybody. CONNECT then lists its values under their names, to be read or listened to: a battery, a pulse, a
+temperature.
+- `ble.c` turns the bytes into words, and knows nothing of Android. `names.c` has the numbers' names, from the
+  Bluetooth SIG's lists: all the services and values, and some 130 of the makers.
+- Only what a device says of itself is read without being asked for. Other values may make Android offer to pair
+  the two, so they wait for READ or READ ALL.
+- Most phones and watches change their address every few minutes, and are then a new device in the list.
+- Bluetooth's own scan needs no location: Android leaves out the beacons in shops that would tell it.
+- A keyboard, a mouse or a headset that is in use does not advertise, so it is not heard; one that is paired with
+  the phone is in the list all the same.
+- Not done: writing values, several devices at once, devices of the older Bluetooth without LE.
+
+![blue](docs/blue.png)
+
 `apps/maze` is a wooden marble maze in 3D: leaning the phone rolls a glass marble past the holes to a green cup.
 There are 99 levels, which get larger and have more and more holes, and the best time of each is kept.
 However the phone is held when a game starts is level, so it can be played lying down too. A tap pauses. A finger
@@ -543,6 +559,8 @@ it, and delete the two overlay files.
 - `tests/term_test.c` checks `apps/term`'s terminal under ASan/UBSan: what the screen shows after what programs
   write, what it answers, what each key sends, and noise; the text must stay the same through 150 changes of
   size. It also runs all of the app with a real shell, and leaves its screens in `tests/build/term/`
+- `tests/blue_test.c` checks under ASan/UBSan what `apps/blue` makes of advertisements and values, whole, cut short
+  and as noise. It also runs all of the app with Bluetooth faked, and leaves its screens in `tests/build/blue/`
 - `tests/mp4_test.c` makes M4A files (`runtime/mp4.c`) of streams cut off at every byte. With ffmpeg on the
   build machine (`mp4_test.sh`), those of real ones must decode to the very samples of the stream, and films
   to the very pictures, turned each way, with a click in the sound within 4 ms of its time, though the sound's
@@ -911,6 +929,14 @@ What the runtime offers, and an app that shows each:
     `adb shell cmd location providers add-test-provider gps`, `... set-test-provider-enabled gps true` and
     `... set-test-provider-location gps --location 51.4779,-0.0015 --accuracy 4`; at the end
     `... remove-test-provider gps`. `tests/device_test.c` does so.
+- **Bluetooth LE**: `capk_ble_scan(a, fn)` calls `fn` with each advertisement that is heard, while the app is on
+  the screen. `capk_ble_connect(a, address, fn)` connects one device, `capk_ble_value_at` has what values it offers,
+  and `capk_ble_read` and `capk_ble_listen` ask for them; `fn` gets the bytes.
+  - Java only, and calls back, as the location does: `BLE := 1` in the app's Makefile puts `capk.Near` (the scan),
+    `capk.Link` (the connection) and `capk.Radio` (Bluetooth switched on or off) in the APK, whose methods are in
+    `runtime/ble.c`. The manifest has two permissions, which are one question to the user: see `apps/blue`.
+  - Android does one thing at a time with a connection, and fails the next one asked for. The runtime has a queue.
+  - Android ignores an app that starts a scan more than five times in 30 s, without a word. The runtime waits then.
 - **The launcher icon**: an `icon.c` next to `main.c` that defines `app_icon(c)`.
   - It draws on a canvas, like `app_draw`, but on the build machine. `tools/mkicon.c` renders
     it at 4x and scales it down, which smooths the edges, then writes

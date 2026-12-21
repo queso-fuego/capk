@@ -3,8 +3,6 @@
 Ideas for capk, roughly in order of usefulness. Each new feature should get a small example app.
 
 ## Next
-- [ ] **Bluetooth LE**: a scanner that also reads a device's values. Java only, and calls back, so
-      it takes classes from `tools/mkdex.c`, as track did. Only on the phone, not in Waydroid.
 - [ ] **NFC**: reads and writes tags. As Bluetooth LE, but much smaller; needs the phone and some tags.
 - [ ] **Weather**, with a widget: https, the location and the widget together. Would add to
       `capk_http_get` (POST, keep-alive), and fetching in the background at set times.
@@ -106,6 +104,9 @@ these apps), and more games or sensor apps, which would mostly repeat what is th
       a full path. The system's file picker would need Java to get its answer back
       (`onActivityResult`), so view draws its own browser.
 
+- [x] **Bluetooth LE**: `capk_ble_scan`, `capk_ble_connect`, `capk_ble_read` and `capk_ble_listen`, by three
+      classes from `tools/mkdex.c` (`BLE := 1`), and `apps/blue`, which shows what is near and reads its values.
+      Not done: writing values, and more than one device at once.
 - [x] **A terminal**: `apps/term` runs `/system/bin/sh` on a pty, with an emulator of xterm's that is a file of
       its own (`vt.c`). `platform/` has what it takes to start a program: `fork`, `execve`, the pty's functions,
       `termios.h`, `signal.h`; and `capk_font_has` says if a font has a character.

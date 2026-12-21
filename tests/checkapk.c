@@ -420,7 +420,7 @@ static const elem *findel(const char *tag, const char *key, const char *val)
 }
 
 /* the functions that each libmain.so must export: the classes' native methods */
-static char natives[32][64];
+static char natives[32][256];
 static int nnatives;
 
 /* string i of classes.dex, or NULL; they are short enough for a length of one byte */
@@ -447,6 +447,26 @@ static uint32_t dex_uleb(P b, size_t n, size_t *at)
     return v;
 }
 
+/* JNI's longer name for a method that has a namesake in its class: "__" and its parameters' types */
+static void jni_long_name(P b, size_t n, uint32_t method, char *d, size_t size)
+{
+    uint32_t proto = u32(b + 76) + 12 * (u32(b + u32(b + 92) + 8 * method) >> 16);
+    uint32_t list = proto + 12 <= n ? u32(b + proto + 8) : 0;
+    size_t k = strlen(d);
+    d[k++] = '_';
+    d[k++] = '_';
+    for (uint32_t i = 0; list && list + 4 <= n && i < u32(b + list) && list + 6 + 2 * i <= n; i++) {
+        const uint8_t *t = b + list + 4 + 2 * i;
+        for (const char *s = dex_type(b, n, t[0] | (uint32_t)t[1] << 8); s && *s && k + 3 < size; s++) {
+            if (*s == '/') d[k++] = '_';
+            else if (*s == ';') { d[k++] = '_'; d[k++] = '2'; }
+            else if (*s == '[') { d[k++] = '_'; d[k++] = '3'; }
+            else d[k++] = *s;
+        }
+    }
+    d[k] = 0;
+}
+
 /* classes.dex holds only the classes of tools/mkdex.c, those that the manifest has to declare
    are there, and natives gets their methods */
 static int check_dex(P b, size_t n)
@@ -455,7 +475,8 @@ static int check_dex(P b, size_t n)
         { "Lcapk/Wake;", "receiver", "capk.Wake" }, { "Lcapk/Play;", "service", "capk.Play" },
         { "Lcapk/Widget;", "receiver", "capk.Widget" }, { "Lcapk/Follow;", "service", "capk.Follow" },
         { "Lcapk/Record;", "service", "capk.Record" }, { "Lcapk/Share;", "provider", "capk.Share" }, { "Lcapk/Keys;", NULL, NULL }, { "Lcapk/Noisy;", NULL, NULL },
-        { "Lcapk/Access;", NULL, NULL }, { "Lcapk/Nodes;", NULL, NULL }, { "Lcapk/Place;", NULL, NULL }, { "Lcapk/Sky;", NULL, NULL } };
+        { "Lcapk/Access;", NULL, NULL }, { "Lcapk/Nodes;", NULL, NULL }, { "Lcapk/Place;", NULL, NULL }, { "Lcapk/Sky;", NULL, NULL },
+        { "Lcapk/Near;", NULL, NULL }, { "Lcapk/Link;", NULL, NULL }, { "Lcapk/Radio;", NULL, NULL } };
     enum { KNOWN = sizeof known / sizeof *known };
     int has[KNOWN] = { 0 };
     nnatives = 0;
@@ -477,6 +498,8 @@ static int check_dex(P b, size_t n)
             uint32_t count[4];
             for (int f = 0; f < 4; f++) count[f] = dex_uleb(b, n, &at);
             NEED(!count[0] && !count[1], "classes.dex: %s has fields", type);
+            int first = nnatives;
+            uint32_t place[32];
             for (int list = 2; list < 4; list++) {
                 for (uint32_t m = 0, c = 0; c < count[list]; c++) {
                     m += dex_uleb(b, n, &at);
@@ -484,9 +507,18 @@ static int check_dex(P b, size_t n)
                     (void)dex_uleb(b, n, &at);                /* its code */
                     const char *name = m < nm ? dex_string(b, n, u32(b + ms + 8 * m + 4)) : NULL;
                     NEED(name && nnatives < 32, "classes.dex: bad methods in %s", type);
-                    if (flags & 0x100)                        /* ACC_NATIVE */
-                        snprintf(natives[nnatives++], sizeof *natives, "Java_capk_%.*s_%s", (int)strlen(type) - 7, type + 6, name);
+                    if (!(flags & 0x100)) continue;           /* ACC_NATIVE */
+                    place[nnatives] = m;
+                    snprintf(natives[nnatives++], sizeof *natives, "Java_capk_%.*s_%s", (int)strlen(type) - 7, type + 6, name);
                 }
+            }
+            for (int k = first; k < nnatives; k++) {
+                int same = 0;
+                char name[sizeof *natives];
+                strcpy(name, natives[k]);
+                for (int o = k + 1; o < nnatives; o++)
+                    if (!strcmp(natives[o], name)) { same = 1; jni_long_name(b, n, place[o], natives[o], sizeof *natives); }
+                if (same) jni_long_name(b, n, place[k], natives[k], sizeof *natives);
             }
         }
     }

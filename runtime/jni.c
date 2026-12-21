@@ -808,9 +808,12 @@ int capk_permission(capk_app *a, const char *name, int ask)
     if (r.ok && !granted && ask && a->activity) {
         /* the answer comes to onRequestPermissionsResult, which NativeActivity ignores: ask
            again with ask 0 when it matters, as after the next onResume. Android 12+ does not
-           ask for the exact location alone: the user may allow only the approximate one */
-        jstring with = strcmp(name, "android.permission.ACCESS_FINE_LOCATION") ? NULL
-                       : jtext(&r, "android.permission.ACCESS_COARSE_LOCATION");
+           ask for the exact location alone: the user may allow only the approximate one. Those for
+           Bluetooth are one question, if they are asked for together */
+        jstring with = !strcmp(name, "android.permission.ACCESS_FINE_LOCATION")
+                           ? jtext(&r, "android.permission.ACCESS_COARSE_LOCATION")
+                       : !strcmp(name, "android.permission.BLUETOOTH_SCAN")
+                           ? jtext(&r, "android.permission.BLUETOOTH_CONNECT") : NULL;
         jcall(&r, a->activity->clazz, "requestPermissions", "([Ljava/lang/String;I)V",
               jstrings(&r, s, with), (jint)1);
     }
@@ -1043,7 +1046,7 @@ static jobject own_object(jrun *r, jobject ctx, const char *name)
     JNIEnv *env = r->env;
     jobject loader = jcall(r, ctx, "getClassLoader", "()Ljava/lang/ClassLoader;").l;
     jclass c = jcall(r, loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", jtext(r, name)).l;
-    if (!r->ok || !c) { LOGE("no class %s: is PLAY or LOCATION := 1 in the Makefile?", name); r->ok = 0; return NULL; }
+    if (!r->ok || !c) { LOGE("no class %s: is PLAY, LOCATION or BLE := 1 in the Makefile?", name); r->ok = 0; return NULL; }
     jmethodID m = J(GetMethodID, c, "<init>", "()V");
     jobject o = failed(r, name) ? NULL : J(NewObject, c, m);
     return failed(r, name) ? NULL : o;
@@ -1538,6 +1541,446 @@ void capk__location_on(int on)
     here.on = on;
     if (!on) here.seen = here.used = 0;
     if (here.fn) here.fn(here.app, NULL);
+}
+
+/* ------------------------------------------------------------------ Bluetooth LE */
+
+/* Three classes of tools/mkdex.c, by way of runtime/ble.c: capk.Near hears of the devices around,
+   capk.Link of the one that is connected, capk.Radio of Bluetooth switched on or off. The first and the
+   last are called on the main thread by themselves, the second through a Handler. */
+#define BLE_SCAN "android.permission.BLUETOOTH_SCAN"
+#define BLE_CONNECT "android.permission.BLUETOOTH_CONNECT"
+enum { BLE_VALUES = 256, BLE_QUEUE = 512 };
+enum { ASK_READ, ASK_LISTEN, ASK_DEAF };
+
+static struct {
+    capk_app *app;
+    capk_ble_scan_fn *fn;               /* NULL: not started */
+    int resumed, on, failed;            /* on: Bluetooth itself */
+    jobject near, radio;                /* global references; near while it scans */
+    int64_t starts[4];                  /* the last ones, the oldest at next */
+    int next;
+    capk_timer again;
+} ble;
+
+static struct {
+    capk_ble_fn *fn;
+    jobject gatt, value[BLE_VALUES];    /* global references; gatt NULL: nothing is connected */
+    capk_ble_value about[BLE_VALUES];
+    int n;
+    /* Android does one thing at a time: a value's number times 4, plus one of these */
+    short ask[BLE_QUEUE];
+    int nask, busy, now;                /* now: the one that busy is about */
+    capk_timer away;
+} ble_link;
+
+static jobject ble_adapter(jrun *r, jobject ctx)
+{
+    return jcall(r, service(r, ctx, "bluetooth"), "getAdapter", "()Landroid/bluetooth/BluetoothAdapter;").l;
+}
+
+/* s, a Java string that may be NULL, into d */
+static void ble_text(jrun *r, jstring s, char *d, size_t size)
+{
+    char *t = r->ok && s ? cstr(r->env, s) : NULL;
+    snprintf(d, size, "%s", t ? t : "");
+    free(t);
+}
+
+static void ble_paired(jrun *r, jobject adapter)
+{
+    JNIEnv *env = r->env;
+    jobject set = jcall(r, adapter, "getBondedDevices", "()Ljava/util/Set;").l;
+    jobjectArray all = jcall(r, set, "toArray", "()[Ljava/lang/Object;").l;
+    jsize n = r->ok && all ? J(GetArrayLength, all) : 0;
+    for (jsize i = 0; i < n && r->ok && ble.fn; i++) {
+        capk_ble_device d = { .paired = 1, .connectable = 1 };
+        jobject o = J(GetObjectArrayElement, all, i);
+        jint type = jcall(r, o, "getType", "()I").i;
+        jstring address = jcall(r, o, "getAddress", "()Ljava/lang/String;").l;
+        jstring name = jcall(r, o, "getName", "()Ljava/lang/String;").l;
+        ble_text(r, address, d.address, sizeof d.address);
+        ble_text(r, name, d.name, sizeof d.name);
+        J(DeleteLocalRef, address);
+        J(DeleteLocalRef, name);
+        J(DeleteLocalRef, o);
+        if (r->ok && type != 1) ble.fn(ble.app, &d);            /* DEVICE_TYPE_CLASSIC: no LE */
+    }
+}
+
+static void ble_tell(void) { if (ble.fn) ble.fn(ble.app, NULL); }
+static void ble_apply(void);
+static void ble_again(void *data) { (void)data; ble_apply(); }
+
+/* the scan on, or off, as it is wanted now */
+static void ble_apply(void)
+{
+    int want = ble.fn && ble.resumed && !ble_link.gatt;
+    capk_timer_stop(&ble.again);
+    if (want && !capk_permission(ble.app, BLE_SCAN, 0)) want = 0;
+    jobject ctx;
+    JNIEnv *env = begin_ctx(ble.app, &ctx);
+    if (!env) return;
+    jrun r = run(env);
+    int before = capk_ble_status();
+    jobject adapter = ble_adapter(&r, ctx);
+    ble.on = jcall(&r, adapter, "isEnabled", "()Z").z;
+    want = want && ble.on;
+    if (want && !ble.near) {
+        /* Android ignores an app that starts more than 5 scans in 30 s: wait until it does not */
+        int64_t now = capk_now_ns(), wait = ble.starts[ble.next] + 31000000000 - now;
+        if (ble.starts[ble.next] && wait > 0) {
+            capk_timer_start(&ble.again, (int)(wait / 1000000) + 1, ble_again, NULL);
+        } else {
+            if (capk_permission(ble.app, BLE_CONNECT, 0)) ble_paired(&r, adapter);
+            r = run(env);
+            jobject scanner = jcall(&r, adapter, "getBluetoothLeScanner", "()Landroid/bluetooth/le/BluetoothLeScanner;").l;
+            jobject b = jnew(&r, "android/bluetooth/le/ScanSettings$Builder", "()V");
+            jcall(&r, b, "setScanMode", "(I)Landroid/bluetooth/le/ScanSettings$Builder;", (jint)2);      /* LOW_LATENCY */
+            jcall(&r, b, "setLegacy", "(Z)Landroid/bluetooth/le/ScanSettings$Builder;", (jint)0);        /* the long ones too */
+            jobject set = jcall(&r, b, "build", "()Landroid/bluetooth/le/ScanSettings;").l;
+            jobject near = own_object(&r, ctx, "capk.Near");
+            jcall(&r, scanner, "startScan", "(Ljava/util/List;Landroid/bluetooth/le/ScanSettings;Landroid/bluetooth/le/ScanCallback;)V",
+                  NULL, set, near);
+            ble.near = keep(&r, near);
+            ble.failed = !ble.near;
+            ble.starts[ble.next] = now;
+            ble.next = (ble.next + 1) % 4;
+            LOGI("bluetooth: %s", ble.near ? "scanning" : "no scan");
+        }
+    } else if (!want && ble.near) {
+        jobject scanner = ble.on ? jcall(&r, adapter, "getBluetoothLeScanner", "()Landroid/bluetooth/le/BluetoothLeScanner;").l : NULL;
+        if (scanner) jcall(&r, scanner, "stopScan", "(Landroid/bluetooth/le/ScanCallback;)V", ble.near);
+        drop(env, &ble.near);
+        LOGI("bluetooth: scan stopped");
+    }
+    end(env);
+    if (capk_ble_status() != before) ble_tell();
+}
+
+int capk_ble_status(void)
+{
+    if (!ble.fn || !ble.resumed || ble_link.gatt || !capk_permission(ble.app, BLE_SCAN, 0)) return -1;
+    return !ble.on ? 0 : ble.failed ? -2 : 1;
+}
+
+/* off the screen, and not just under a dialog: the connection is given up before Android freezes the app */
+static void ble_away(void *data)
+{
+    (void)data;
+    if (!ble_link.gatt || ble.resumed) return;
+    if (ble.app->window) { capk_timer_start(&ble_link.away, 2000, ble_away, NULL); return; }
+    capk_ble_fn *fn = ble_link.fn;
+    capk_ble_disconnect(ble.app);
+    capk_ble_event e = { .what = CAPK_BLE_CLOSED };
+    fn(ble.app, &e);
+}
+
+static void ble_life(int resumed)
+{
+    ble.resumed = resumed;
+    ble_apply();
+    if (resumed) capk_timer_stop(&ble_link.away);
+    else if (ble_link.gatt) capk_timer_start(&ble_link.away, 2000, ble_away, NULL);
+}
+
+/* there is Bluetooth LE, and capk.Radio hears of it */
+static int ble_ready(capk_app *a)
+{
+    if (ble.radio) return 1;
+    jobject ctx;
+    JNIEnv *env = begin_ctx(a, &ctx);
+    if (!env) return 0;
+    jrun r = run(env);
+    jobject pm = jcall(&r, ctx, "getPackageManager", "()Landroid/content/pm/PackageManager;").l;
+    int has = jcall(&r, pm, "hasSystemFeature", "(Ljava/lang/String;)Z", jtext(&r, "android.hardware.bluetooth_le")).z;
+    if (has && ble_adapter(&r, ctx)) {
+        jobject radio = own_object(&r, ctx, "capk.Radio");
+        jobject f = jnew(&r, "android/content/IntentFilter", "(Ljava/lang/String;)V",
+                         jtext(&r, "android.bluetooth.adapter.action.STATE_CHANGED"));
+        jcall(&r, ctx, "registerReceiver",
+              "(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;)Landroid/content/Intent;", radio, f);
+        ble.radio = keep(&r, radio);
+    }
+    end(env);
+    if (!ble.radio) { LOGI("bluetooth: no Bluetooth LE"); return 0; }
+    ble.app = a;
+    ble.resumed = a->resumed;
+    capk_on_lifecycle(ble_life);
+    return 1;
+}
+
+int capk_ble_scan(capk_app *a, capk_ble_scan_fn *fn)
+{
+    if (!ble_ready(a)) return -1;
+    ble.fn = fn;
+    ble.failed = 0;
+    ble_apply();
+    return 0;
+}
+
+void capk_ble_scan_stop(capk_app *a)
+{
+    (void)a;
+    ble.fn = NULL;
+    if (ble.app) ble_apply();
+}
+
+int capk_ble_turn_on(capk_app *a)
+{
+    JNIEnv *env = capk_permission(a, BLE_CONNECT, 0) ? begin(a) : NULL;
+    if (!env) return -1;
+    jrun r = run(env);
+    jobject in = jnew(&r, "android/content/Intent", "(Ljava/lang/String;)V", jtext(&r, "android.bluetooth.adapter.action.REQUEST_ENABLE"));
+    jcall(&r, a->activity->clazz, "startActivity", "(Landroid/content/Intent;)V", in);
+    end(env);
+    return r.ok ? 0 : -1;
+}
+
+void capk__ble_near(void *jnienv, void *result)
+{
+    static uint8_t bytes[2048];
+    JNIEnv *env = jnienv;
+    jrun r = run(env);
+    if (!ble.fn || !ble.near) return;
+    capk_ble_device d = { .data = bytes };
+    jobject device = jcall(&r, result, "getDevice", "()Landroid/bluetooth/BluetoothDevice;").l;
+    ble_text(&r, jcall(&r, device, "getAddress", "()Ljava/lang/String;").l, d.address, sizeof d.address);
+    d.rssi = jcall(&r, result, "getRssi", "()I").i;
+    d.connectable = jcall(&r, result, "isConnectable", "()Z").z;
+    jobject record = jcall(&r, result, "getScanRecord", "()Landroid/bluetooth/le/ScanRecord;").l;
+    jbyteArray raw = record ? jcall(&r, record, "getBytes", "()[B").l : NULL;
+    if (!r.ok) return;
+    if (raw) {
+        d.size = (int)J(GetArrayLength, raw);
+        if (d.size > (int)sizeof bytes) d.size = sizeof bytes;
+        J(GetByteArrayRegion, raw, 0, d.size, (jbyte *)bytes);
+    }
+    ble.fn(ble.app, &d);
+}
+
+void capk__ble_scan_failed(int why)
+{
+    LOGE("bluetooth: the scan failed: %d", why);
+    if (!ble.near) return;
+    ble.failed = 1;
+    ble_apply();
+    ble_tell();
+}
+
+/* ---- the connected device */
+
+static void link_drop(JNIEnv *env)
+{
+    for (int i = 0; i < ble_link.n; i++) drop(env, &ble_link.value[i]);
+    drop(env, &ble_link.gatt);
+    ble_link.n = ble_link.nask = ble_link.busy = 0;
+    capk_timer_stop(&ble_link.away);
+}
+
+/* the event is the last thing its caller does: fn may disconnect, or connect again */
+static void link_tell(int what, int value, int status)
+{
+    capk_ble_event e = { .what = what, .value = value, .status = status };
+    if (ble_link.fn) ble_link.fn(ble.app, &e);
+}
+
+static void link_end(JNIEnv *env, int status)
+{
+    jrun r = run(env);
+    r.quiet = 1;                                    /* Bluetooth may be off */
+    jcall(&r, ble_link.gatt, "close", "()V");
+    if (r.thrown) J(DeleteLocalRef, r.thrown);
+    link_drop(env);
+    LOGI("bluetooth: the connection is over: %d", status);
+    ble_apply();
+    link_tell(CAPK_BLE_CLOSED, 0, status);
+}
+
+int capk_ble_connect(capk_app *a, const char *address, capk_ble_fn *fn)
+{
+    if (!ble_ready(a) || !capk_permission(a, BLE_CONNECT, 0)) return -1;
+    capk_ble_disconnect(a);
+    jobject ctx;
+    JNIEnv *env = begin_ctx(a, &ctx);
+    if (!env) return -1;
+    jrun r = run(env);
+    jobject device = jcall(&r, ble_adapter(&r, ctx), "getRemoteDevice", "(Ljava/lang/String;)Landroid/bluetooth/BluetoothDevice;",
+                           jtext(&r, address)).l;
+    jobject looper = jstatic(&r, "android/os/Looper", "getMainLooper", "()Landroid/os/Looper;").l;
+    jobject handler = jnew(&r, "android/os/Handler", "(Landroid/os/Looper;)V", looper);
+    jobject callback = own_object(&r, ctx, "capk.Link");
+    ble_link.fn = fn;
+    /* now, not whenever it comes near (autoConnect); over LE (2), at the speed that every device has (1) */
+    ble_link.gatt = keep(&r, jcall(&r, device, "connectGatt",
+        "(Landroid/content/Context;ZLandroid/bluetooth/BluetoothGattCallback;IILandroid/os/Handler;)Landroid/bluetooth/BluetoothGatt;",
+        ctx, (jint)0, callback, (jint)2, (jint)1, handler).l);
+    end(env);
+    ble_apply();
+    LOGI("bluetooth: %s", ble_link.gatt ? "connecting" : "cannot connect");
+    return ble_link.gatt ? 0 : -1;
+}
+
+void capk_ble_disconnect(capk_app *a)
+{
+    jobject ctx;
+    JNIEnv *env = ble_link.gatt ? begin_ctx(a, &ctx) : NULL;
+    if (!env) return;
+    jrun r = run(env);
+    jcall(&r, ble_link.gatt, "disconnect", "()V");
+    r = run(env);
+    jcall(&r, ble_link.gatt, "close", "()V");
+    link_drop(env);
+    end(env);
+    LOGI("bluetooth: disconnected");
+    ble_apply();
+}
+
+const capk_ble_value *capk_ble_value_at(int i) { return i >= 0 && i < ble_link.n ? &ble_link.about[i] : NULL; }
+
+/* the first thing in the queue is begun; 0 if Android would not */
+static int link_begin(jrun *r, int ask)
+{
+    JNIEnv *env = r->env;
+    jobject c = ble_link.value[ask / 4];
+    int on = ask % 4 == ASK_LISTEN;
+    if (ask % 4 == ASK_READ)
+        return jcall(r, ble_link.gatt, "readCharacteristic", "(Landroid/bluetooth/BluetoothGattCharacteristic;)Z", c).z && r->ok;
+    if (!jcall(r, ble_link.gatt, "setCharacteristicNotification", "(Landroid/bluetooth/BluetoothGattCharacteristic;Z)Z", c, (jint)on).z)
+        return 0;
+    /* and the device is told to send it, by what is written to the value's 0x2902 */
+    jobject id = jstatic(r, "java/util/UUID", "fromString", "(Ljava/lang/String;)Ljava/util/UUID;",
+                         jtext(r, "00002902-0000-1000-8000-00805f9b34fb")).l;
+    jobject d = jcall(r, c, "getDescriptor", "(Ljava/util/UUID;)Landroid/bluetooth/BluetoothGattDescriptor;", id).l;
+    jbyteArray bytes = r->ok && d ? J(NewByteArray, 2) : NULL;
+    if (!bytes) return 0;
+    jbyte how = (jbyte)(!on ? 0 : ble_link.about[ask / 4].can & 16 ? 1 : 2);        /* told, or told and answered */
+    J(SetByteArrayRegion, bytes, 0, 1, &how);
+    if (sdk >= 33)
+        return jcall(r, ble_link.gatt, "writeDescriptor", "(Landroid/bluetooth/BluetoothGattDescriptor;[B)I", d, bytes).i == 0 && r->ok;
+    return jcall(r, d, "setValue", "([B)Z", bytes).z
+           && jcall(r, ble_link.gatt, "writeDescriptor", "(Landroid/bluetooth/BluetoothGattDescriptor;)Z", d).z && r->ok;
+}
+
+static void link_next(void)
+{
+    while (ble_link.gatt && ble_link.nask && !ble_link.busy) {
+        jobject ctx;
+        JNIEnv *env = begin_ctx(ble.app, &ctx);
+        if (!env) return;
+        jrun r = run(env);
+        int ask = ble_link.ask[0];
+        memmove(ble_link.ask, ble_link.ask + 1, (size_t)--ble_link.nask * sizeof *ble_link.ask);
+        ble_link.now = ask;
+        ble_link.busy = link_begin(&r, ask);
+        end(env);
+        if (!ble_link.busy) link_tell(CAPK_BLE_FAILED, ask / 4, -1);
+    }
+}
+
+static int link_ask(int i, int what)
+{
+    if (!capk_ble_value_at(i) || ble_link.nask == BLE_QUEUE) return -1;
+    ble_link.ask[ble_link.nask++] = (short)(i * 4 + what);
+    link_next();
+    return 0;
+}
+int capk_ble_read(capk_app *a, int i) { (void)a; return link_ask(i, ASK_READ); }
+int capk_ble_listen(capk_app *a, int i, int on) { (void)a; return link_ask(i, on ? ASK_LISTEN : ASK_DEAF); }
+
+static int link_is(JNIEnv *env, jobject gatt) { return ble_link.gatt && J(IsSameObject, gatt, ble_link.gatt); }
+
+void capk__ble_state(void *jnienv, void *gatt, int status, int state)
+{
+    JNIEnv *env = jnienv;
+    jrun r = run(env);
+    if (!link_is(env, gatt)) return;
+    LOGI("bluetooth: state %d, status %d", state, status);
+    if (state == 0) link_end(env, status ? status : 19);                             /* STATE_DISCONNECTED */
+    else if (state == 2 && !jcall(&r, gatt, "discoverServices", "()Z").z) link_end(env, -1);     /* STATE_CONNECTED */
+}
+
+static void link_uuid(jrun *r, jobject of, char d[37])
+{
+    jobject id = jcall(r, of, "getUuid", "()Ljava/util/UUID;").l;
+    jstring s = jcall(r, id, "toString", "()Ljava/lang/String;").l;
+    ble_text(r, s, d, 37);
+    (*r->env)->DeleteLocalRef(r->env, s);
+    (*r->env)->DeleteLocalRef(r->env, id);
+}
+
+void capk__ble_services(void *jnienv, void *gatt, int status)
+{
+    JNIEnv *env = jnienv;
+    if (!link_is(env, gatt)) return;
+    if (status) { link_end(env, status); return; }
+    jrun r = run(env);
+    for (int i = 0; i < ble_link.n; i++) drop(env, &ble_link.value[i]);
+    ble_link.n = 0;
+    jobject all = jcall(&r, gatt, "getServices", "()Ljava/util/List;").l;
+    jint n = jcall(&r, all, "size", "()I").i;
+    for (jint i = 0; i < n && r.ok; i++) {
+        capk_ble_value v;
+        jobject s = jcall(&r, all, "get", "(I)Ljava/lang/Object;", i).l;
+        link_uuid(&r, s, v.service);
+        jobject list = jcall(&r, s, "getCharacteristics", "()Ljava/util/List;").l;
+        jint m = jcall(&r, list, "size", "()I").i;
+        for (jint k = 0; k < m && r.ok && ble_link.n < BLE_VALUES; k++) {
+            jobject c = jcall(&r, list, "get", "(I)Ljava/lang/Object;", k).l;
+            link_uuid(&r, c, v.id);
+            v.can = jcall(&r, c, "getProperties", "()I").i;
+            ble_link.about[ble_link.n] = v;
+            ble_link.value[ble_link.n] = keep(&r, c);
+            if (ble_link.value[ble_link.n]) ble_link.n++;
+            J(DeleteLocalRef, c);
+        }
+        J(DeleteLocalRef, list);
+        J(DeleteLocalRef, s);
+    }
+    LOGI("bluetooth: connected, %d services, %d values", (int)n, ble_link.n);
+    link_tell(CAPK_BLE_OPEN, 0, 0);
+}
+
+void capk__ble_data(void *jnienv, void *gatt, void *characteristic, void *bytes, int status, int asked)
+{
+    static uint8_t data[1024];
+    JNIEnv *env = jnienv;
+    if (!link_is(env, gatt)) return;
+    jrun r = run(env);
+    int i = 0;
+    while (i < ble_link.n && !J(IsSameObject, characteristic, ble_link.value[i])) i++;
+    if (asked && ble_link.busy && ble_link.now % 4 == ASK_READ) {
+        ble_link.busy = 0;
+        i = ble_link.now / 4;
+    }
+    if (i == ble_link.n) return;
+    capk_ble_event e = { .what = status ? CAPK_BLE_FAILED : CAPK_BLE_DATA, .value = i, .status = status, .data = data };
+    if (!status) {
+        jbyteArray b = bytes ? bytes : jcall(&r, characteristic, "getValue", "()[B").l;
+        e.size = b && r.ok ? (int)J(GetArrayLength, b) : 0;
+        if (e.size > (int)sizeof data) e.size = sizeof data;
+        if (e.size) J(GetByteArrayRegion, b, 0, e.size, (jbyte *)data);
+    }
+    if (ble_link.fn) ble_link.fn(ble.app, &e);
+    link_next();
+}
+
+void capk__ble_listening(void *jnienv, void *gatt, int status)
+{
+    if (!link_is(jnienv, gatt) || !ble_link.busy || ble_link.now % 4 == ASK_READ) return;
+    ble_link.busy = 0;
+    if (status) link_tell(CAPK_BLE_FAILED, ble_link.now / 4, status);
+    link_next();
+}
+
+void capk__ble_radio(void *jnienv, void *intent)
+{
+    JNIEnv *env = jnienv;
+    jrun r = run(env);
+    jint state = jcall(&r, intent, "getIntExtra", "(Ljava/lang/String;I)I", jtext(&r, "android.bluetooth.adapter.extra.STATE"), (jint)0).i;
+    LOGI("bluetooth: its state is %d", (int)state);
+    if (state != 12 && ble_link.gatt) link_end(env, 0);     /* not STATE_ON: Android does not say it of the connection */
+    else ble_apply();
 }
 
 /* ------------------------------------------------------------------ waking up */

@@ -40,6 +40,7 @@ static const sym service_syms[] = {
     {"dataSync", 0x1}, {"mediaPlayback", 0x2}, {"phoneCall", 0x4}, {"location", 0x8},
     {"connectedDevice", 0x10}, {"mediaProjection", 0x20}, {"camera", 0x40}, {"microphone", 0x80},
     {"specialUse", 0x40000000}, {0, 0}};
+static const sym permission_syms[] = {{"neverForLocation", 0x10000}, {0, 0}};
 static const sym size_syms[] = {{"match_parent", (uint32_t)-1}, {"wrap_content", (uint32_t)-2}, {0, 0}};
 static const sym scale_syms[] = {
     {"matrix", 0}, {"fitXY", 1}, {"fitStart", 2}, {"fitCenter", 3}, {"fitEnd", 4}, {"center", 5},
@@ -92,6 +93,7 @@ static const attrdef attrs[] = {
     {"foregroundServiceType", 0x01010599, T_FLAGS, service_syms},
     {"targetCellWidth", 0x01010634, T_INT, 0},
     {"targetCellHeight", 0x01010635, T_INT, 0},
+    {"usesPermissionFlags", 0x01010644, T_FLAGS, permission_syms},
     {0, 0, 0, 0}};
 
 static const char *src_name;

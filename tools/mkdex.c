@@ -2,10 +2,10 @@
  * mkdex: write the classes.dex of an app, with the classes through which Android itself calls it:
  * those that tell a screen reader what is on the screen, which every app has, and those of one that an alarm can
  * start (WAKE := 1), that plays on in the background (PLAY := 1), that has a home screen widget
- * (WIDGET := 1), that asks where the phone is (LOCATION := 1), or that gives other apps files
- * (SHARE := 1), or that records on in the background (RECORD := 1).
+ * (WIDGET := 1), that asks where the phone is (LOCATION := 1), that gives other apps files
+ * (SHARE := 1), that records on in the background (RECORD := 1), or that uses Bluetooth LE (BLE := 1).
  *
- *   mkdex classes.dex access|wake|play|widget|location|share|record ...
+ *   mkdex classes.dex access|wake|play|widget|location|share|record|ble ...
  *
  * Android loads an app's native code by itself only for a NativeActivity, and tells a service,
  * a receiver, a provider or a listener things only through a class of the app's own. So this writes the
@@ -20,7 +20,7 @@
  *   }
  *
  * onReceive is Java_capk_Wake_onReceive in runtime/wake.c; those of the others are in runtime/access.c,
- * play.c, widget.c, location.c, share.c and record.c.
+ * play.c, widget.c, location.c, share.c, record.c and ble.c.
  * Format: https://source.android.com/docs/core/runtime/dex-format (version 035).
  */
 #define TOOL "mkdex"
@@ -33,6 +33,8 @@
 #define URI "Landroid/net/Uri;"
 #define STRING "Ljava/lang/String;"
 #define VALUES "Landroid/content/ContentValues;"
+#define GATT "Landroid/bluetooth/BluetoothGatt;"
+#define VALUE "Landroid/bluetooth/BluetoothGattCharacteristic;"
 
 typedef struct { const char *name, *sig; } method;      /* sig as in JNI */
 typedef struct {
@@ -86,6 +88,19 @@ static const class classes[] = {
         { "openFile", "(" URI STRING ")Landroid/os/ParcelFileDescriptor;" },
         { "query", "(" URI "[" STRING STRING "[" STRING STRING ")Landroid/database/Cursor;" },
         { "update", "(" URI VALUES STRING "[" STRING ")I" } } },
+    /* the Bluetooth devices around, */
+    { "ble", "Lcapk/Near;", "Landroid/bluetooth/le/ScanCallback;", NULL,
+      { { "onScanFailed", "(I)V" }, { "onScanResult", "(ILandroid/bluetooth/le/ScanResult;)V" } } },
+    /* the one that is connected: Android 13 has the methods with the bytes, those before it the others */
+    { "ble", "Lcapk/Link;", "Landroid/bluetooth/BluetoothGattCallback;", NULL,
+      { { "onCharacteristicChanged", "(" GATT VALUE ")V" }, { "onCharacteristicChanged", "(" GATT VALUE "[B)V" },
+        { "onCharacteristicRead", "(" GATT VALUE "I)V" }, { "onCharacteristicRead", "(" GATT VALUE "[BI)V" },
+        { "onConnectionStateChange", "(" GATT "II)V" },
+        { "onDescriptorWrite", "(" GATT "Landroid/bluetooth/BluetoothGattDescriptor;I)V" },
+        { "onServicesDiscovered", "(" GATT "I)V" } } },
+    /* and Bluetooth itself, switched on or off */
+    { "ble", "Lcapk/Radio;", "Landroid/content/BroadcastReceiver;", NULL,
+      { { "onReceive", "(" CONTEXT INTENT ")V" } } },
 };
 #define NCLASSES (sizeof classes / sizeof *classes)
 
@@ -94,7 +109,7 @@ static const class classes[] = {
 /* Every table is sorted, as the format asks: strings by their characters, types by string,
    prototypes by return type and parameters, methods by class, name and prototype. So each is
    filled first, then sorted, and only then are places in it looked up. */
-enum { MAX = 128, PARTS = 6 };                          /* a signature's: what it returns, 5 parameters */
+enum { MAX = 192, PARTS = 6 };                          /* a signature's: what it returns, 5 parameters */
 static const char *strings[MAX];
 typedef struct { uint32_t shorty, ret, n, param[PARTS - 1]; } proto;
 typedef struct { uint32_t type, proto, name; } member;
@@ -330,7 +345,7 @@ int main(int argc, char **argv)
             if (!strcmp(classes[k].option, argv[i])) chosen[nchosen++] = &classes[k];
         if (nchosen == had) argc = 0;
     }
-    if (argc < 3) { fprintf(stderr, "usage: mkdex classes.dex access|wake|play|widget|location|share|record ...\n"); return 2; }
+    if (argc < 3) { fprintf(stderr, "usage: mkdex classes.dex access|wake|play|widget|location|share|record|ble ...\n"); return 2; }
     fill_tables();
 
     /* the header and the tables come first; the data they point to follows them */

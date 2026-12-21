@@ -573,6 +573,54 @@ int  capk_location_background(capk_app *a, const capk_notice *n);
    started, paused or not allowed; and how many satellites it hears, and works the place out from */
 int  capk_location_status(int *seen, int *used);
 
+/* Bluetooth LE: what is near, and what it says (runtime/jni.c, ble.c). Main thread only.
+   capk_ble_scan: fn gets each advertisement, of which a device sends up to ten a second, and before these
+   the devices that are paired with the phone, which may be silent. NULL: capk_ble_status has changed. As a
+   sensor, it scans only while the activity is resumed, nothing is connected, Bluetooth is on and the user
+   allows it: ask for "android.permission.BLUETOOTH_SCAN" with capk_permission, which asks for
+   BLUETOOTH_CONNECT too, as one question. -1: the phone has no Bluetooth LE.
+   Needs BLE := 1 in the app's Makefile, which adds the classes capk.Near, capk.Link and capk.Radio to the
+   APK (tools/mkdex.c), and in the manifest android:hasCode="true" and the permissions BLUETOOTH_CONNECT and
+   BLUETOOTH_SCAN, this one with android:usesPermissionFlags="neverForLocation": then Android asks nothing
+   about the location, and leaves out the beacons that would give it away. */
+typedef struct {
+    char address[18];           /* "AA:BB:CC:DD:EE:FF". Phones and watches change theirs every few minutes */
+    char name[64];              /* a paired one's; else "": it is in the data, if it has one */
+    int paired;                 /* one of those that come first: none of the below is known */
+    int connectable;
+    int rssi;                   /* how strong it is, in dBm: -40 is very close, -100 barely there */
+    const uint8_t *data;        /* the advertisement and the scan response: length, type, data, length ... */
+    int size;
+} capk_ble_device;
+typedef void capk_ble_scan_fn(capk_app *a, const capk_ble_device *d);
+int  capk_ble_scan(capk_app *a, capk_ble_scan_fn *fn);
+void capk_ble_scan_stop(capk_app *a);
+/* 1: it scans; 0: Bluetooth is off; -1: not started, paused, connected or not allowed; -2: Android failed */
+int  capk_ble_status(void);
+int  capk_ble_turn_on(capk_app *a);     /* Android asks the user to switch Bluetooth on; -1: it cannot */
+
+/* One device at a time can be connected. Then it tells what values it has, each with an id and in a
+   service, both UUIDs: "00002a19-0000-1000-8000-00805f9b34fb" is the battery's 0x2a19. They are read, or
+   listened to, one after the other, and each comes to fn. Android itself asks the user to pair the two when
+   the device insists on it. The connection ends when the app is no longer on the screen. */
+enum { CAPK_BLE_READ = 2, CAPK_BLE_WRITE = 4 | 8, CAPK_BLE_LISTEN = 16 | 32 };
+typedef struct { char service[37], id[37]; int can; } capk_ble_value;     /* can: any of the bits above */
+enum {
+    CAPK_BLE_OPEN,              /* connected, and the values are known: capk_ble_value_at */
+    CAPK_BLE_DATA,              /* the value: read, or told because it is listened to */
+    CAPK_BLE_FAILED,            /* it could not be read or listened to, for status */
+    CAPK_BLE_CLOSED,            /* the connection is over, or did not come about, for status. The last event */
+};
+/* status is Android's: 5 or 15: not paired, 8: out of reach, 19: the device hung up, 133 or 147: no answer
+   for 30 s; -1: not even tried */
+typedef struct { int what, value, status, size; const uint8_t *data; } capk_ble_event;    /* value: its number */
+typedef void capk_ble_fn(capk_app *a, const capk_ble_event *e);
+int  capk_ble_connect(capk_app *a, const char *address, capk_ble_fn *fn);     /* 0, or -1 */
+void capk_ble_disconnect(capk_app *a);                                        /* without an event */
+const capk_ble_value *capk_ble_value_at(int i);                               /* NULL after the last */
+int  capk_ble_read(capk_app *a, int i);
+int  capk_ble_listen(capk_app *a, int i, int on);
+
 /* Java-only features, through JNI (runtime/jni.c). Main thread only, which is where every
    capk callback runs. Failures are logged, with the Java exception's stack trace. */
 void  capk_toast(capk_app *a, const char *text);       /* a short message near the bottom */
@@ -887,6 +935,13 @@ void capk__location_service(void *env, void *service);    /* from location.c, th
 void capk__location_place(void *env, void *location);
 void capk__location_sky(void *env, void *status);
 void capk__location_on(int on);
+void capk__ble_near(void *env, void *result);              /* from ble.c, these seven */
+void capk__ble_scan_failed(int why);
+void capk__ble_radio(void *env, void *intent);
+void capk__ble_state(void *env, void *gatt, int status, int state);
+void capk__ble_services(void *env, void *gatt, int status);
+void capk__ble_data(void *env, void *gatt, void *characteristic, void *bytes, int status, int asked);
+void capk__ble_listening(void *env, void *gatt, int status);
 void *capk__share_open(void *env, void *uri);             /* from share.c, these three */
 void *capk__share_type(void *env, void *uri);
 void *capk__share_about(void *env, void *uri, void *columns);

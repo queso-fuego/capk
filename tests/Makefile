@@ -20,6 +20,8 @@
 #   compass   all of apps/compass with the sensors faked, ASan + UBSan: the phone held in every way on a
 #             screen turned each way, the marks, the smooth shapes. Its screens are left in
 #             tests/build/compass/*.png (without the DejaVu fonts: with the 5x7 font)
+#   blue      apps/blue: what it makes of what devices send, noise; and all of the app with Bluetooth faked.
+#             Its screens are left in tests/build/blue/*.png
 #   track     all of apps/track with the GPS faked, ASan + UBSan: walks of a known length with a GPS's
 #             error, their files whole and damaged. Its screens are left in tests/build/track/*.png
 #   noise     all of apps/noise under ASan + UBSan: its sounds' spectra and loudness, and the sleep timer
@@ -61,7 +63,7 @@ CHECK := $(B)/checkapk
 HAVE_CLANG := $(shell command -v clang)
 HAVE_GCC   := $(shell command -v gcc)
 
-check: kat gfx font edit access files net share decode mp4 music video scan png tuner compass track noise recorder term maze epub read platform runtime $(APPS:%=app-%) tamper keygen
+check: kat gfx font edit access files net share decode mp4 music video scan png tuner compass track noise recorder term blue maze epub read platform runtime $(APPS:%=app-%) tamper keygen
 	@echo "all tests passed"
 
 keygen: $(CHECK) | shared
@@ -268,6 +270,16 @@ noise: $(B)/noise_test
 	@rm -rf $(B)/noise && mkdir -p $(B)/noise
 	@$< $(B)/noise $(FONTS)/DejaVuSans.ttf $(FONTS)/DejaVuSans-Bold.ttf
 
+# the Bluetooth app: what it makes of advertisements and values, whole and damaged, and its main.c with
+# Bluetooth faked, and its screens in build/blue/*.png
+BLUE   := $(TOP)/apps/blue
+BLUE_C := $(BLUE)/ble.c $(BLUE)/names.c $(addprefix $(TOP)/runtime/,gfx.c ui.c font.c scroll.c) $(TOP)/tools/png.c
+$(B)/blue_test: blue_test.c check.h phone.h $(wildcard $(BLUE)/*.[ch]) $(BLUE_C) $(TOP)/runtime/capk.h $(TOP)/tools/png.h | $(B)
+	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -o $@ $< $(BLUE_C) -lm
+blue: $(B)/blue_test
+	@rm -rf $(B)/blue && mkdir -p $(B)/blue
+	@$< $(B)/blue $(FONTS)/DejaVuSans.ttf $(FONTS)/DejaVuSans-Bold.ttf
+
 # the terminal: what it makes of bytes, whole and damaged, and its main.c with a real shell, and its screens in build/term/*.png
 TERMINAL := $(TOP)/apps/term
 TERMINAL_C := $(TERMINAL)/vt.c $(TERMINAL)/shell.c $(TERMINAL)/glyphs.c $(addprefix $(TOP)/runtime/,gfx.c ui.c font.c scroll.c edit.c) $(TOP)/tools/png.c
@@ -373,4 +385,4 @@ tamper: app-hello
 clean:
 	rm -rf $(B)
 
-.PHONY: check shared runtime kat gfx font edit access files net share decode music music-asan music-tsan video scan png tuner track noise term maze epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean
+.PHONY: check shared runtime kat gfx font edit access files net share decode music music-asan music-tsan video scan png tuner track noise term blue maze epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean

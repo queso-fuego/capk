@@ -791,7 +791,7 @@ static void test_rotation(void)
     static const char *const apps[] = { "hello", "bounce", "paint", "tilt", "keys", "pad",
                                          "fetch", "devinfo", "timer", "calc", "snake", "tuner",
                                          "view", "camera", "fonts", "gltests", "notes",
-                                         "read", "share", "scan", "music", "video", "compass", "track", "noise", "maze", "recorder", "term" };
+                                         "read", "share", "scan", "music", "video", "compass", "track", "noise", "maze", "recorder", "term", "blue" };
     char *was = out(NULL, "shell wm user-rotation");               /* "lock 0" or "free" */
     was[strcspn(was, "\r\n")] = 0;
     sh("shell wm user-rotation lock 0");
@@ -3124,6 +3124,50 @@ static int act(int action, const char *what)
     return done;
 }
 
+/* blue: it waits for the permission, says when Bluetooth is off, and scans while it is on the screen. What
+   it hears are other people's devices, so nothing is connected here, and no picture or name is kept. */
+static void test_blue(void)
+{
+#define NEARBY "shell pm %s org.capk.blue android.permission.BLUETOOTH_%s"
+    screen s;
+    sh(NEARBY, "revoke", "SCAN");
+    sh(NEARBY, "revoke", "CONNECT");
+    if (start("blue", &s)) return;
+    if (wait_log("bluetooth: no Bluetooth LE", 1000)) {
+        CHECK(!button_now("ALLOW") && !button_now("PAUSE"), "a button without Bluetooth LE");
+        printf("the rest skipped: no Bluetooth LE ");
+        return;
+    }
+    NEED(button_now("ALLOW") && !button_now("PAUSE"), "nothing asks for the permission to scan");
+    sh(NEARBY, "grant", "SCAN");
+    sh(NEARBY, "grant", "CONNECT");
+    sh("shell input keyevent HOME");
+    msleep(500);
+    launch();
+    NEED(wait_log("blue: may scan", 5000), "it does not see the permission");
+    msleep(1000);
+    char *on = out(NULL, "shell settings get global bluetooth_on");
+    int off = *on != '1';
+    free(on);
+    if (off) {
+        CHECK(button_now("TURN ON"), "it does not say that Bluetooth is off");
+        printf("the rest skipped: Bluetooth is off in the phone's settings ");
+        return;
+    }
+    NEED(wait_log("bluetooth: scanning", 3000) && button_now("PAUSE"), "with the permission it does not scan");
+    if (!wait_log("blue: a device is heard", 20000)) printf("(nothing is near) ");
+    sh("logcat -c");
+    CHECK(press("PAUSE") && wait_log("bluetooth: scan stopped", 3000) && button_now("SCAN"), "PAUSE does not");
+    sh("logcat -c");
+    CHECK(press("SCAN") && wait_log("bluetooth: scanning", 35000), "SCAN does not");
+    sh("logcat -c");
+    sh("shell input keyevent HOME");
+    CHECK(wait_log("bluetooth: scan stopped", 3000), "it scans on off the screen");
+    launch();
+    CHECK(wait_log("bluetooth: scanning", 35000), "back on the screen, it does not scan");
+    CHECK(press("ALL") && button_now("NAMED"), "ALL does not change which are shown");
+}
+
 /* typed and entered; %s is a space for `input text`, and $ is for the shell in the app, not this one's or adb's */
 static void type_line(const char *line)
 {
@@ -3290,7 +3334,7 @@ int main(int argc, char **argv)
         { "camera", test_camera }, { "film", test_film }, { "fonts", test_fonts }, { "gltests", test_gltests },
         { "notes", test_notes }, { "widget", test_widget }, { "sheet", test_sheet }, { "read", test_read }, { "share", test_share },
         { "scan", test_scan }, { "music", test_music }, { "video", test_video },
-        { "compass", test_compass }, { "track", test_track }, { "noise", test_noise }, { "recorder", test_recorder }, { "term", test_term },
+        { "compass", test_compass }, { "track", test_track }, { "noise", test_noise }, { "recorder", test_recorder }, { "term", test_term }, { "blue", test_blue },
         { "maze", test_maze }, { "access", test_access },
         { "sound", test_sound }, { "rotation", test_rotation },
     };
