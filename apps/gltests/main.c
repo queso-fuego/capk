@@ -148,6 +148,7 @@ void app_draw(capk_app *a, capk_canvas *c)
         int on = i == kept.scene;
         capk_button(c, b, capk_text_fit(s, 1, b.w - capk_dp(a, 8), scenes[i]->name),
                     on ? p->key_on : p->key, on ? RGB(255, 255, 255) : p->key_ink, scenes[i]->name);
+        capk_access_is(on ? CAPK_CHOSEN : 0, NULL);
     }
     capk_box bb = gl_bottom_bar(a);
     capk_rect(c, 0, bb.y, c->w, c->h - bb.y, p->bar);      /* under the navigation bar too */

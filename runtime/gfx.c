@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+const capk__access_hooks *capk__access;    /* set by access.c once a screen reader asks */
+
 static void hspan(capk_canvas *c, int x0, int x1, int y, uint32_t color)
 {
     if (y < 0 || y >= c->h) return;
@@ -15,6 +17,7 @@ static void hspan(capk_canvas *c, int x0, int x1, int y, uint32_t color)
 
 void capk_rect(capk_canvas *c, int x, int y, int w, int h, uint32_t color)
 {
+    if (capk__access) capk__access->rect(c, x, y, w, h);
     for (int j = y; j < y + h; j++) hspan(c, x, x + w, j, color);
 }
 
@@ -133,7 +136,7 @@ int capk_text_width(int scale, const char *s)
     return n ? (n * 6 - 1) * scale : 0;
 }
 
-int capk_text(capk_canvas *c, int x, int y, int scale, uint32_t color, const char *s)
+int capk__text(capk_canvas *c, int x, int y, int scale, uint32_t color, const char *s)
 {
     int x0 = x;
     while (*s) {
@@ -147,6 +150,12 @@ int capk_text(capk_canvas *c, int x, int y, int scale, uint32_t color, const cha
         x += 6 * scale;
     }
     return x - x0;
+}
+
+int capk_text(capk_canvas *c, int x, int y, int scale, uint32_t color, const char *s)
+{
+    if (capk__access && c) capk__access->text(c, (capk_box){ x, y, capk_text_width(scale, s), 7 * scale }, s, strlen(s));
+    return capk__text(c, x, y, scale, color, s);
 }
 
 /* Images: four 8-bit channels in a uint32_t, worked on two at a time (bytes 0 and 2, then 1

@@ -1,13 +1,14 @@
 # capk: Android apps in plain C, built on the phone itself
 
-No Java, no Kotlin, no Gradle, no SDK. An app is a `NativeActivity` (`android:hasCode="false"`)
-whose code is one C shared library. Every APK step is a small C program:
+No Java, no Kotlin, no Gradle, no SDK. An app is a `NativeActivity` whose code is
+one C shared library, with a few small classes, written as bytecode without a compiler, for what
+Android tells only to Java. Every APK step is a small C program:
 
 | tool | what it replaces |
 |---|---|
 | `tools/axml.c` | aapt2's manifest compilation (text XML -> Android binary XML) |
 | `tools/arsc.c` | aapt2's resource table (`resources.arsc`), for the launcher icon and a home screen widget |
-| `tools/mkdex.c` | javac and d8, for the few classes an app can need (see "Waking the app", "Playing in the background", "A home screen widget", "Recording on in the background", "Where the phone is" and "The share sheet" below) |
+| `tools/mkdex.c` | javac and d8, for the two classes that every app has (see "Screen readers" below) and the few it can need ("Waking the app", "Playing in the background", "A home screen widget", "Recording on in the background", "Where the phone is" and "The share sheet" below) |
 | `tools/mkicon.c` (+ `png.c`) | an image editor: draws the launcher icon with capk's renderer and saves a PNG |
 | `tools/apkzip.c` | zip + zipalign (stored entries, `.so` 16 KiB-aligned) |
 | `tools/apksign.c` (+ `sha256.c`, `rsa.c`) | apksigner (APK Signature Scheme v2, own SHA-256 and RSA) |
@@ -488,6 +489,9 @@ it, and delete the two overlay files.
   (off-canvas drawing, UTF-8, cells, text wrapping, images scaled, blended and clipped)
 - `tests/edit_test.c` runs `runtime/edit.c` on the host under ASan/UBSan: taps, long presses, the
   handles and the menu, keys, and what the on-screen keyboard changes
+- `tests/access_test.c` runs `runtime/access.c` on the host under ASan/UBSan: what a screen reader
+  finds of the frames drawn, in which order, what a menu hides, and that a button or a row keeps
+  its id when the list moves; then frames drawn at random
 - `tests/font_test.c` runs `runtime/font.c` on the host under ASan/UBSan, on a small TrueType
   font the test writes itself: the area each glyph covers (squares, a hole, circles of curves,
   composites), both cmap formats, metrics and wrapping; then the font cut short at every length
@@ -604,6 +608,21 @@ What the runtime offers, and an app that shows each:
 - **Lists that scroll** (`runtime/scroll.c`): `capk_scroll_input` takes the touches and the mouse's
   wheel, and says when one was a tap; `capk_scroll_move` lets a quick swipe run on; `capk_scroll_bar`
   shows how far down it is. `apps/music` and `apps/video` use them.
+- **Screen readers** (`runtime/access.c`): TalkBack, switches, voice commands and test tools find on the
+  screen what `app_draw` draws, with no work by the app: buttons with their labels, texts, the text
+  being edited, lists that scroll.
+  - Android knows only views, and the apps have none to show it. So once a screen reader asks, the
+    runtime notes each frame's buttons and texts, and leaves out what is drawn over. Two classes
+    in every APK, written by `tools/mkdex.c`, hand them to Android (`capk.Access`, `capk.Nodes`), so
+    the manifest says `android:hasCode="true"`. Until something asks, this costs under 2 ms, after the
+    first frame.
+  - A double tap comes to `app_input` as a tap, a swipe with two fingers as a drag. A frame shows where
+    the reader is, in the color set for it in the phone.
+  - What the runtime cannot know the app says: `capk_access` names a thing drawn some other way, or puts
+    texts together (a value and its name); `capk_access_is` says that a button is on, off or the one
+    chosen, and what to read out for a sign such as `^`; `capk_access_slider` is a bar to set. See
+    `apps/noise` and `apps/keys`.
+  - `adb shell uiautomator dump` shows what is found.
 - **The phone's files** (`runtime/walk.c`): `capk_walk` finds all those of a kind in shared storage,
   as music, video and read do.
 - **TrueType text** (`runtime/font.c`), for text to read rather than labels: the 5x7 font
@@ -691,7 +710,7 @@ What the runtime offers, and an app that shows each:
     asks a `ContentProvider` for it, maybe when this app is gone. `SHARE := 1` in the app's Makefile
     puts that in the APK, a class written by `tools/mkdex.c` whose methods are in C
     (`runtime/share.c`). It is closed to other apps, but for the one file that Android let them read.
-    The manifest declares it, with `android:hasCode="true"`: see `capk.h` and `apps/view`. Text needs
+    The manifest declares it: see `capk.h` and `apps/view`. Text needs
     none of this.
   - What other apps share comes as with "Open with": `capk_opened_file` gives the file and
     `capk_opened_text` the text and its title, in `app_init`, if the manifest has an intent filter for
@@ -782,12 +801,11 @@ What the runtime offers, and an app that shows each:
   - If the process was killed, the alarm starts a new one, and `app_init` runs in it with
     `a->activity` NULL: `apps/timer` loads its file there, sees what has ended, and posts the
     alert.
-  - This needs a class in the APK. Android loads native code by itself only for a
+  - This needs one more class in the APK. Android loads native code by itself only for a
     `NativeActivity`, so the alarm's broadcast goes to `capk.Wake`, a receiver that loads
-    `libmain.so` and whose one method is C (`runtime/wake.c`). `tools/mkdex.c` writes it, a
-    `classes.dex` of 732 bytes, with no Java compiler.
+    `libmain.so` and whose one method is C (`runtime/wake.c`). `tools/mkdex.c` writes it.
   - To use it, put `WAKE := 1` in the app's Makefile, and in the manifest
-    `android:hasCode="true"` and `<receiver android:name="capk.Wake" android:exported="false"/>`.
+    `<receiver android:name="capk.Wake" android:exported="false"/>`.
   - A force stop cancels the alarm until the app is next opened. So does a reboot, unless the
     receiver has an intent filter for `BOOT_COMPLETED` (and the app the permission
     `RECEIVE_BOOT_COMPLETED`): then `app_init` runs once the phone is unlocked after a reboot,
@@ -810,8 +828,8 @@ What the runtime offers, and an app that shows each:
   - Android says that a widget was added, resized or tapped by a broadcast to `capk.Widget`, a class
     like `capk.Wake`, whose method is in `runtime/widget.c`. It starts the process if need be, with
     `a->activity` NULL in `app_init`.
-  - To use it, put `WIDGET := 1` in the app's Makefile, and in the manifest `android:hasCode="true"`
-    and the receiver that `apps/notes/AndroidManifest.xml` has. A `widget.xml` in the app's directory
+  - To use it, put `WIDGET := 1` in the app's Makefile, and in the manifest the
+    receiver that `apps/notes/AndroidManifest.xml` has. A `widget.xml` in the app's directory
     gives other sizes than `mk/widget.xml`.
   - `capk_widget_pin(a)` has the launcher ask the user whether to add one; `capk_widget_count(a)` says
     how many there are.

@@ -558,6 +558,7 @@ static void draw_browser(capk_app *a, capk_canvas *c, const palette *p)
     capk_box v = view(a), safe = capk_safe(a);
     capk_rect(c, v.x, v.y, v.w, v.h, p->check_a);
     clamp_scroll(a);
+    capk_access_list(c, v, kept.scroll * (float)rh, (float)(rows.n * rh - v.h));
     int first = (int)kept.scroll;
     for (int i = first; allowed && i < rows.n && i <= first + visible_rows(a) + 1; i++) {
         int y = v.y + (int)lroundf((i - kept.scroll) * rh);
@@ -631,10 +632,12 @@ void app_draw(capk_app *a, capk_canvas *c)
     top(a, c, p, name, info);
     capk_box b = bottom_bar(a);
     capk_rect(c, b.x, b.y, b.w, b.h, p->bar);
+    capk_access(c, v, CAPK_PICTURE, file);
     capk_button_fit(c, a, button(a, 0, 5), s, p->key, p->ink, "PREV");
     capk_button_fit(c, a, button(a, 1, 5), s, p->key, p->ink, "OPEN");
     capk_button_fit(c, a, button(a, 2, 5), s, p->key, p->ink, "SHARE");
     capk_button_fit(c, a, button(a, 3, 5), s, p->key, p->ink, fitted() ? "1:1" : "FIT");
+    capk_access_is(0, fitted() ? "Zoom to 1 to 1" : "Fit to the screen");
     capk_button_fit(c, a, button(a, 4, 5), s, p->key, p->ink, "NEXT");
 }
 

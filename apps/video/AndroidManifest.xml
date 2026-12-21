@@ -8,7 +8,7 @@
     <!-- to list the videos on the phone; one opened from another app needs neither -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
-    <application android:label="C Video" android:icon="@mipmap/icon" android:hasCode="false" android:debuggable="true"
+    <application android:label="C Video" android:icon="@mipmap/icon" android:hasCode="true" android:debuggable="true"
                  android:extractNativeLibs="false">
         <activity android:name="android.app.NativeActivity"
                   android:exported="true"

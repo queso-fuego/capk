@@ -714,6 +714,7 @@ void app_draw(capk_app *a, capk_canvas *c)
     for (int i = 0; i < NTABS; i++) {
         int on = st.tab == i;
         capk_button(c, tab(a, i), s, on ? INK : BTN, on ? BG : INK, tab_name[i]);
+        capk_access_is(on ? CAPK_CHOSEN : 0, NULL);
     }
     capk_theme_button(c, a, theme_box(a), scale(a), BTN, INK);
     if (st.tab == TAB_STOPWATCH) draw_stopwatch(a, c, t);

@@ -60,6 +60,7 @@ void capk_scroll_move(capk_app *a, capk_scroll *s, float *y, int most)
 void capk_scroll_bar(capk_canvas *c, const capk_app *a, float y, int all, capk_box view, uint32_t color)
 {
     if (all <= view.h) return;
+    capk_access_list(c, view, y, (float)(all - view.h));
     int h = (int)((int64_t)view.h * view.h / all), least = capk_dp(a, 24);
     if (h < least) h = least;
     capk_rect(c, a->width - a->safe_right - capk_dp(a, 4), view.y + (int)(y / (float)(all - view.h) * (float)(view.h - h)), capk_dp(a, 3), h, color);

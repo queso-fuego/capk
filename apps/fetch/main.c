@@ -269,6 +269,7 @@ static void draw(capk_app *a, capk_canvas *c)
     if (kept.scroll < 0) kept.scroll = 0;
     if (!*text) { capk_text(c, tin.x, tin.y, s, p->empty, "(EMPTY)"); return; }
     capk_text_wrap(c, tin, s, p->ink, skip_lines(tin, s, text, kept.scroll), NULL, NULL);
+    capk_access_list(c, t, (float)(kept.scroll * CAPK_LINE * s), (float)(max_scroll * CAPK_LINE * s));
     if (total_lines > visible_lines(a)) {          /* a scroll bar */
         int h = t.h * visible_lines(a) / total_lines, w = capk_dp(a, 3);
         if (h < capk_dp(a, 16)) h = capk_dp(a, 16);

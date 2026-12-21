@@ -291,6 +291,7 @@ static void tint(capk_canvas *c, int x0, int y0, int x1, int y1, uint32_t color)
 
 void capk_edit_under(capk_app *a, capk_canvas *c, const capk_edit *e, uint32_t color)
 {
+    if (capk__access) capk__access->field(c, e->box(a), (capk_edit *)e);
     capk_box b = e->box(a);
     capk_canvas in = part_of(c, &b);
     int lo = low(e), hi = high(e);
@@ -393,6 +394,7 @@ void capk_edit_over(capk_app *a, capk_canvas *c, const capk_edit *e, uint32_t ac
         capk_circle(c, b.x + r, b.y + r, r, accent);
         capk_rect(c, i ? b.x : b.x + r, b.y, r, r, accent);
         capk__ui_note(b, ends[i]);
+        capk_access(c, b, CAPK_PICTURE, i ? "End of the selection" : "Start of the selection");
     }
     int n = items(a, e, &b, box, what), line = capk_dp(a, 1);
     if (!n) return;
@@ -402,6 +404,7 @@ void capk_edit_over(capk_app *a, capk_canvas *c, const capk_edit *e, uint32_t ac
         if (i) capk_rect(c, box[i].x, b.y + b.h / 4, line, b.h / 2, RGB(120, 124, 134));
         capk_text_center(c, box[i], capk_dp(a, 2.5f), RGB(255, 255, 255), item_name[what[i]]);
         capk__ui_note(box[i], labels[what[i]]);
+        capk_access(c, box[i], CAPK_BUTTON, NULL);
     }
 }
 

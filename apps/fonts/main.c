@@ -128,6 +128,7 @@ void app_draw(capk_app *a, capk_canvas *c)
         capk_box b = button(a, i);
         capk_button(c, b, capk_text_fit(s, 1, b.w - capk_dp(a, 8), name), on ? p->key_on : p->key,
                     on ? RGB(255, 255, 255) : p->key_ink, name);
+        capk_access_is(on ? CAPK_CHOSEN : 0, *name == '-' ? "Smaller" : *name == '+' ? "Larger" : NULL);
     }
 
     capk_box pg = page(a);

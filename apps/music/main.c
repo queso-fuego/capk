@@ -518,6 +518,10 @@ static void key_button(capk_canvas *c, capk_app *a, capk_box b, int what, const 
     capk_box face = main ? (capk_box){ cx - u, cy - u, 2 * u, 2 * u } : b;
     uint32_t behind = main && kept.screen == LIST ? p->bar : p->bg;
     capk_button(c, face, 1, behind, behind, what == PLAY && playing ? "PAUSE" : labels[what]);
+    static const char *const again[] = { "Repeat: off", "Repeat: all", "Repeat: this song" };
+    capk_access_is(what != SHUFFLE ? 0 : on ? CAPK_ON : CAPK_OFF,
+                   what == SHUFFLE ? "Shuffle" : what == PREV ? "Previous song" : what == NEXT ? "Next song"
+                   : what == REPEAT ? again[state.repeat] : playing ? "Pause" : "Play");
     if (main) capk_circle(c, cx, cy, u, p->accent);
     int h = u * 7 / 10, w = h * 9 / 10, e = u / 3;
     if (what == PLAY) {
@@ -621,6 +625,7 @@ static void draw_list(capk_canvas *c, capk_app *a, const layout *L, const palett
     if (nlist) for (int i = 0; i < 3; i++) {
         int on = state.sort == i;
         capk_button_fit(c, a, capk_inset(tab(L, a, i), capk_dp(a, 4)), scale(a), on ? p->accent : p->key, on ? p->on_accent : p->ink, tabs[i]);
+        capk_access_is(on ? CAPK_CHOSEN : 0, NULL);
     }
     if (!allowed) {
         capk_box b = { S.x + 2 * m, L->allow.y - capk_dp(a, 96), S.w - 4 * m, capk_dp(a, 90) };
@@ -640,6 +645,7 @@ static void draw_list(capk_canvas *c, capk_app *a, const layout *L, const palett
     below_text(text, sizeof text, now, 0);
     capk_font_cut(c, bold, S.x + m, y, w, px_big(a), p->ink, now->title);
     capk_font_cut(c, font, S.x + m, y + bl, w, px_small(a), p->dim, text);
+    capk_access(c, (capk_box){ L->mini.x, L->mini.y, L->mini_play.x - L->mini.x, L->mini.h }, CAPK_BUTTON, NULL);
     key_button(c, a, L->mini_play, PLAY, p);
 }
 
@@ -721,6 +727,9 @@ static void draw_player(capk_canvas *c, capk_app *a, const palette *p)
     float f = moving >= 0 ? moving : length ? (float)now_ms / (float)length : 0;
     int ty = L.track.y + capk_dp(a, 14);
     seek_bar(c, a, L.track, f, moving >= 0, p->key, p->accent);
+    char at[60], all[16];
+    snprintf(at, sizeof at, "%s of %s", clock_text(t, sizeof t, now_ms), clock_text(all, sizeof all, length));
+    if (length) capk_access_slider(c, (capk_box){ L.track.x, L.seek.y, L.track.w, L.seek.h }, "Place in the song", f, at);
     capk_font_text(c, font, L.track.x, ty, px_small(a), p->dim, clock_text(t, sizeof t, moving >= 0 ? (int64_t)(moving * (float)length) : now_ms));
     if (length) {
         clock_text(t, sizeof t, length);

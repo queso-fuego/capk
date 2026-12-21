@@ -1,10 +1,11 @@
 /*
- * mkdex: write the classes.dex of an app that Android itself must call: one that an alarm can
+ * mkdex: write the classes.dex of an app, with the classes through which Android itself calls it:
+ * those that tell a screen reader what is on the screen, which every app has, and those of one that an alarm can
  * start (WAKE := 1), that plays on in the background (PLAY := 1), that has a home screen widget
  * (WIDGET := 1), that asks where the phone is (LOCATION := 1), or that gives other apps files
  * (SHARE := 1), or that records on in the background (RECORD := 1).
  *
- *   mkdex classes.dex wake|play|widget|location|share|record ...
+ *   mkdex classes.dex access|wake|play|widget|location|share|record ...
  *
  * Android loads an app's native code by itself only for a NativeActivity, and tells a service,
  * a receiver, a provider or a listener things only through a class of the app's own. So this writes the
@@ -18,8 +19,8 @@
  *       public native void onReceive(android.content.Context c, android.content.Intent i);
  *   }
  *
- * onReceive is Java_capk_Wake_onReceive in runtime/wake.c; those of the others are in runtime/play.c,
- * widget.c, location.c, share.c and record.c.
+ * onReceive is Java_capk_Wake_onReceive in runtime/wake.c; those of the others are in runtime/access.c,
+ * play.c, widget.c, location.c, share.c and record.c.
  * Format: https://source.android.com/docs/core/runtime/dex-format (version 035).
  */
 #define TOOL "mkdex"
@@ -39,6 +40,14 @@ typedef struct {
     method native[9];
 } class;
 static const class classes[] = {
+    /* the view of every app hands a screen reader the second one, which says what is on the screen */
+    { "access", "Lcapk/Access;", "Landroid/view/View$AccessibilityDelegate;", NULL,
+      { { "getAccessibilityNodeProvider", "(Landroid/view/View;)Landroid/view/accessibility/AccessibilityNodeProvider;" },
+        { "sendAccessibilityEventUnchecked", "(Landroid/view/View;Landroid/view/accessibility/AccessibilityEvent;)V" } } },
+    { "access", "Lcapk/Nodes;", "Landroid/view/accessibility/AccessibilityNodeProvider;", NULL,
+      { { "createAccessibilityNodeInfo", "(I)Landroid/view/accessibility/AccessibilityNodeInfo;" },
+        { "findFocus", "(I)Landroid/view/accessibility/AccessibilityNodeInfo;" },
+        { "performAction", "(IILandroid/os/Bundle;)Z" } } },
     { "wake", "Lcapk/Wake;", "Landroid/content/BroadcastReceiver;", NULL,
       { { "onReceive", "(" CONTEXT INTENT ")V" } } },
     /* the service that keeps the process going */
@@ -321,7 +330,7 @@ int main(int argc, char **argv)
             if (!strcmp(classes[k].option, argv[i])) chosen[nchosen++] = &classes[k];
         if (nchosen == had) argc = 0;
     }
-    if (argc < 3) { fprintf(stderr, "usage: mkdex classes.dex wake|play|widget|location|share|record ...\n"); return 2; }
+    if (argc < 3) { fprintf(stderr, "usage: mkdex classes.dex access|wake|play|widget|location|share|record ...\n"); return 2; }
     fill_tables();
 
     /* the header and the tables come first; the data they point to follows them */

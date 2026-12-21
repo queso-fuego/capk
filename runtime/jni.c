@@ -508,6 +508,7 @@ static int known_cur, known_sel;         /* its cursor and the selection's other
 static intptr_t text_gen;                /* bumped to cancel the per-frame check */
 static int kb_seen;                      /* the keyboard has been seen up since it was shown */
 
+static jobject own_object(jrun *r, jobject ctx, const char *name);
 static jobject make_edit(JNIEnv *env, capk_app *a)
 {
     jrun r = run(env);
@@ -519,6 +520,10 @@ static jobject make_edit(JNIEnv *env, capk_app *a)
     jobject lp = jnew(&r, "android/view/ViewGroup$LayoutParams", "(II)V", (jint)1, (jint)1);
     jcall(&r, act, "addContentView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V",
           e, lp);
+    /* out of sight, and no view to a screen reader, which finds the text where the app draws it (access.c) */
+    jcall(&r, e, "setTranslationX", "(F)V", -8.0);
+    jcall(&r, e, "setImportantForAccessibility", "(I)V", (jint)4);     /* ..._NO_HIDE_DESCENDANTS */
+    jcall(&r, e, "setAccessibilityDelegate", "(Landroid/view/View$AccessibilityDelegate;)V", own_object(&r, act, "capk.Access"));
     return r.ok ? J(NewGlobalRef, e) : NULL;
 }
 
@@ -2422,4 +2427,492 @@ void *capk__share_about(void *jnienv, void *uri, void *columns)
     jcall(&r, table, "addRow", "([Ljava/lang/Object;)V", row);
     free(path);
     return J(PopLocalFrame, r.ok ? table : NULL);
+}
+
+/* ------------------------------------------------------------------ screen readers */
+
+/* runtime/access.c has the nodes. The activity's view, on which nothing is drawn, hands Android a
+   capk.Nodes, which it asks about each node and tells what to do with it. */
+static struct {
+    capk_app *app;
+    ANativeActivity *owner;
+    jobject view, nodes, manager;           /* nodes: once it was asked for */
+    int id;                                 /* the node the reader is at */
+    int hover, touch;                       /* the node under the finger; touches explore the screen */
+    uint32_t color;                         /* the frame around the node */
+    int thick, left, top;                   /* where the window is on the screen */
+    int pending;
+    int64_t last;                           /* when Android was last told of a change */
+    capk_timer tell, lift;
+    float x, y;                             /* a finger held down for the reader */
+    int64_t down;
+} reader;
+
+enum { HOST = -1 };                         /* the view itself: AccessibilityNodeProvider.HOST_VIEW_ID */
+enum { EV_CLICKED = 1, EV_LONG = 2, EV_TEXT = 0x10, EV_SELECT = 0x2000, EV_ENTER = 0x80, EV_EXIT = 0x100, EV_CONTENT = 0x800, EV_SCROLLED = 0x1000,
+       EV_FOCUSED = 0x8000, EV_CLEARED = 0x10000 };
+enum { DO_FOCUS = 1, DO_CLICK = 0x10, DO_LONG = 0x20, DO_READ = 0x40, DO_LEAVE = 0x80, DO_FORWARD = 0x1000,
+       DO_BACK = 0x2000, DO_SELECT = 0x20000, DO_TEXT = 0x200000 };
+
+static const capk__node *node_of(int id)
+{
+    int n;
+    const capk__node *all = capk__access_nodes(&n);
+    for (int i = 0; i < n; i++) if (all[i].id == id) return &all[i];
+    return NULL;
+}
+static const char *node_class(const capk__node *n)
+{
+    static const char *const names[] = { "android.view.View", "android.widget.TextView", "android.widget.Button",
+        "android.widget.ImageView", "android.widget.EditText", "android.widget.ScrollView", "android.widget.SeekBar" };
+    return n->kind & (CAPK_ON | CAPK_OFF) ? "android.widget.Switch" : names[(n->kind & 15) <= CAPK_SLIDER ? n->kind & 15 : 0];
+}
+
+static jobject new_event(jrun *r, int type, const capk__node *n, int id)
+{
+    jobject e = jstatic(r, "android/view/accessibility/AccessibilityEvent", "obtain",
+                        "(I)Landroid/view/accessibility/AccessibilityEvent;", (jint)type).l;
+    jcall(r, e, "setPackageName", "(Ljava/lang/CharSequence;)V",
+          jcall(r, app_ctx, "getPackageName", "()Ljava/lang/String;").l);
+    jcall(r, e, "setClassName", "(Ljava/lang/CharSequence;)V", jtext(r, n ? node_class(n) : "android.view.View"));
+    jcall(r, e, "setSource", "(Landroid/view/View;I)V", reader.view, (jint)id);
+    if (n && type != EV_SCROLLED)
+        jcall(r, jcall(r, e, "getText", "()Ljava/util/List;").l, "add", "(Ljava/lang/Object;)Z", jtext(r, n->label));
+    return e;
+}
+static void send_event(jrun *r, jobject e)
+{
+    jobject up = jcall(r, reader.view, "getParent", "()Landroid/view/ViewParent;").l;
+    if (up) jcall(r, up, "requestSendAccessibilityEvent",
+                  "(Landroid/view/View;Landroid/view/accessibility/AccessibilityEvent;)Z", reader.view, e);
+}
+
+/* the reader hears that something happened to node id, or HOST */
+static void tell_reader(JNIEnv *env, int type, int id, int change)
+{
+    if (!reader.view || J(PushLocalFrame, 16) < 0) return;
+    jrun r = run(env);
+    if (jcall(&r, reader.manager, "isEnabled", "()Z").z) {
+        const capk__node *n = node_of(id);
+        jobject e = new_event(&r, type, n, id);
+        if (change) jcall(&r, e, "setContentChangeTypes", "(I)V", (jint)change);
+        if (n && type == EV_SCROLLED) {
+            jcall(&r, e, "setScrollable", "(Z)V", (jint)1);
+            jcall(&r, e, "setScrollY", "(I)V", (jint)n->at);
+            jcall(&r, e, "setMaxScrollY", "(I)V", (jint)n->most);
+        }
+        send_event(&r, e);
+    }
+    J(PopLocalFrame, NULL);
+}
+
+/* the user typed, or moved the cursor: with an old text, that became the field's label */
+void capk__access_typed(const capk__node *n, const char *old)
+{
+    JNIEnv *env = reader.app && reader.app->keyboard_up ? begin(reader.app) : NULL;
+    if (!env) return;
+    jrun r = run(env);
+    if (jcall(&r, reader.manager, "isEnabled", "()Z").z) {
+        jobject e = new_event(&r, old ? EV_TEXT : EV_SELECT, n, n->id);
+        int all = units(n->label, (int)strlen(n->label));
+        if (old) {
+            int from = 0, a = (int)strlen(old), b = (int)strlen(n->label);
+            while (old[from] && old[from] == n->label[from]) from++;
+            while (from && (old[from] & 0xc0) == 0x80) from--;
+            while (a > from && b > from && old[a - 1] == n->label[b - 1]) { a--; b--; }
+            while ((old[a] & 0xc0) == 0x80 || (n->label[b] & 0xc0) == 0x80) { a++; b++; }
+            int first = units(old, from);
+            jcall(&r, e, "setBeforeText", "(Ljava/lang/CharSequence;)V", jtext(&r, old));
+            jcall(&r, e, "setFromIndex", "(I)V", (jint)first);
+            jcall(&r, e, "setRemovedCount", "(I)V", (jint)(units(old, a) - first));
+            jcall(&r, e, "setAddedCount", "(I)V", (jint)(units(n->label, b) - first));
+        } else {
+            jcall(&r, e, "setFromIndex", "(I)V", (jint)units(n->label, n->edit->sel));
+            jcall(&r, e, "setToIndex", "(I)V", (jint)units(n->label, n->edit->cur));
+            jcall(&r, e, "setItemCount", "(I)V", (jint)all);
+        }
+        send_event(&r, e);
+    }
+    end(env);
+}
+
+/* what changed on the screen, a few times a second at most: an app may draw 60 frames in one */
+static void tell_changes(void *data)
+{
+    (void)data;
+    JNIEnv *env = begin(reader.app);
+    if (!env) return;
+    int n, all = reader.pending;
+    capk__node *nodes = capk__access_nodes(&n);
+    for (int i = 0; i < n; i++) {
+        int was = nodes[i].was;
+        nodes[i].was = 0;
+        if (was & CAPK__MOVED && (nodes[i].kind & 15) == CAPK_SLIDER) was |= CAPK__SAYS;
+        else if (was & CAPK__MOVED) tell_reader(env, EV_SCROLLED, nodes[i].id, 0);
+        /* CONTENT_CHANGE_TYPE_TEXT, _CONTENT_DESCRIPTION */
+        if (was & CAPK__SAYS && (nodes[i].id == reader.id || nodes[i].kind & CAPK_LIVE))
+            tell_reader(env, EV_CONTENT, nodes[i].id, 2 | 4 | 64);              /* _STATE_DESCRIPTION */
+    }
+    if (all) tell_reader(env, EV_CONTENT, HOST, 1);             /* CONTENT_CHANGE_TYPE_SUBTREE */
+    reader.pending = 0;
+    reader.last = capk_now_ns();
+    end(env);
+}
+
+void capk__access_changed(capk_app *a, int changed)
+{
+    int n;
+    const capk__node *nodes = capk__access_nodes(&n);
+    reader.app = a;
+    reader.pending |= changed;
+    for (int i = 0; i < n && !changed; i++) changed = nodes[i].was;
+    if (!changed || reader.tell.on) return;
+    int64_t ms = 150 - (capk_now_ns() - reader.last) / 1000000;
+    capk_timer_start(&reader.tell, ms > 1 ? (int)ms : 1, tell_changes, NULL);
+}
+
+void capk__access_ring(int *id, uint32_t *color, int *thick)
+{
+    *id = reader.id;
+    *color = reader.color;
+    *thick = reader.thick;
+}
+
+int capk_access_touch(const capk_app *a)
+{
+    (void)a;
+    return reader.nodes && reader.touch;
+}
+
+void capk__access_open(capk_app *a)
+{
+    JNIEnv *env = begin(a);
+    if (!env) return;
+    jrun r = run(env);
+    if (reader.view && reader.owner != a->activity) {
+        J(DeleteGlobalRef, reader.view);
+        J(DeleteGlobalRef, reader.nodes);
+        reader.view = reader.nodes = NULL;
+        reader.id = reader.hover = 0;
+        capk__access = NULL;                /* until Android asks again */
+    }
+    if (!reader.view) {
+        jobject content = jcall(&r, a->activity->clazz, "findViewById", "(I)Landroid/view/View;", (jint)0x01020002).l;
+        jobject view = jcall(&r, content, "getChildAt", "(I)Landroid/view/View;", (jint)0).l;
+        if (!reader.manager) reader.manager = keep(&r, service(&r, app_ctx, "accessibility"));
+        jobject access = own_object(&r, a->activity->clazz, "capk.Access");
+        jcall(&r, view, "setAccessibilityDelegate", "(Landroid/view/View$AccessibilityDelegate;)V", access);
+        /* the window's title bar is there too, under what the app draws: nobody is to find it */
+        jobject around = jcall(&r, content, "getParent", "()Landroid/view/ViewParent;").l;
+        jint n = jcall(&r, around, "getChildCount", "()I").i;
+        for (jint i = 0; i < n && r.ok; i++) {
+            jobject v = jcall(&r, around, "getChildAt", "(I)Landroid/view/View;", i).l;
+            if (!J(IsSameObject, v, content)) jcall(&r, v, "setVisibility", "(I)V", (jint)4);       /* INVISIBLE */
+        }
+        if (r.ok) { reader.view = keep(&r, view); reader.owner = a->activity; reader.app = a; }
+    }
+    if (reader.view) reader.touch = jcall(&r, reader.manager, "isTouchExplorationEnabled", "()Z").z;
+    end(env);
+}
+
+/* From here on Android calls, on the main thread. The first time, a frame is drawn at once, for the
+   nodes to be there. */
+jobject capk__access_provider(JNIEnv *env, jobject view)
+{
+    if (!reader.view || !J(IsSameObject, view, reader.view)) return NULL;
+    if (!reader.nodes) {
+        jrun r = run(env);
+        reader.nodes = keep(&r, own_object(&r, app_ctx, "capk.Nodes"));
+        reader.color = 0xff000000u | (uint32_t)jcall(&r, reader.manager, "getAccessibilityFocusColor", "()I").i;
+        reader.color = RGB(reader.color >> 16 & 255, reader.color >> 8 & 255, reader.color & 255);
+        reader.thick = jcall(&r, reader.manager, "getAccessibilityFocusStrokeWidth", "()I").i;
+        reader.touch = jcall(&r, reader.manager, "isTouchExplorationEnabled", "()Z").z;
+        LOGI("access: a screen reader or the like asks what is on the screen");
+        capk__access_begin();
+        capk__draw();
+    }
+    return J(NewLocalRef, reader.nodes);
+}
+
+#define INFO "android/view/accessibility/AccessibilityNodeInfo"
+static void add_action(jrun *r, jobject info, int action) { jcall(r, info, "addAction", "(I)V", (jint)action); }
+static void set_flag(jrun *r, jobject info, const char *name, int on) { jcall(r, info, name, "(Z)V", (jint)!!on); }
+
+static jobject host_info(jrun *r)
+{
+    JNIEnv *env = r->env;
+    jobject info = jstatic(r, INFO, "obtain", "(Landroid/view/View;)L" INFO ";", reader.view).l;
+    jcall(r, reader.view, "onInitializeAccessibilityNodeInfo", "(L" INFO ";)V", info);
+    jintArray at = J(NewIntArray, 2);
+    jint xy[2] = { 0, 0 };
+    jcall(r, decor_view(r, reader.app), "getLocationOnScreen", "([I)V", at);
+    if (r->ok) J(GetIntArrayRegion, at, 0, 2, xy);
+    reader.left = xy[0];
+    reader.top = xy[1];
+    int n;
+    const capk__node *all = capk__access_nodes(&n);
+    for (int i = 0; i < n; i++)
+        if (!all[i].parent) jcall(r, info, "addChild", "(Landroid/view/View;I)V", reader.view, (jint)all[i].id);
+    return info;
+}
+
+jobject capk__access_info(JNIEnv *env, int id)
+{
+    if (!reader.view || !reader.app->activity || J(PushLocalFrame, 32) < 0) return NULL;
+    jrun r = run(env);
+    if (id == HOST) {
+        jobject host = host_info(&r);
+        return J(PopLocalFrame, r.ok ? host : NULL);
+    }
+    const capk__node *n = node_of(id);
+    if (!n) return J(PopLocalFrame, NULL);
+    int kind = n->kind & 15, taps = kind == CAPK_BUTTON || kind == CAPK_FIELD;
+    jobject info = jstatic(&r, INFO, "obtain", "(Landroid/view/View;I)L" INFO ";", reader.view, (jint)id).l;
+    jobject box = jnew(&r, "android/graphics/Rect", "(IIII)V", (jint)n->box.x + reader.left, (jint)n->box.y + reader.top,
+                       (jint)n->box.x + n->box.w + reader.left, (jint)n->box.y + n->box.h + reader.top);
+    jcall(&r, info, "setBoundsInScreen", "(Landroid/graphics/Rect;)V", box);
+    if (n->parent) jcall(&r, info, "setParent", "(Landroid/view/View;I)V", reader.view, (jint)n->parent);
+    else jcall(&r, info, "setParent", "(Landroid/view/View;)V", reader.view);
+    jcall(&r, info, "setPackageName", "(Ljava/lang/CharSequence;)V", jcall(&r, app_ctx, "getPackageName", "()Ljava/lang/String;").l);
+    jcall(&r, info, "setClassName", "(Ljava/lang/CharSequence;)V", jtext(&r, node_class(n)));
+    if (*n->label) {
+        const char *set = kind == CAPK_PICTURE ? "setContentDescription" : "setText";
+        jcall(&r, info, set, "(Ljava/lang/CharSequence;)V", jtext(&r, n->label));
+    }
+    set_flag(&r, info, "setEnabled", 1);
+    set_flag(&r, info, "setVisibleToUser", 1);
+    set_flag(&r, info, "setImportantForAccessibility", 1);
+    set_flag(&r, info, "setAccessibilityFocused", id == reader.id);
+    set_flag(&r, info, "setClickable", taps);
+    set_flag(&r, info, "setSelected", n->kind & CAPK_CHOSEN);
+    if (n->kind & (CAPK_ON | CAPK_OFF)) {
+        set_flag(&r, info, "setCheckable", 1);
+        set_flag(&r, info, "setChecked", n->kind & CAPK_ON);
+    }
+    if (n->kind & CAPK_LIVE) jcall(&r, info, "setLiveRegion", "(I)V", (jint)1);         /* polite */
+    add_action(&r, info, id == reader.id ? DO_LEAVE : DO_READ);
+    if (taps) add_action(&r, info, DO_CLICK);
+    if (n->kind & CAPK_HOLD) { set_flag(&r, info, "setLongClickable", 1); add_action(&r, info, DO_LONG); }
+    if (kind == CAPK_FIELD) {
+        int at = units(n->label, n->edit->cur), from = units(n->label, n->edit->sel);
+        set_flag(&r, info, "setEditable", 1);
+        set_flag(&r, info, "setFocusable", 1);
+        set_flag(&r, info, "setFocused", reader.app->keyboard_up);
+        set_flag(&r, info, "setMultiLine", !n->edit->enter);
+        jcall(&r, info, "setTextSelection", "(II)V", (jint)from, (jint)at);
+        add_action(&r, info, DO_FOCUS);
+        add_action(&r, info, DO_TEXT);
+        add_action(&r, info, DO_SELECT);
+    }
+    if (kind == CAPK_SLIDER) {
+        jobject range = jnew(&r, INFO "$RangeInfo", "(IFFF)V", (jint)2, 0.0, 100.0, n->at / 10.0);     /* percent */
+        jcall(&r, info, "setRangeInfo", "(L" INFO "$RangeInfo;)V", range);
+        if (n->value) jcall(&r, info, "setStateDescription", "(Ljava/lang/CharSequence;)V", jtext(&r, n->value));
+        if (n->at < n->most) add_action(&r, info, DO_FORWARD);
+        if (n->at > 0) add_action(&r, info, DO_BACK);
+    }
+    if (kind == CAPK_LIST) {
+        set_flag(&r, info, "setScrollable", 1);
+        if (n->at < n->most) add_action(&r, info, DO_FORWARD);
+        if (n->at > 0) add_action(&r, info, DO_BACK);
+        int count;
+        const capk__node *all = capk__access_nodes(&count);
+        for (int i = 0; i < count; i++)
+            if (all[i].parent == id) jcall(&r, info, "addChild", "(Landroid/view/View;I)V", reader.view, (jint)all[i].id);
+    }
+    return J(PopLocalFrame, r.ok ? info : NULL);
+}
+
+jobject capk__access_focus(JNIEnv *env, int which)
+{
+    int n;
+    const capk__node *all = capk__access_nodes(&n);
+    if (which == 2) return node_of(reader.id) ? capk__access_info(env, reader.id) : NULL;       /* FOCUS_ACCESSIBILITY */
+    for (int i = 0; i < n; i++)
+        if ((all[i].kind & 15) == CAPK_FIELD && reader.app->keyboard_up) return capk__access_info(env, all[i].id);
+    return NULL;
+}
+
+/* a touch, for the app's own app_input: t in ms, as Android's events have it */
+static void touch(JNIEnv *env, int action, int64_t t, float x, float y)
+{
+    if (J(PushLocalFrame, 16) < 0) return;
+    jrun r = run(env);
+    jobject e = jstatic(&r, "android/view/MotionEvent", "obtain", "(JJIFFI)Landroid/view/MotionEvent;", (jlong)reader.down,
+                        (jlong)t, (jint)action, (jdouble)x, (jdouble)y, (jint)0).l;
+    jcall(&r, e, "setSource", "(I)V", (jint)AINPUT_SOURCE_TOUCHSCREEN);
+    const AInputEvent *own = r.ok ? AMotionEvent_fromJava(env, e) : NULL;
+    if (own) {
+        capk__input(own);
+        AInputEvent_release(own);
+    }
+    J(PopLocalFrame, NULL);
+}
+static int64_t start_touch(void) { return reader.down = capk_now_ns() / 1000000; }
+
+static void lift(void *data)
+{
+    (void)data;
+    JNIEnv *env = begin(reader.app);
+    if (!env) return;
+    touch(env, AMOTION_EVENT_ACTION_UP, capk_now_ns() / 1000000, reader.x, reader.y);
+    end(env);
+}
+
+/* a finger moves the list by most of its height; it holds still at the end, for the list to stop there */
+static void drag(JNIEnv *env, const capk__node *n, int forward)
+{
+    float x = (float)n->box.x + (float)n->box.w / 2, y = (float)n->box.y + (float)n->box.h / 2;
+    float by = (float)(forward ? -1 : 1), slop = by * (float)capk_dp(reader.app, 24), far = by * (float)n->box.h * 0.85f;
+    int64_t t = start_touch();
+    touch(env, AMOTION_EVENT_ACTION_DOWN, t, x, y);
+    touch(env, AMOTION_EVENT_ACTION_MOVE, t + 10, x, y + slop);
+    touch(env, AMOTION_EVENT_ACTION_MOVE, t + 20, x, y + slop + far);
+    touch(env, AMOTION_EVENT_ACTION_MOVE, t + 300, x, y + slop + far);
+    touch(env, AMOTION_EVENT_ACTION_UP, t + 600, x, y + slop + far);
+}
+
+/* a tap on the slider's bar, a tenth further along */
+static void slide(JNIEnv *env, const capk__node *n, int up)
+{
+    int at = n->at + (up ? 100 : -100);
+    float x = (float)n->box.x + (float)(n->box.w - 1) * (float)(at < 0 ? 0 : at > 1000 ? 1000 : at) / 1000, y = (float)n->box.y + (float)n->box.h / 2;
+    touch(env, AMOTION_EVENT_ACTION_DOWN, start_touch(), x, y);
+    touch(env, AMOTION_EVENT_ACTION_UP, reader.down + 30, x, y);
+}
+
+static int argument(jrun *r, jobject args, const char *name, int otherwise)
+{
+    return args ? jcall(r, args, "getInt", "(Ljava/lang/String;I)I", jtext(r, name), (jint)otherwise).i : otherwise;
+}
+
+int capk__access_do(JNIEnv *env, int id, int action, jobject args)
+{
+    if (!reader.view || !reader.app->activity) return 0;
+    if (id == HOST) {
+        jrun r = run(env);
+        return jcall(&r, reader.view, "performAccessibilityAction", "(ILandroid/os/Bundle;)Z", (jint)action, args).z;
+    }
+    const capk__node *n = node_of(id);
+    if (!n) return 0;
+    int kind = n->kind & 15, old = reader.id;
+    capk_edit *e = n->edit;
+    jrun r = run(env);
+    switch (action) {
+    case DO_READ:
+        if (id == old) return 0;
+        reader.id = id;
+        if (node_of(old)) tell_reader(env, EV_CLEARED, old, 0);
+        tell_reader(env, EV_FOCUSED, id, 0);
+        capk_redraw(reader.app);
+        return 1;
+    case DO_LEAVE:
+        if (id != old) return 0;
+        reader.id = 0;
+        tell_reader(env, EV_CLEARED, id, 0);
+        capk_redraw(reader.app);
+        return 1;
+    case DO_FOCUS:
+        if (kind != CAPK_FIELD || reader.app->keyboard_up) return 0;
+        /* fall through */
+    case DO_CLICK:
+    case DO_LONG:
+        if (kind != CAPK_BUTTON && kind != CAPK_FIELD && action != DO_LONG) return 0;
+        if (action == DO_LONG && !(n->kind & CAPK_HOLD)) return 0;
+        if (reader.lift.on) { capk_timer_stop(&reader.lift); lift(NULL); }      /* the last tap */
+        if (!(n = node_of(id))) return 0;
+        reader.x = (float)n->box.x + (float)n->box.w / 2;
+        reader.y = (float)n->box.y + (float)n->box.h / 2;
+        if (kind == CAPK_FIELD) {                       /* its end: the cursor goes there */
+            reader.x = (float)(n->box.x + n->box.w - 2);
+            reader.y = (float)(n->box.y + n->box.h - 2);
+        }
+        touch(env, AMOTION_EVENT_ACTION_DOWN, start_touch(), reader.x, reader.y);
+        capk_timer_start(&reader.lift, action == DO_LONG ? 800 : 80, lift, NULL);
+        tell_reader(env, action == DO_LONG ? EV_LONG : EV_CLICKED, id, 0);
+        return 1;
+    case DO_FORWARD:
+    case DO_BACK:
+        if ((kind != CAPK_LIST && kind != CAPK_SLIDER) || (action == DO_FORWARD ? n->at >= n->most : n->at <= 0)) return 0;
+        if (kind == CAPK_LIST) drag(env, n, action == DO_FORWARD);
+        else slide(env, n, action == DO_FORWARD);
+        return 1;
+    case DO_TEXT: {
+        if (!e) return 0;
+        jobject text = args ? jcall(&r, args, "getCharSequence", "(Ljava/lang/String;)Ljava/lang/CharSequence;",
+                                    jtext(&r, "ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE")).l : NULL;
+        jobject plain = text ? jcall(&r, text, "toString", "()Ljava/lang/String;").l : NULL;
+        char *s = plain && r.ok ? cstr(env, plain) : strdup("");
+        if (!s) return 0;
+        capk_edit_select(reader.app, e, 0, (int)strlen(e->text));
+        capk_edit_insert(reader.app, e, s);
+        free(s);
+        capk_redraw(reader.app);
+        return r.ok;
+    }
+    case DO_SELECT: {
+        if (!e) return 0;
+        int all = units(e->text, (int)strlen(e->text));
+        int from = argument(&r, args, "ACTION_ARGUMENT_SELECTION_START_INT", all);
+        int to = argument(&r, args, "ACTION_ARGUMENT_SELECTION_END_INT", all);
+        if (from < 0 || to < 0 || from > all || to > all || !r.ok) return 0;
+        capk_edit_select(reader.app, e, bytes(e->text, from), bytes(e->text, to));
+        capk_redraw(reader.app);
+        return 1;
+    }
+    }
+    return 0;
+}
+
+/* test mode (tests/device_test.c): what a screen reader would do, through the same classes. what is
+   ACTION|LABEL or ACTION|LABEL|TEXT: the first node whose label starts so, or without one the first list, gets
+   that action. */
+void capk__access_test(capk_app *a, const char *what)
+{
+    JNIEnv *env = begin(a);
+    if (!env) return;
+    jrun r = run(env);
+    jcall(&r, reader.view, "getAccessibilityNodeProvider", "()Landroid/view/accessibility/AccessibilityNodeProvider;");
+    char *label = NULL, *s = strdup(what);
+    int action = s ? (int)strtol(s, &label, 0) : 0, n, id = 0;
+    if (label && *label == '|') label++;
+    char *text = label ? strchr(label, '|') : NULL;
+    if (text) *text++ = 0;
+    const capk__node *all = capk__access_nodes(&n);
+    for (int i = 0; i < n && !id; i++)
+        if (label && (*label ? !strncmp(all[i].label, label, strlen(label)) : (all[i].kind & 15) == CAPK_LIST)) id = all[i].id;
+    jobject args = NULL;
+    if (text) {
+        args = jnew(&r, "android/os/Bundle", "()V");
+        jcall(&r, args, "putCharSequence", "(Ljava/lang/String;Ljava/lang/CharSequence;)V",
+              jtext(&r, "ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE"), jtext(&r, text));
+    }
+    int done = id ? jcall(&r, reader.nodes, "performAction", "(IILandroid/os/Bundle;)Z", (jint)id, (jint)action, args).z : -1;
+    LOGI("test: did %d", r.ok ? done : -2);
+    free(s);
+    end(env);
+}
+
+/* A finger that explores the screen comes as a mouse that hovers. Views see to this themselves, but
+   the app takes its window's events, and so has to tell the reader what the finger is on. */
+int capk__access_hover(capk_app *a, const AInputEvent *e)
+{
+    int action = AMotionEvent_getAction(e) & AMOTION_EVENT_ACTION_MASK;
+    if (action != AMOTION_EVENT_ACTION_HOVER_ENTER && action != AMOTION_EVENT_ACTION_HOVER_MOVE
+        && action != AMOTION_EVENT_ACTION_HOVER_EXIT) return 0;
+    JNIEnv *env = reader.nodes ? begin(a) : NULL;
+    if (!env) return 0;
+    jrun r = run(env);
+    if (action == AMOTION_EVENT_ACTION_HOVER_ENTER)
+        reader.touch = jcall(&r, reader.manager, "isTouchExplorationEnabled", "()Z").z;
+    if (reader.touch) {
+        int old = reader.hover;
+        reader.hover = action == AMOTION_EVENT_ACTION_HOVER_EXIT ? 0 : capk__access_at(AMotionEvent_getX(e, 0), AMotionEvent_getY(e, 0));
+        if (old != reader.hover) {
+            if (reader.hover) tell_reader(env, EV_ENTER, reader.hover, 0);
+            if (old && node_of(old)) tell_reader(env, EV_EXIT, old, 0);
+        }
+    }
+    end(env);
+    return reader.touch;
 }

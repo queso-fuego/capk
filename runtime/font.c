@@ -603,7 +603,7 @@ static int run(capk_canvas *c, capk_font *f, int x, int y, int px, uint32_t colo
         if (c && adv && !f) {
             char one[5] = { 0 };
             capk_utf8_put(one, cp);
-            capk_text(c, at, base - 7 * old, old, color, one);
+            capk__text(c, at, base - 7 * old, old, color, one);
         } else if (c && f && cp >= 0x20 && cp != 0x7f) {
             const glyph *gl = get_glyph(f, glyph_index(f, cp), px);
             if (gl && gl->mask)
@@ -614,10 +614,18 @@ static int run(capk_canvas *c, capk_font *f, int x, int y, int px, uint32_t colo
     return (int)((pen + 32) >> 6);
 }
 
+/* a text, for a screen reader: s up to e, or all of it (NULL) */
+static void tell(capk_canvas *c, capk_box b, const char *s, const char *e)
+{
+    if (capk__access && c) capk__access->text(c, b, s, e ? (size_t)(e - s) : strlen(s));
+}
+
 int capk_font_text(capk_canvas *c, capk_font *f, int x, int y, int px, uint32_t color,
                    const char *s)
 {
-    return run(c, f, x, y, px, color, s, NULL);
+    int w = run(c, f, x, y, px, color, s, NULL);
+    tell(c, (capk_box){ x, y, w, capk_font_line(f, px) }, s, NULL);
+    return w;
 }
 
 int capk_font_width(capk_font *f, int px, const char *s)
@@ -630,6 +638,7 @@ int capk_font_cut(capk_canvas *c, capk_font *f, int x, int y, int w, int px, uin
 {
     int dots = capk_font_width(f, px, "...");
     const char *end = s, *fits = s;                    /* fits: so much does, with the dots */
+    if (capk__access && c) tell(c, (capk_box){ x, y, w, capk_font_line(f, px) }, s, strchr(s, '\n'));
     for (int64_t pen = 0; *end && *end != '\n'; ) {
         pen += capk_font_advance(f, px, capk_utf8_next(&end));
         int so_far = (int)((pen + 32) >> 6);
@@ -663,6 +672,7 @@ const char *capk_font_wrap(capk_canvas *c, capk_font *f, capk_box b, int px, uin
 {
     int lh = capk_font_line(f, px), right = b.x + b.w, bottom = b.y + b.h;
     int x = b.x, y = b.y, sp = run(NULL, f, 0, 0, px, 0, " ", NULL);
+    const char *all = s;
 #define FITS_LINE (lh > 0 && y + lh <= bottom)
 #define NEWLINE (x = b.x, y += lh)
     while (*s && FITS_LINE) {
@@ -693,6 +703,7 @@ const char *capk_font_wrap(capk_canvas *c, capk_font *f, capk_box b, int px, uin
     }
 #undef FITS_LINE
 #undef NEWLINE
+    tell(c, (capk_box){ b.x, b.y, b.w, y + (x > b.x ? lh : 0) - b.y }, all, s);
     if (cx) *cx = x;
     if (cy) *cy = y;
     return s;

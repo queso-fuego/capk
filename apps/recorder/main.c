@@ -547,6 +547,8 @@ static void draw_memo(capk_canvas *c, capk_app *a, const palette *p, const layou
     say_time(all, sizeof all, length);
     snprintf(s, sizeof s, "%s / %s", at, all);
     middle(c, bold, L->time, capk_dp(a, 32), p->ink, s);
+    if (length && L->wave.h > 0)
+        capk_access_slider(c, (capk_box){ L->wave.x + g, L->wave.y, L->wave.w - 2 * g, L->wave.h }, "Place in the memo", (float)ms / (float)length, s);
     if (renaming) {
         capk_box f = name_frame(a);
         capk_rect(c, f.x, f.y, f.w, f.h + 2 * g + capk_dp(a, 48), p->bg);

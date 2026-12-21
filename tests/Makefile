@@ -4,6 +4,7 @@
 #   kat       known-answer tests for the SHA-256 / RSA code (checkapk -k)
 #   gfx       runtime/gfx.c on the host under ASan + UBSan
 #   edit      runtime/edit.c on the host under ASan + UBSan: touches, keys and the menu
+#   access    runtime/access.c under ASan + UBSan: what a screen reader finds of what was drawn
 #   net       runtime/net.c on the host against a server on 127.0.0.1
 #   share     apps/share's server on 127.0.0.1 under ASan + UBSan: the code, ranges, uploads,
 #             many browsers at once, paths that try to leave the root, nonsense
@@ -58,7 +59,7 @@ CHECK := $(B)/checkapk
 HAVE_CLANG := $(shell command -v clang)
 HAVE_GCC   := $(shell command -v gcc)
 
-check: kat gfx font edit files net share decode mp4 music video scan png tuner compass track noise recorder maze epub read platform runtime $(APPS:%=app-%) tamper keygen
+check: kat gfx font edit access files net share decode mp4 music video scan png tuner compass track noise recorder maze epub read platform runtime $(APPS:%=app-%) tamper keygen
 	@echo "all tests passed"
 
 keygen: $(CHECK) | shared
@@ -116,6 +117,11 @@ font: $(B)/font_test
 $(B)/edit_test: edit_test.c check.h $(addprefix $(TOP)/runtime/,edit.c ui.c font.c gfx.c capk.h) | $(B)
 	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -o $@ $(filter %.c,$^) -lm
 edit: $(B)/edit_test
+	@$<
+
+$(B)/access_test: access_test.c check.h $(addprefix $(TOP)/runtime/,access.c ui.c gfx.c capk.h) | $(B)
+	$(HOSTTEST) $(ASAN) -o $@ $(filter-out %/access.c,$(filter %.c,$^))
+access: $(B)/access_test
 	@$<
 
 # ---- apps/read. Fonts: serif, then sans (plain, bold, italic, both), then monospace
@@ -356,4 +362,4 @@ tamper: app-hello
 clean:
 	rm -rf $(B)
 
-.PHONY: check shared runtime kat gfx font edit files net share decode music music-asan music-tsan video scan png tuner track noise maze epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean
+.PHONY: check shared runtime kat gfx font edit access files net share decode music music-asan music-tsan video scan png tuner track noise maze epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean

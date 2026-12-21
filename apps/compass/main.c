@@ -305,6 +305,8 @@ static void draw_compass(capk_canvas *c, const capk_app *a, const palette *p, la
     }
     readings(c, a, p, L.read, number, p->ink, what, *more ? more : NULL, color);
 
+    capk_access(c, L.pic, CAPK_PICTURE, "The compass");       /* not what is on the dial, piece by piece */
+
     /* above the dial, what points ahead */
     int tip = capk_dp(a, 14);
     L.pic.y += tip;
@@ -419,7 +421,9 @@ static void draw_air(capk_canvas *c, const capk_app *a, const palette *p, layout
     int g = capk_dp(a, 8);
     draw_graph(c, a, p, (capk_box){ L.pic.x, L.pic.y, L.pic.w, L.less.y - g - L.pic.y });
     capk_button(c, L.less, scale(a), p->key, p->ink, "-");
+    capk_access_is(0, "Less pressure at sea level");
     capk_button(c, L.more, scale(a), p->key, p->ink, "+");
+    capk_access_is(0, "More pressure at sea level");
     snprintf(what, sizeof what, "sea level: %d hPa", (int)sea);
     int px = capk_dp(a, 16);
     line(c, sans, L.sea, L.sea.y + (L.sea.h - capk_font_line(sans, px)) / 2, px, p->ink, what);
@@ -433,8 +437,11 @@ void app_draw(capk_app *a, capk_canvas *c)
     int s = scale(a), tab = kept.tab;
     capk_clear(c, p->bg);
     for (int i = 0; i < TABS; i++)
-        if (L.tab[i].w) capk_button_fit(c, a, L.tab[i], s, i == tab ? p->on : p->key,
-                                        i == tab ? p->on_ink : p->ink, tab_names[i]);
+        if (L.tab[i].w) {
+            capk_button_fit(c, a, L.tab[i], s, i == tab ? p->on : p->key,
+                            i == tab ? p->on_ink : p->ink, tab_names[i]);
+            capk_access_is(i == tab ? CAPK_CHOSEN : 0, NULL);
+        }
     capk_theme_button(c, a, L.theme, s, p->key, p->ink);
     if (!has[tab]) {
         line(c, sans, capk_safe(a), L.pic.y, capk_dp(a, 18), p->dim, none[tab]);

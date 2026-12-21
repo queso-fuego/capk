@@ -278,6 +278,7 @@ void app_draw(capk_app *a, capk_canvas *c)
 
     const palette *p = a->dark ? &dark : &light;
     capk_clear(c, p->bg);
+    capk_access_list(c, (capk_box){ 0, bar_h(a), a->width, view_h(a) }, (float)scroll, (float)max);
     int y = bar_h(a) + m - scroll;
     for (int i = 0; i < nrows; i++) {
         row *r = &rows[i];
@@ -292,6 +293,7 @@ void app_draw(capk_app *a, capk_canvas *c)
         int cy;
         capk_text(c, left, y, s, p->label, r->label);
         capk_text_wrap(c, v, s, p->value, r->value, NULL, &cy);
+        capk_access(c, (capk_box){ left, y, right - left, cy + lh - y }, CAPK_TEXT, NULL);
         y = cy + lh;
     }
 

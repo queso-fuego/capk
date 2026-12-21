@@ -100,11 +100,30 @@ void capk__ui_note(capk_box b, const char *label)
     ndrawn++;
 }
 
+void capk_access(capk_canvas *c, capk_box b, int kind, const char *label)
+{
+    if (capk__access) capk__access->node(c, b, kind, label);
+}
+void capk_access_slider(capk_canvas *c, capk_box b, const char *label, float at, const char *value)
+{
+    if (capk__access) capk__access->slider(c, b, label, at, value);
+}
+void capk_access_list(capk_canvas *c, capk_box view, float at, float most)
+{
+    if (capk__access && most > 0) capk__access->list(c, view, at, most);
+}
+void capk_access_is(int what, const char *say)
+{
+    if (capk__access) capk__access->is(what, say);
+}
+
 void capk_button(capk_canvas *c, capk_box b, int scale, uint32_t bg, uint32_t fg, const char *label)
 {
     capk__ui_note(b, label);
     capk_rect(c, b.x, b.y, b.w, b.h, bg);
-    capk_text_center(c, b, scale, fg, label);
+    int w = capk_text_width(scale, label);
+    capk__text(c, b.x + (b.w - w) / 2, b.y + (b.h - 7 * scale) / 2, scale, fg, label);
+    capk_access(c, b, CAPK_BUTTON | CAPK__MORE, label);
 }
 
 void capk_button_fit(capk_canvas *c, const capk_app *a, capk_box b, int scale, uint32_t bg, uint32_t fg, const char *label)
@@ -130,7 +149,9 @@ void capk_theme_button(capk_canvas *c, const capk_app *a, capk_box b, int scale,
                        uint32_t fg)
 {
     const char *name = capk_theme_name(a);
+    static const char *const say[] = { "Colors: the phone's", "Colors: light", "Colors: dark" };
     capk_button(c, b, scale, bg, bg, name);           /* the label is drawn below */
+    capk_access_is(0, say[a->theme % 3]);
     /* the circle, a gap and the name, with room around them: smaller if the box is narrow */
     while (scale > 1 && 7 * scale + 3 * scale + capk_text_width(scale, name) + 2 * scale > b.w)
         scale--;
@@ -153,7 +174,7 @@ static void draw_char(capk_canvas *c, int x, int y, int scale, uint32_t color, c
 {
     char one[5] = { 0 };
     for (int i = 0; i < 4 && s + i < e; i++) one[i] = s[i];
-    capk_text(c, x, y, scale, color, one);
+    capk__text(c, x, y, scale, color, one);
 }
 
 const char *capk_text_wrap(capk_canvas *c, capk_box b, int scale, uint32_t color, const char *s,
@@ -161,6 +182,7 @@ const char *capk_text_wrap(capk_canvas *c, capk_box b, int scale, uint32_t color
 {
     int cw = 6 * scale, lh = CAPK_LINE * scale, right = b.x + b.w, bottom = b.y + b.h;
     int x = b.x, y = b.y;
+    const char *all = s;
 #define FITS_LINE (y + 7 * scale <= bottom)
 #define NEWLINE (x = b.x, y += lh)
     while (*s && FITS_LINE) {
@@ -187,6 +209,8 @@ const char *capk_text_wrap(capk_canvas *c, capk_box b, int scale, uint32_t color
     }
 #undef FITS_LINE
 #undef NEWLINE
+    if (capk__access && c)
+        capk__access->text(c, (capk_box){ b.x, b.y, b.w, y + (x > b.x ? lh : 0) - b.y }, all, (size_t)(s - all));
     if (cx) *cx = x;
     if (cy) *cy = y;
     return s;

@@ -5,6 +5,7 @@
  * the colors come from assets/palette.txt (capk_asset).
  * Top bar: the colors, then brush size, UNDO and CLEAR. */
 #include "capk.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -23,6 +24,7 @@ static uint32_t nstrokes, capstrokes;
 static struct { int used, id; stroke s; } live[MAX_TOUCH];   /* strokes being drawn */
 
 static uint32_t colors[MAX_COLORS];
+static char color_names[MAX_COLORS][40];        /* for a screen reader */
 static int ncolors, cur_color;
 static const int sizes_dp[] = {3, 8, 20};
 static int cur_size = 1;
@@ -135,8 +137,10 @@ static void load_palette(capk_app *a)
     for (char *line = txt; line && *line && ncolors < MAX_COLORS; ) {
         char *end;
         unsigned long v = strtoul(line, &end, 16);
-        if (end - line == 6 && (*end == 0 || strchr(" \t\r\n", *end)))
+        if (end - line == 6 && (*end == 0 || strchr(" \t\r\n", *end))) {
+            snprintf(color_names[ncolors], sizeof *color_names, "%.*s", (int)strcspn(end, "(\r\n"), *end ? end : "a color");
             colors[ncolors++] = RGB(v >> 16 & 0xff, v >> 8 & 0xff, v & 0xff);
+        }
         line = strchr(line, '\n');
         if (line) line++;
     }
@@ -237,10 +241,13 @@ static void draw_bar(capk_app *a, capk_canvas *c)
         int edge = i == cur_color ? 2 * line : line / 2 + 1;
         capk_rect(c, b.x, b.y, b.w, b.h, i == cur_color ? p->chosen : p->swatch);
         capk_rect(c, b.x + edge, b.y + edge, b.w - 2 * edge, b.h - 2 * edge, colors[i]);
+        capk_access(c, b, CAPK_BUTTON, color_names[i]);
+        capk_access_is(i == cur_color ? CAPK_CHOSEN : 0, NULL);
     }
     int scale = capk_dp(a, 3);
     capk_box s = button_box(a, 0);
     button(c, p, s, scale, 1, "");
+    capk_access_is(0, (const char *[]){ "Thin lines", "Medium lines", "Thick lines" }[cur_size]);
     int dot = capk_dp(a, sizes_dp[cur_size]) / 2 + 1;    /* outlined: black shows on dark */
     capk_circle(c, s.x + s.w / 2, s.y + s.h / 2, dot + line / 2 + 1, p->ink);
     capk_circle(c, s.x + s.w / 2, s.y + s.h / 2, dot, colors[cur_color]);

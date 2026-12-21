@@ -97,6 +97,7 @@ void app_draw(capk_app *a, capk_canvas *c)
         int on = i == B_KEYS && a->keyboard_up;
         capk_button(c, button(a, i), s, on ? p->bar : p->key, on ? RGB(255, 255, 255) : p->ink,
                     labels[i]);
+        if (i == B_KEYS) capk_access_is(on ? CAPK_ON : CAPK_OFF, NULL);
     }
 
     /* what the helpers report */

@@ -673,6 +673,7 @@ static void draw_list(capk_app *a, capk_canvas *c, const palette *p)
     int s = scale(a), rh = row_h(a), m = margin(a), px = text_px(a), sp = small_px(a);
     capk_box v = view(a), safe = capk_safe(a);
     clamp_scroll(&kept.list_y, nnotes * rh, v.h);
+    capk_access_list(c, v, kept.list_y, (float)(nnotes * rh - v.h));
     for (int i = (int)(kept.list_y / rh); i < nnotes; i++) {
         int y = v.y + i * rh - (int)lroundf(kept.list_y);
         if (y >= v.y + v.h) break;
@@ -750,6 +751,7 @@ static void draw_editor(capk_app *a, capk_canvas *c, const palette *p)
         edit.follow = 0;
     }
     clamp_scroll(&kept.edit_y, all, v.h);
+    capk_access_list(c, v, kept.edit_y, (float)(all - v.h));
     kept.cur = edit.cur;
     kept.edited = n->edited;
 
@@ -765,7 +767,13 @@ static void draw_editor(capk_app *a, capk_canvas *c, const palette *p)
             capk_box seen = capk_cross(tick_box(a, r), v);
             char label[16];
             snprintf(label, sizeof label, "TICK %d", boxes);
-            if (seen.h) capk_button(c, seen, 1, p->bg, p->bg, label);
+            if (seen.h) {
+                capk_button(c, seen, 1, p->bg, p->bg, label);
+                char said[200];
+                int end = line_end(n, r->from);
+                snprintf(said, sizeof said, "%.*s", end - r->from > 190 ? 190 : end - r->from, n->text + r->from);
+                capk_access_is(done ? CAPK_ON : CAPK_OFF, said);
+            }
             draw_box(c, p, g.x, y + (lh - side) / 2, side, thin, done);
         }
         int seen = r->to;                       /* without the spaces it was wrapped at */
@@ -792,6 +800,7 @@ static void draw_editor(capk_app *a, capk_canvas *c, const palette *p)
     if (!button(a, 0, KEYS).h) return;
     int todo = mark_at(n, line_start(n, edit.cur));
     capk_button_fit(c, a, button(a, 0, KEYS), s, todo ? p->accent : p->key, todo ? p->on_accent : p->ink, "TODO");
+    capk_access_is(todo ? CAPK_ON : CAPK_OFF, "This line is a todo");
     static const char *const names[KEYS] = { NULL, "COPY", "PASTE", "SHARE", "DELETE" };
     for (int i = 1; i < KEYS; i++) capk_button_fit(c, a, button(a, i, KEYS), s, p->key, p->ink, names[i]);
 }

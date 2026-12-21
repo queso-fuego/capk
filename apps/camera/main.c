@@ -421,7 +421,10 @@ void app_draw(capk_app *a, capk_canvas *c)
         snprintf(t, sizeof t, "%d:%02d", (int)(ms / 60000), (int)(ms / 1000 % 60));
         capk_circle(c, L.top.x + r, y, r, p->red);
         capk_text(c, L.top.x + 3 * r, y - 7 * s / 2, s, p->ink, t);
-    } else capk_button_fit(c, a, L.mode, s, p->key, p->ink, kept.video ? "VIDEO" : "PHOTO");
+    } else {
+        capk_button_fit(c, a, L.mode, s, p->key, p->ink, kept.video ? "VIDEO" : "PHOTO");
+        capk_access_is(0, kept.video ? "Mode: video" : "Mode: photo");
+    }
     capk_theme_button(c, a, L.theme, s, p->key, p->ink);
 
     int st = capk_camera_state(a);
@@ -448,6 +451,7 @@ void app_draw(capk_app *a, capk_canvas *c)
     capk_box sh = L.shutter;
     int r = sh.w / 2;
     capk_button(c, sh, s, p->bar, p->bar, !kept.video ? "SHOOT" : recording ? "STOP" : "RECORD");
+    capk_access_is(0, !kept.video ? "Take a photo" : recording ? "Stop recording" : "Record a video");
     capk_circle(c, sh.x + r, sh.y + r, r, p->ring);
     capk_circle(c, sh.x + r, sh.y + r, r - capk_dp(a, 4), p->bar);
     uint32_t disc = busy || st != CAPK_CAMERA_ON ? p->dim : kept.video ? p->red : p->ring;
@@ -456,11 +460,17 @@ void app_draw(capk_app *a, capk_canvas *c)
     if (recording) return;
     if (thumb.px) {
         capk_button(c, L.thumb, s, p->key, p->key, "LAST");
+        capk_access_is(0, "The last picture");
         capk_box t = capk_fit(L.thumb, thumb.w, thumb.h, 0);
         capk_image_draw(c, &thumb, t.x, t.y, t.w, t.h);
     }
-    if (capk_camera_count(a) > 1)
-        capk_button(c, L.flip, s, p->key, p->ink, facing_name(capk_camera_facing(a, kept.cam)));
+    if (capk_camera_count(a) > 1) {
+        const char *facing = facing_name(capk_camera_facing(a, kept.cam));
+        char spoken[40];
+        snprintf(spoken, sizeof spoken, "Camera: %s", facing);
+        capk_button(c, L.flip, s, p->key, p->ink, facing);
+        capk_access_is(0, spoken);
+    }
 }
 
 /* ------------------------------------------------------------------ input */

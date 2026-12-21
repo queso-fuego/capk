@@ -309,13 +309,19 @@ void app_draw(capk_app *a, capk_canvas *c)
     for (int i = 0; i < SOUNDS; i++) {
         capk_rect(c, L.rows[i].x, L.rows[i].y, L.rows[i].w, L.rows[i].h, p->face);
         capk_button_fit(c, a, L.key[i], s, state.on[i] ? p->color[i] : p->key, state.on[i] ? p->lit : p->ink, NAME[i]);
+        capk_access_is(state.on[i] ? CAPK_ON : CAPK_OFF, NULL);
         seek_bar(c, a, L.track[i], state.level[i], sliding == i, p->rest, state.on[i] ? p->color[i] : p->dim);
+        char loud[40];
+        snprintf(loud, sizeof loud, "How loud: %s", NAME[i]);
+        capk_access_slider(c, (capk_box){ L.track[i].x, L.rows[i].y, L.track[i].w, L.rows[i].h }, loud, state.level[i], NULL);
     }
 
     capk_font_cut(c, sans, L.label.x, L.label.y, L.label.w, small, p->dim, "Sleep timer");
-    for (int i = 0; i < TIMERS; i++)
+    for (int i = 0; i < TIMERS; i++) {
         capk_button_fit(c, a, capk_cell(L.timers, i, TIMERS, capk_dp(a, 4)), s, i == state.timer ? p->go : p->key,
                         i == state.timer ? p->go_ink : p->ink, timers[i].label);
+        capk_access_is(i == state.timer ? CAPK_CHOSEN : 0, timers[i].minutes ? timers[i].said : "No sleep timer");
+    }
     capk_button(c, L.play, s * 3 / 2, p->go, p->go_ink, playing ? "PAUSE" : "PLAY");
 }
 

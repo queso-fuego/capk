@@ -530,6 +530,7 @@ static void draw_rows(capk_app *a, capk_canvas *c, const palette *p)
     float *y0 = scroll_of();
     if (*y0 > (float)(n * rh - v.h)) *y0 = (float)(n * rh - v.h);
     if (*y0 < 0) *y0 = 0;
+    capk_access_list(c, v, *y0, (float)(n * rh - v.h));
     for (int i = (int)(*y0 / (float)rh); i < n; i++) {
         row r;
         int y = v.y + i * rh - (int)lroundf(*y0);
@@ -537,6 +538,7 @@ static void draw_rows(capk_app *a, capk_canvas *c, const palette *p)
         get_row(i, &r, current);
         capk_box b = { safe.x, y, safe.w, rh }, seen = capk_cross(b, v);
         if (seen.h) capk_button(c, seen, 1, r.here ? p->line : p->bg, r.here ? p->line : p->bg, r.title);
+        if (seen.h && r.here) capk_access_is(CAPK_CHOSEN, NULL);
         int x = b.x + m + r.indent * m, w = b.x + b.w - m - x, rw = *r.right ? text_w(sp, r.right) : 0;
         int ty = y + (rh - line_h(px) - (*r.under ? line_h(sp) : 0)) / 2;
         if (r.to > r.from) {                    /* what a search found, marked */
@@ -627,6 +629,9 @@ static void draw_choices(capk_app *a, capk_canvas *c, const palette *p)
             capk_box b = choice_box(a, k, i, r[k].n);
             int on = r[k].on == i, ts = capk_text_fit(s, 1, b.w - capk_dp(a, 4), r[k].label[i]);
             capk_button(c, b, ts, on ? p->accent : p->key, on ? p->on_accent : p->ink, r[k].label[i]);
+            char said[64];
+            snprintf(said, sizeof said, "%s: %s", r[k].name, r[k].what != C_SIZE ? r[k].label[i] : i == 0 ? "smaller" : i == 2 ? "larger" : r[k].label[i]);
+            capk_access_is(on ? CAPK_CHOSEN : 0, said);
         }
     }
 }
@@ -660,6 +665,16 @@ static void draw_bars(capk_app *a, capk_canvas *c, const palette *p)
     capk_button_fit(c, a, button(a, 1, 2), scale(a), p->key, p->ink, "SETTINGS");
 }
 
+/* for a screen reader: a tap at a side turns the page, as anywhere so near to it */
+static void turners(capk_app *a, capk_canvas *c)
+{
+    capk_box s = capk_safe(a);
+    int w = capk_dp(a, 24);
+    if (!paged() || bars) return;
+    if (can_turn(-1)) capk_access(c, (capk_box){ s.x, s.y, w, s.h }, CAPK_BUTTON, "The page before");
+    if (can_turn(1)) capk_access(c, (capk_box){ s.x + s.w - w, s.y, w, s.h }, CAPK_BUTTON, "The next page");
+}
+
 static void draw_book(capk_app *a, capk_canvas *c, const palette *p)
 {
     int px = px_small(a), busy = moving || slide != 0 || pinching;
@@ -676,12 +691,18 @@ static void draw_book(capk_app *a, capk_canvas *c, const palette *p)
     }
     if (now->pdf) {
         pdfview_draw(a, c, pdf_box(a), p, slide, busy);
+        capk_access(c, (capk_box){ a->width / 3, a->height / 3, a->width / 3, a->height / 3 }, CAPK_BUTTON, "A page of a PDF, as a picture");
+        turners(a, c);
         return;
     }
     capk_box b = text_box(a), safe = capk_safe(a);
     inks k = { p->ink, p->dim, p->link, p->mark };
     epubview_look(look_of.sans ? &sans : &serif, capk_dp(a, (float)look_of.size), a->dpi, b.w, b.h);
     epubview_draw(a, c, b.x, b.y, &k, slide);
+    static char words[4000];
+    epubview_text(words, sizeof words);
+    if (!busy) capk_access(c, b, CAPK_TEXT, words);     /* not the lines one by one */
+    turners(a, c);
     char right[48];
     int pages, i = epubview_page(&pages), in = epubview_contents(), y = safe.y + safe.h - footer_h(a) + (footer_h(a) - line_h(px)) / 2;
     if (i < 0) return;
@@ -689,6 +710,7 @@ static void draw_book(capk_app *a, capk_canvas *c, const palette *p)
     int w = text_w(px, right);
     text_at(c, px, b.x + b.w - w, y, p->dim, right);
     if (in >= 0) text_cut(c, px, b.x, y, b.w - w - margin(a), p->dim, epubview_book()->toc[in].title);
+    capk_access(c, (capk_box){ b.x, y, b.w, line_h(px) }, CAPK_BUTTON, NULL);       /* a tap in the middle: the bars */
 }
 
 static void draw_lists(capk_app *a, capk_canvas *c, const palette *p)
@@ -742,6 +764,7 @@ static void draw_lists(capk_app *a, capk_canvas *c, const palette *p)
             for (int i = 0; i < 2; i++) {
                 int on = panel == (i ? MARKS : CONTENTS);
                 capk_button_fit(c, a, button(a, i, 2), scale(a), on ? p->accent : p->key, on ? p->on_accent : p->ink, i ? "BOOKMARKS" : "CHAPTERS");
+                capk_access_is(on ? CAPK_CHOSEN : 0, NULL);
             }
         }
     }

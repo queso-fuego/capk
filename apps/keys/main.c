@@ -257,6 +257,12 @@ static const palette dark = {
     RGB(140, 140, 150), RGB(20, 20, 24),
 };
 
+static void name_note(char *s, size_t n, int note)       /* for a screen reader */
+{
+    static const char *const names[] = { "C", "C sharp", "D", "D sharp", "E", "F", "F sharp", "G", "G sharp", "A", "A sharp", "B" };
+    snprintf(s, n, "%s %d", names[note % 12], note / 12 - 1);
+}
+
 void app_draw(capk_app *a, capk_canvas *c)
 {
     const palette *p = a->dark ? &dark : &light;
@@ -271,9 +277,12 @@ void app_draw(capk_app *a, capk_canvas *c)
         int on = i == kept.wave;
         capk_button(c, wave_box(a, i), s, on ? p->on : p->button, on ? p->on_fg : p->fg,
                     wave_names[i]);
+        capk_access_is(on ? CAPK_CHOSEN : 0, NULL);
     }
     capk_button(c, oct_box(a, 0), s, p->button, p->fg, "OCT -");
+    capk_access_is(0, "An octave lower");
     capk_button(c, oct_box(a, 2), s, p->button, p->fg, "OCT +");
+    capk_access_is(0, "An octave higher");
     snprintf(line, sizeof line, "C%d", kept.octave);
     capk_text_center(c, oct_box(a, 1), s, p->fg, line);
     capk_theme_button(c, a, oct_box(a, 3), s, p->button, p->fg);
@@ -303,11 +312,16 @@ void app_draw(capk_app *a, capk_canvas *c)
             capk_text(c, x0 + (x1 - x0 - capk_text_width(ls, line)) / 2, bottom - 7 * ls - m, ls,
                       p->label, line);
         }
+        name_note(line, sizeof line, note);     /* where no black key is */
+        capk_box low = { x0, bottom - (bottom - top) * 38 / 100, x1 - x0, (bottom - top) * 38 / 100 };
+        capk_access(c, low, CAPK_BUTTON, line);
     }
     for (int i = 0; i < nwhite(a); i++) {
         if (!has_black(a, i)) continue;
         capk_box b = black_box(a, i);
         capk_rect(c, b.x, b.y, b.w, b.h, is_held(white_note(i) + 1) ? p->on : p->black);
+        name_note(line, sizeof line, white_note(i) + 1);
+        capk_access(c, b, CAPK_BUTTON, line);
     }
 }
 

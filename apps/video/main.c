@@ -466,7 +466,10 @@ static void draw_list(capk_canvas *c, capk_app *a, const palette *p)
     capk_theme_button(c, a, L.theme, scale(a), p->key, p->ink);
     capk_box say = { S.x + 2 * m, L.allow.y - capk_dp(a, 96), S.w - 4 * m, capk_dp(a, 90) };
     if (nlist) {
-        for (int i = 0; i < 2; i++) capk_button_fit(c, a, tab(&L, a, i), scale(a), state.sort == i ? p->accent : p->key, state.sort == i ? p->on_accent : p->ink, tabs[i]);
+        for (int i = 0; i < 2; i++) {
+            capk_button_fit(c, a, tab(&L, a, i), scale(a), state.sort == i ? p->accent : p->key, state.sort == i ? p->on_accent : p->ink, tabs[i]);
+            capk_access_is(state.sort == i ? CAPK_CHOSEN : 0, NULL);
+        }
     } else if (!allowed) {
         capk_font_wrap(c, font, say, px_big(a), p->dim, "To list the videos on this phone, the app needs the permission to read them.", NULL, NULL);
         capk_button_fit(c, a, L.allow, scale(a), p->accent, p->on_accent, "ALLOW");
@@ -480,6 +483,7 @@ static void draw_key(capk_canvas *c, capk_app *a, capk_box b, int what)
     static const char *const labels[KEYS] = { "-10", "PLAY", "+10" };
     int cx = b.x + b.w / 2, cy = b.y + b.h / 2, u = b.h * (what == PLAY ? 45 : 36) / 100;
     capk__ui_note(b, what == PLAY && playing ? "PAUSE" : labels[what]);
+    capk_access(c, b, CAPK_BUTTON, what == PLAY ? playing ? "Pause" : "Play" : what < PLAY ? "Back 10 seconds" : "On 10 seconds");
     capk_circle(c, cx, cy, u, SHADE);
     if (what == PLAY) play_sign(c, cx, cy, u, playing, WHITE);
     else capk_text_center(c, (capk_box){ cx - u, cy - u, 2 * u, 2 * u }, capk_text_fit(scale(a), 1, 2 * u, "-10"), WHITE, labels[what]);
@@ -493,13 +497,18 @@ static void draw_buttons(capk_canvas *c, capk_app *a)
     char text[120], t[16];
     int px = capk_dp(a, 16), m = capk_dp(a, 12), x = L.back.x + L.back.w + m;
     drawn_ms = pos / 1000;
-    if (!shown) return;
+    if (!shown) {
+        capk_access(c, (capk_box){ 0, 0, a->width, a->height }, CAPK_BUTTON, "The video: show its buttons");
+        return;
+    }
     capk_rect(c, L.bar.x, L.bar.y, L.bar.w, L.bar.h, SHADE);
     capk_rect(c, L.low.x, L.low.y, L.low.w, L.low.h, SHADE);
     uint32_t key = RGB(52, 60, 64);
     capk_button_fit(c, a, L.back, scale(a), key, WHITE, "LIST");
     capk_button_fit(c, a, L.fill, scale(a), state.fill ? GOLD : key, state.fill ? RGB(0, 0, 0) : WHITE, "FILL");
+    capk_access_is(state.fill ? CAPK_ON : CAPK_OFF, "Fill the screen");
     capk_button_fit(c, a, L.turn, scale(a), key, WHITE, "TURN");
+    capk_access_is(0, "Turn the screen");
     int lines = capk_font_line(bold, px) + capk_font_line(font, px_small(a)), y = L.back.y + (L.back.h - lines) / 2, w = capk_safe(a).x + capk_safe(a).w - m - x;
     capk_font_cut(c, bold, x, y, w, px, WHITE, title);
     if (about.w) {
@@ -510,6 +519,7 @@ static void draw_buttons(capk_canvas *c, capk_app *a)
     if (about.ms) seek_bar(c, a, L.track, moving >= 0 ? moving : (float)drawn_ms / (float)about.ms, moving >= 0, RGB(110, 120, 124), GOLD);
     int n = snprintf(text, sizeof text, "%s", clock_text(t, sizeof t, drawn_ms));
     if (about.ms) snprintf(text + n, sizeof text - (size_t)n, " / %s", clock_text(t, sizeof t, about.ms));
+    if (about.ms) capk_access_slider(c, (capk_box){ L.track.x, L.seek.y, L.track.w, L.seek.h }, "Place in the video", (float)drawn_ms / (float)about.ms, text);
     px = capk_dp(a, 14);
     capk_font_text(c, font, L.track.x, L.fill.y + (L.fill.h - capk_font_line(font, px)) / 2, px, WHITE, text);
     if (moving < 0) for (int i = 0; i < KEYS; i++) draw_key(c, a, capk_cell(L.keys, i, KEYS, capk_dp(a, 8)), i);
@@ -539,7 +549,7 @@ static void scene(capk_app *a, int fresh)
         over = 1;
         hold();
         show_buttons(1);
-    } else if (shown && moving < 0 && capk_now_ns() > hide_at) {
+    } else if (shown && moving < 0 && capk_now_ns() > hide_at && !capk_access_touch(a)) {
         show_buttons(0);
     } else if (shown && pos / 1000 / tick != drawn_ms / tick) {
         capk_redraw(a);

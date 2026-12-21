@@ -519,6 +519,8 @@ static void draw_panel(capk_app *a, capk_canvas *c, const palette *p)
     words(says, sizeof says);
     if (!strchr(kept.text, '\n')) capk__ui_note(t, kept.text);      /* for the device test */
     draw_text(c, t, px, p->ink, says);
+    capk_access(c, b, CAPK_TEXT, NULL);
+    capk_access_is(CAPK_LIVE, NULL);
 }
 
 static void draw_make(capk_app *a, capk_canvas *c, const palette *p)
@@ -543,9 +545,11 @@ void app_draw(capk_app *a, capk_canvas *c)
     int s = scale(a), what[IN_ROW];
     capk_clear(c, p->bg);
     capk_rect(c, 0, 0, c->w, a->safe_top + bar_h(a), p->bar);
-    for (int i = 0; i < 2; i++)
+    for (int i = 0; i < 2; i++) {
         capk_button(c, tab_box(a, i), s, kept.mode == i ? p->key_on : p->key, kept.mode == i ? p->on_ink : p->ink,
                     i == SCAN ? "SCAN" : "MAKE");
+        capk_access_is(kept.mode == i ? CAPK_CHOSEN : 0, NULL);
+    }
     capk_theme_button(c, a, theme_box(a), s, p->key, p->ink);
     if (kept.mode == SCAN) {
         draw_picture(a, c, p);

@@ -11,8 +11,10 @@ include $(TOP)/mk/toolchain.mk
 goals    := $(filter install run wrun stop log uninstall,$(MAKECMDGOALS))
 $(foreach g,$(goals),$(if $(before),$(eval $(g): | $(before)))$(eval before := $(g)))
 
-# WAKE := 1: an alarm can start the app again after Android killed it (capk_wake_at in capk.h).
-# The APK then has a classes.dex, with the one class that loads libmain.so for the broadcast.
+# Every APK has a classes.dex, with the two classes that tell a screen reader what is on the screen
+# (runtime/access.c), so the manifest says android:hasCode="true". These add classes to it:
+# WAKE := 1: an alarm can start the app again after Android killed it (capk_wake_at in capk.h), with one
+# class, that loads libmain.so for the broadcast.
 # PLAY := 1: it plays on in the background (capk_media in capk.h), with three classes of its own.
 # WIDGET := 1: it has a home screen widget (capk_widget in capk.h), with a class and the three
 # resources below. The manifest names @xml/widget_info: the app's widget.xml, or mk/widget.xml.
@@ -25,9 +27,9 @@ WIDGET   ?=
 LOCATION ?=
 SHARE    ?=
 RECORD   ?=
-CLASSES  := $(if $(WAKE),wake) $(if $(PLAY),play) $(if $(WIDGET),widget) $(if $(LOCATION),location) \
+CLASSES  := access $(if $(WAKE),wake) $(if $(PLAY),play) $(if $(WIDGET),widget) $(if $(LOCATION),location) \
             $(if $(SHARE),share) $(if $(RECORD),record)
-DEX      := $(if $(strip $(CLASSES)),$(OUT)/classes.dex)
+DEX      := $(OUT)/classes.dex
 RUNTIME  += $(CLASSES:%=%.c)
 vpath %.c $(sort $(dir $(SRCS)))
 
@@ -123,7 +125,7 @@ $(OUT)/$(APP).unsigned.apk: $(OUT)/AndroidManifest.bin $(ABIS:%=$(OUT)/%/libmain
     $(OUT)/assets.list $(ASSETS) $(ARSC) $(RES:%=$(OUT)/%) $(DEX)
 	$(T)/apkzip -o $@ AndroidManifest.xml=$(OUT)/AndroidManifest.bin \
 	    $(foreach a,$(ABIS),lib/$(a)/libmain.so=$(OUT)/$(a)/libmain.so) \
-	    $(if $(DEX),classes.dex=$(DEX)) \
+	    classes.dex=$(DEX) \
 	    $(if $(ARSC),resources.arsc=$(ARSC)) $(foreach f,$(RES),$f=$(OUT)/$f) \
 	    $(foreach f,$(ASSETS),$f=$f)
 

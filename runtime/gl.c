@@ -198,7 +198,9 @@ static void draw_ui(capk_app *a)
         if (ui_rows[y]) { memset(ui_px + (size_t)y * w, 0, (size_t)w * 4); ui_rows[y] = 0; }
     capk_canvas c = { ui_px, w, h, w };
     capk__ui_frame();
+    if (capk__access) capk__access->begin(&c);
     app_draw(a, &c);
+    if (capk__access) capk__access->end(a, &c);
 
     glBindTexture(GL_TEXTURE_2D, ui_tex);
     glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);

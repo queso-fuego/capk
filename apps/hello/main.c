@@ -63,7 +63,7 @@ void app_draw(capk_app *a, capk_canvas *c)
     if (tx >= 0) capk_circle(c, tx, ty, 14 * s, down ? p->touch : p->touch_up);
 
     /* footer: as large as fits the width */
-    const char *foot = "NO JAVA. NO DEX. NO GRADLE.";
+    const char *foot = "NO JAVA. NO SDK. NO GRADLE.";
     int fs = capk_text_fit(s, 1, safe.w - 8 * s, foot);
     capk_text(c, x, safe.y + safe.h - 10 * fs, fs, p->dim, foot);
 }

@@ -30,7 +30,7 @@ static char data_dir[512];    /* the activity's internalDataPath, kept after onD
 const char *capk__data_dir(void) { return data_dir; }
 int capk__recording;          /* and this, for the microphone */
 int capk__background;         /* here, not in jni.c, since audio.c reads it in every app with sound */
-static int test_mode;         /* debug.capk.test=1: F12 lists the screen (tests/device_test.c) */
+static int test_mode;         /* debug.capk.test=1: F12 lists the screen, F11 does debug.capk.do (tests/device_test.c) */
 static unsigned frames;       /* drawn by this process */
 static int ui_dirty = 1;      /* GL mode: app_draw's layer must be drawn again */
 void (*capk__on_theme)(capk_app *a);  /* set by capk_widget (runtime/widget.c) */
@@ -87,9 +87,17 @@ static void draw_now(void)
     app.width = b.width;
     app.height = b.height;
     capk__ui_frame();
+    if (capk__access) capk__access->begin(&c);
     app_draw(&app, &c);
+    if (capk__access) capk__access->end(&app, &c);
     frames++;
     ANativeWindow_unlockAndPost(app.window);
+}
+
+void capk__draw(void)
+{
+    ui_dirty = 1;
+    draw_now();
 }
 
 void capk_redraw(capk_app *a)
@@ -164,6 +172,13 @@ static void list_screen(void)
     LOGI("test: end");
 }
 
+void capk__input(const AInputEvent *e)
+{
+    capk__typed(&app);
+    app_input(&app, e);
+    capk__typed(&app);
+}
+
 /* data is the queue itself: each instance's queue is drained, whichever is current */
 static int on_input_fd(int fd, int events, void *data)
 {
@@ -175,6 +190,17 @@ static int on_input_fd(int fd, int events, void *data)
         if (test_mode && AInputEvent_getType(ev) == AINPUT_EVENT_TYPE_KEY
             && AKeyEvent_getKeyCode(ev) == AKEYCODE_F12) {
             if (AKeyEvent_getAction(ev) == AKEY_EVENT_ACTION_DOWN) list_screen();
+            AInputQueue_finishEvent(q, ev, 1);
+            continue;
+        }
+        if (capk__access && AInputEvent_getType(ev) == AINPUT_EVENT_TYPE_MOTION && capk__access_hover(&app, ev)) {
+            AInputQueue_finishEvent(q, ev, 1);
+            continue;
+        }
+        if (test_mode && AInputEvent_getType(ev) == AINPUT_EVENT_TYPE_KEY && AKeyEvent_getKeyCode(ev) == AKEYCODE_F11) {
+            char what[PROP_VALUE_MAX] = "";
+            if (AKeyEvent_getAction(ev) == AKEY_EVENT_ACTION_DOWN && __system_property_get("debug.capk.do", what) > 0)
+                capk__access_test(&app, what);
             AInputQueue_finishEvent(q, ev, 1);
             continue;
         }
@@ -275,7 +301,10 @@ static void onWindowFocusChanged(ANativeActivity *a, int focused)
 {
     if (a != app.activity) return;
     app.focused = focused;
-    if (focused) update_insets();
+    if (focused) {
+        update_insets();
+        capk__access_open(&app);
+    }
 }
 
 static void onNativeWindowCreated(ANativeActivity *a, ANativeWindow *w)

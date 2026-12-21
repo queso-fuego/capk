@@ -676,6 +676,17 @@ static const char *key_label(int r, int c)
     return l;
 }
 
+/* what a screen reader says for a sign, or NULL */
+static const char *spoken(const char *l)
+{
+    static const char *const say[][2] = { { "AC", "Clear all" }, { "DEL", "Delete" }, { "(", "Left parenthesis" },
+        { ")", "Right parenthesis" }, { "/", "Divided by" }, { "*", "Times" }, { "-", "Minus" }, { "+", "Plus" },
+        { "^", "To the power of" }, { "SQRT", "Square root" }, { "%", "Percent" }, { "+/-", "Change the sign" },
+        { ".", "Point" }, { "=", "Equals" }, { "<<", "Shift left" }, { ">>", "Shift right" }, { "MOD", "Modulo" } };
+    for (size_t i = 0; i < sizeof say / sizeof *say; i++) if (!strcmp(l, say[i][0])) return say[i][1];
+    return NULL;
+}
+
 /* a digit the base does not have: shown, but off */
 static int key_off(const char *l)
 {
@@ -919,9 +930,12 @@ void app_draw(capk_app *a, capk_canvas *c)
     capk_clear(c, BG);
     int g = gap(a), ks = capk_dp(a, 2.5f);
 
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < 3; i++) {
+        static const char *const say[] = { "Decimal", "Hexadecimal", "Binary" };
         capk_button(c, capk_cell(L.tabs, i, 3, g), ks, i == st.base ? INK : KEY,
                     i == st.base ? BG : INK, base_name[i]);
+        capk_access_is(i == st.base ? CAPK_CHOSEN : 0, say[i]);
+    }
     capk_theme_button(c, a, L.theme, ks, KEY, INK);
 
     for (int k = 0; k < st.nhist; k++) {
@@ -941,6 +955,7 @@ void app_draw(capk_app *a, capk_canvas *c)
         snprintf(e + n, sizeof e - n, "%s", h->expr);
         text_tail(c, l1, small(a), DIM, e);
         text_tail(c, l2, small(a), INK, res);
+        capk_access(c, b, CAPK_BUTTON, NULL);
     }
 
     draw_expr(a, c, L.expr);
@@ -958,6 +973,8 @@ void app_draw(capk_app *a, capk_canvas *c)
         text_tail(c, L.preview, capk_text_fit(mid(a), small(a), L.preview.w, t), DIM, t);
     }
     capk_rect(c, L.conv.x, L.conv.y - g / 2, L.conv.w, capk_dp(a, 1), KEY);
+    capk_access(c, L.preview, CAPK_TEXT, NULL);
+    capk_access_is(CAPK_LIVE, NULL);
     draw_conv(a, c, &L, have, shown);
 
     for (int r = 0; r < rows(); r++)
@@ -968,6 +985,7 @@ void app_draw(capk_app *a, capk_canvas *c)
             uint32_t bg = !strcmp(l, "=") ? ACCENT : !strcmp(l, "AC") ? RED : digit ? DIGIT : KEY;
             uint32_t fg = !strcmp(l, "=") || !strcmp(l, "AC") ? WHITE : key_off(l) ? OFF : INK;
             capk_button(c, key_box(a, &L, r, col), ks, bg, fg, l);
+            capk_access_is(0, spoken(l));
         }
 }
 

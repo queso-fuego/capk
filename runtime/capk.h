@@ -165,6 +165,28 @@ const char *capk_theme_name(const capk_app *a);       /* "AUTO", "LIGHT" or "DAR
 const char *capk_text_wrap(capk_canvas *c, capk_box b, int scale, uint32_t color, const char *s,
                            int *cx, int *cy);
 
+/* What a screen reader such as TalkBack finds (runtime/access.c). The runtime tells it by itself of what
+   app_draw draws with capk_button, capk_edit_draw, capk_scroll_bar and the functions for text. The app
+   names the rest with these, each time it draws, after the thing's background. In capk_access, what a tap
+   does something on is a CAPK_BUTTON, a dial or a game's board a CAPK_PICTURE, and a CAPK_TEXT puts texts
+   together, such as a value and its name. label is what is read out. It takes the place of the texts drawn
+   in b; NULL: those are the label, as for a row of a list. A button's double tap is a tap in the middle of b,
+   for app_input as any other.
+   A slider is the bar b, on which a tap sets what it is for: at, 0 to 1, is how far along it is, and value
+   says it in words, or is NULL: so many percent.
+   capk_access_is says more of the one before it, a capk_button too: that it is a switch, on or off; the
+   one chosen of several; that it does something else when held down; that it is to be read out when it
+   changes; and say, if it is not NULL, is read out for a label that is a sign or cut short. */
+enum { CAPK_TEXT = 1, CAPK_BUTTON, CAPK_PICTURE, CAPK_FIELD, CAPK_LIST, CAPK_SLIDER };
+enum { CAPK_ON = 16, CAPK_OFF = 32, CAPK_CHOSEN = 64, CAPK_HOLD = 128, CAPK_LIVE = 256 };
+void     capk_access(capk_canvas *c, capk_box b, int kind, const char *label);
+void     capk_access_slider(capk_canvas *c, capk_box b, const char *label, float at, const char *value);
+/* for a list that scrolls without capk_scroll_bar: view is where it is, at how far down it is, of most */
+void     capk_access_list(capk_canvas *c, capk_box view, float at, float most);
+void     capk_access_is(int what, const char *say);
+/* 1 while touches explore the screen for a screen reader: show no controls that go away again */
+int      capk_access_touch(const capk_app *a);
+
 /* A list that scrolls (runtime/scroll.c): a finger moves it, and a quick one leaves it moving for a
    while. y is how far down it is, in pixels, which the app keeps; the rest is in a capk_scroll,
    all 0 at first, and all 0 again to stop it, with capk_animate(a, 0).
@@ -904,6 +926,49 @@ void capk__yuv_to_canvas(const capk__yuv *f, int turn, int mirror, capk_canvas *
 void capk__ui_note(capk_box b, const char *label);        /* ui.c: as a button, for the tests */
 void capk__ui_frame(void);                                /* ui.c: a frame starts */
 int  capk__ui_drawn(int i, capk_box *b, const char **label);  /* its i-th button, if any */
+/* access.c. The hooks are NULL until a screen reader or the like asks, and gfx.c has them, since what
+   draws calls them: capk.c a frame's begin and end, a rectangle, a text (n bytes), and so on. */
+typedef struct {
+    void (*begin)(const capk_canvas *c);
+    void (*end)(capk_app *a, capk_canvas *c);
+    void (*rect)(capk_canvas *c, int x, int y, int w, int h);
+    void (*text)(capk_canvas *c, capk_box b, const char *s, size_t n);
+    void (*node)(capk_canvas *c, capk_box b, int kind, const char *label);
+    void (*field)(capk_canvas *c, capk_box b, capk_edit *e);
+    void (*list)(capk_canvas *c, capk_box b, float at, float most);
+    void (*slider)(capk_canvas *c, capk_box b, const char *label, float at, const char *value);
+    void (*is)(int what, const char *say);
+} capk__access_hooks;
+extern const capk__access_hooks *capk__access;
+enum { CAPK__SAYS = 1, CAPK__MOVED = 2 };
+enum { CAPK__MORE = 1 << 16, CAPK__GROUP = 1 << 17 };        /* a kind's: the texts in the box follow the label; a CAPK_TEXT with others in it */
+typedef struct {
+    int id, parent, kind;                  /* parent: the id of the list it is in, or 0 */
+    capk_box box;                          /* on the canvas */
+    const char *label, *value;
+    capk_edit *edit;
+    int at, most;                          /* a list: how far down it is, and can be; a slider: of 1000;
+                                              a field: its cursor, and the selection's other end */
+    int was;                               /* CAPK__...: what changed that Android has not been told */
+} capk__node;
+void capk__access_begin(void);             /* from the next frame on */
+capk__node *capk__access_nodes(int *n);
+int  capk__access_at(float x, float y);
+/* jni.c, for access.c and capk.c */
+void capk__access_open(capk_app *a);       /* the activity's window is there: Android can ask */
+void capk__access_ring(int *id, uint32_t *color, int *thick);
+void capk__access_changed(capk_app *a, int changed);
+void capk__access_typed(const capk__node *n, const char *old);
+void capk__access_test(capk_app *a, const char *what);
+int  capk__access_hover(capk_app *a, const AInputEvent *e);
+jobject capk__access_provider(JNIEnv *env, jobject view);
+jobject capk__access_info(JNIEnv *env, int id);
+jobject capk__access_focus(JNIEnv *env, int which);
+int  capk__access_do(JNIEnv *env, int id, int action, jobject args);
+void capk__input(const AInputEvent *e);    /* capk.c: to app_input, as if it were the user's */
+void capk__draw(void);                     /* and a frame, at once */
+/* the bitmap font's text, of which a screen reader is not told: a part of one that it is told of */
+int  capk__text(capk_canvas *c, int x, int y, int scale, uint32_t color, const char *s);
 /* qr.c, for apps/scan too: how a code of version 1..40 (17 + 4 * version modules on each side)
    and level 0..3 (L M Q H) is laid out: its bytes, all of them, the blocks they are split into,
    and the error correction bytes that end each block */

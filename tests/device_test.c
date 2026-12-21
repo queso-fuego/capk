@@ -3096,6 +3096,79 @@ static void test_scan(void)
     finish();
 }
 
+/* what Android's own accessibility finds on the screen, as XML */
+static char *found(void)
+{
+    sh("shell uiautomator dump /data/local/tmp/capk.xml");
+    return out(NULL, "shell cat /data/local/tmp/capk.xml");
+}
+/* the node of that class whose text starts so, or one with that attribute besides */
+static int node(const char *xml, const char *cls, const char *text, const char *also)
+{
+    char a[200], b[100];
+    snprintf(a, sizeof a, " text=\"%s", text);
+    snprintf(b, sizeof b, "class=\"android.%s\"", cls);
+    for (const char *p = xml; (p = strstr(p, "<node ")); p++) {
+        const char *end = strchr(p, '>'), *t = strstr(p, a), *c = strstr(p, b), *m = also ? strstr(p, also) : p;
+        if (end && t && c && m && t < end && c < end && m < end) return 1;
+    }
+    return 0;
+}
+/* a screen reader's action, through the classes that Android calls */
+static int act(int action, const char *what)
+{
+    sh("logcat -c");
+    sh("shell \"setprop debug.capk.do '%d|%s'; input keyevent F11\"", action, what);
+    int done = wait_log("test: did 1", 2000);
+    msleep(300);
+    return done;
+}
+
+static void test_access(void)
+{
+    enum { CLICK = 16, READ = 64, FORWARD = 4096, BACK = 8192, SET_TEXT = 0x200000 };
+    screen s;
+    if (start("fetch", &s)) return;
+    char *d = found();
+    NEED(node(d, "widget.Button", "GO", "clickable=\"true\""), "Android does not find the button GO");
+    CHECK(node(d, "widget.EditText", "https://", NULL) && node(d, "widget.TextView", "FETCH", NULL), "nor the address or the title");
+    CHECK(!node(d, "widget.TextView", "C Fetch", NULL), "but it finds the title bar that nobody sees");
+    free(d);
+    CHECK(act(SET_TEXT, "https|abc \303\251 def"), "the text of the address cannot be set");
+    shot before = take();
+    CHECK(act(READ, "HEADERS"), "a screen reader cannot come to HEADERS");
+    shot after = take();
+    box b = { 0 };
+    CHECK(button(&s, "HEADERS", &b) && changed(&before, &after, b) > b.w, "no frame is drawn around it");
+    free(before.px);
+    free(after.px);
+    CHECK(act(CLICK, "HEADERS"), "HEADERS cannot be clicked");
+    d = found();
+    CHECK(node(d, "widget.EditText", "abc \303\251 def", NULL), "the address is not the text that was set");
+    CHECK(node(d, "widget.Button", "BODY", NULL), "the click on HEADERS did nothing");
+    free(d);
+    finish();
+
+    if (start("devinfo", &s)) return;
+    CHECK(act(FORWARD, ""), "the list does not scroll");
+    d = found();
+    CHECK(node(d, "widget.ScrollView", "", "scrollable=\"true\"") && !node(d, "widget.TextView", "MODEL, ", NULL), "it is where it was");
+    free(d);
+    CHECK(act(BACK, ""), "it does not scroll back");
+    d = found();
+    CHECK(node(d, "widget.TextView", "MODEL, ", NULL), "a name and its value are not read as one, or it did not scroll back");
+    free(d);
+    finish();
+
+    if (start("noise", &s)) return;
+    CHECK(act(FORWARD, "How loud: FAN") && wait_log("Fan", 2000), "a slider does not move");
+    d = found();
+    CHECK(node(d, "widget.SeekBar", "How loud: FAN", NULL) && node(d, "widget.Switch", "FAN", "checked=\"true\""), "it did not turn the fan on");
+    free(d);
+    CHECK(act(CLICK, "FAN"), "the fan cannot be turned off");
+    finish();
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) { fprintf(stderr, "usage: device_test CAPK_TOP [APP...]\n"); return 2; }
@@ -3130,7 +3203,7 @@ int main(int argc, char **argv)
         { "notes", test_notes }, { "widget", test_widget }, { "sheet", test_sheet }, { "read", test_read }, { "share", test_share },
         { "scan", test_scan }, { "music", test_music }, { "video", test_video },
         { "compass", test_compass }, { "track", test_track }, { "noise", test_noise }, { "recorder", test_recorder },
-        { "maze", test_maze },
+        { "maze", test_maze }, { "access", test_access },
         { "sound", test_sound }, { "rotation", test_rotation },
     };
     asked = argv + 2;

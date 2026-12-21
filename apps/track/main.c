@@ -402,6 +402,7 @@ static void draw_stats(capk_canvas *c, const capk_app *a, const palette *p, capk
         capk_rect(c, q.x, q.y, q.w, q.h, p->face);
         int y = line(c, sans, q.x + pad, q.y + (q.h - all) / 2, q.w - 2 * pad, small, p->dim, name[i]);
         line(c, bold, q.x + pad, y, q.w - 2 * pad, large, p->ink, value[i]);
+        capk_access(c, q, CAPK_TEXT, NULL);
     }
 }
 
@@ -486,6 +487,7 @@ static void draw_list(capk_canvas *c, capk_app *a, const palette *p, const layou
         if (list[i].secs < 0) strcpy(sum, "from another app");
         else snprintf(sum, sizeof sum, "%s in %s", s, t);
         line(c, sans, L->rows.x + pad, below, L->rows.w - 2 * pad, small, p->dim, sum);
+        capk_access(c, capk_cross((capk_box){ L->rows.x, y, L->rows.w, rh - capk_dp(a, 2) }, L->rows), CAPK_BUTTON, NULL);
     }
     /* over the row that is half scrolled away */
     capk_rect(c, 0, 0, a->width, L->rows.y, p->bg);
@@ -503,6 +505,7 @@ void app_draw(capk_app *a, capk_canvas *c)
     else draw_here(c, a, p, &L);
     capk_button_fit(c, a, L.left, s, p->key, p->ink, kept.screen == HERE ? "TRACKS" : "BACK");
     capk_button_fit(c, a, L.units, s, p->key, p->ink, miles ? "MILES" : "KM");
+    capk_access_is(0, miles ? "Units: miles" : "Units: kilometers");
     capk_theme_button(c, a, L.theme, s, p->key, p->ink);
 }
 

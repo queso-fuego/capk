@@ -11,11 +11,11 @@
  *             no duplicate names
  *   v2-sig    APK Signing Block parsed, content digest recomputed (chunked SHA-256),
  *             RSA PKCS#1 v1.5 signature over signed-data verified, cert key == signer key
- *   manifest  binary XML decoded: package, NativeActivity, lib_name=main, MAIN; hasCode=false,
- *             or with a classes.dex true, and its receivers capk.Wake and capk.Widget,
+ *   manifest  binary XML decoded: package, NativeActivity, lib_name=main, MAIN; hasCode=true,
+ *             and the receivers capk.Wake and capk.Widget,
  *             services capk.Play, capk.Follow and capk.Record and provider capk.Share declared, the last
  *             closed to other apps but for the files they are given
- *   dex       classes.dex, if there is one: header, size and checksum, only capk's classes in
+ *   dex       classes.dex, with the two classes for screen readers: header, size and checksum, only capk's classes in
  *             it, their native methods exported by each libmain.so
  *   res       resources.arsc (needed if the manifest has android:icon): chunks nest inside
  *             their parents, and every value that names a res/ file is an entry of the APK
@@ -455,7 +455,7 @@ static int check_dex(P b, size_t n)
         { "Lcapk/Wake;", "receiver", "capk.Wake" }, { "Lcapk/Play;", "service", "capk.Play" },
         { "Lcapk/Widget;", "receiver", "capk.Widget" }, { "Lcapk/Follow;", "service", "capk.Follow" },
         { "Lcapk/Record;", "service", "capk.Record" }, { "Lcapk/Share;", "provider", "capk.Share" }, { "Lcapk/Keys;", NULL, NULL }, { "Lcapk/Noisy;", NULL, NULL },
-        { "Lcapk/Place;", NULL, NULL }, { "Lcapk/Sky;", NULL, NULL } };
+        { "Lcapk/Access;", NULL, NULL }, { "Lcapk/Nodes;", NULL, NULL }, { "Lcapk/Place;", NULL, NULL }, { "Lcapk/Sky;", NULL, NULL } };
     enum { KNOWN = sizeof known / sizeof *known };
     int has[KNOWN] = { 0 };
     nnatives = 0;
@@ -494,6 +494,9 @@ static int check_dex(P b, size_t n)
         if (known[k].tag) NEED(!findel(known[k].tag, "name", known[k].name) == !has[k], "%s %s",
                                known[k].name, has[k] ? "is in classes.dex, but not in the manifest"
                                                      : "is in the manifest, but not in classes.dex");
+    for (int k = 0; k < KNOWN; k++)
+        if (!strcmp(known[k].type, "Lcapk/Access;") || !strcmp(known[k].type, "Lcapk/Nodes;"))
+            NEED(has[k], "classes.dex has no %s: a screen reader finds nothing", known[k].type);
     static const struct { const char *name, *type; uint32_t value; } services[] = {
         { "capk.Play", "mediaPlayback", 2 }, { "capk.Follow", "location", 8 }, { "capk.Record", "microphone", 128 } };
     for (int i = 0; i < 3; i++) {

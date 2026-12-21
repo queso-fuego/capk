@@ -3,21 +3,22 @@
 Ideas for capk, roughly in order of usefulness. Each new feature should get a small example app.
 
 ## Next
-- [ ] **Accessibility**: the apps are drawn on a canvas, so TalkBack sees none of their buttons or
-      text. `capk_button` knows each button's box and label, so many apps might need few changes.
-      Probably a class from `tools/mkdex.c` (`AccessibilityNodeProvider`).
 - [ ] **A terminal**: a pty, a VT100 parser and a grid of text that scrolls, running `/system/bin/sh`
 - [ ] **Bluetooth LE**: a scanner that also reads a device's values. Java only, and calls back, so
       it takes classes from `tools/mkdex.c`, as track did. Only on the phone, not in Waydroid.
 - [ ] **NFC**: reads and writes tags. As Bluetooth LE, but much smaller; needs the phone and some tags.
 - [ ] **Weather**, with a widget: https, the location and the widget together. Would add to
       `capk_http_get` (POST, keep-alive), and fetching in the background at set times.
+- [ ] **PDFs read out**: for a screen reader a page of a PDF in `read` is a picture. `PdfRenderer` gives
+      its text on newer Android, as `read` uses to search.
 - [ ] **More text**: color emoji (notes would gain most), shaping (Arabic, Indic), CFF outlines (CJK)
 
 Perhaps, for fun: a live wallpaper, an on-screen keyboard. Not planned: Vulkan (GLES 3 is enough for
 these apps), and more games or sensor apps, which would mostly repeat what is there.
 
 ## Features
+- [x] **Screen readers**: TalkBack finds and works every app's buttons, texts, lists, sliders and text
+      fields. The runtime notes what is drawn; `capk_access` names the rest (`runtime/access.c`).
 - [x] **Assets**: pack `apps/NAME/assets/` into the APK; `capk_asset()` reads one.
 - [x] **Saving state**: `capk_save()` / `capk_load()` for files in `internalDataPath`, and
       `capk_keep()` for a struct kept across a restart (`onSaveInstanceState` and the

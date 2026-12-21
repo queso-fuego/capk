@@ -297,6 +297,7 @@ void app_draw(capk_app *a, capk_canvas *c)
 
     track();
     draw_note(c, a, p, L.note);
+    if (note < 0) capk_access(c, L.note, CAPK_TEXT, "No note is heard");
     draw_meter(c, a, p, L.meter);
     char line[32];
 
@@ -308,6 +309,7 @@ void app_draw(capk_app *a, capk_canvas *c)
     } else {
         capk_text(c, L.info.x, L.info.y, s, p->dim, "-50");
         capk_text_right(c, L.info, s, p->dim, "+50");
+        capk_access(c, L.info, CAPK_TEXT, "From 50 cents flat to 50 cents sharp");
     }
 
     float f = (now.db + 60) / 60;                       /* -60 to 0 dBFS */

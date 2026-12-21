@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <android/keycodes.h>
 #include <android/looper.h>
+#include <jni.h>
 typedef struct AInputEvent AInputEvent;
 typedef struct AInputQueue AInputQueue;
 enum { AINPUT_EVENT_TYPE_KEY = 1, AINPUT_EVENT_TYPE_MOTION = 2 };
@@ -12,7 +13,8 @@ enum { AMOTION_EVENT_ACTION_MASK = 0xff, AMOTION_EVENT_ACTION_POINTER_INDEX_MASK
        AMOTION_EVENT_ACTION_DOWN = 0, AMOTION_EVENT_ACTION_UP = 1, AMOTION_EVENT_ACTION_MOVE = 2,
        AMOTION_EVENT_ACTION_CANCEL = 3, AMOTION_EVENT_ACTION_OUTSIDE = 4,
        AMOTION_EVENT_ACTION_POINTER_DOWN = 5, AMOTION_EVENT_ACTION_POINTER_UP = 6,
-       AMOTION_EVENT_ACTION_HOVER_MOVE = 7, AMOTION_EVENT_ACTION_SCROLL = 8 };
+       AMOTION_EVENT_ACTION_HOVER_MOVE = 7, AMOTION_EVENT_ACTION_SCROLL = 8,
+       AMOTION_EVENT_ACTION_HOVER_ENTER = 9, AMOTION_EVENT_ACTION_HOVER_EXIT = 10 };
 #define AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT 8
 /* AMotionEvent_getAxisValue: a mouse wheel (ACTION_SCROLL) gives VSCROLL, +1 a notch away
    from the user */
@@ -26,6 +28,9 @@ enum { AINPUT_SOURCE_KEYBOARD = 0x101, AINPUT_SOURCE_TOUCHSCREEN = 0x1002,
 int32_t AInputEvent_getType(const AInputEvent *e);
 int32_t AInputEvent_getDeviceId(const AInputEvent *e);
 int32_t AInputEvent_getSource(const AInputEvent *e);
+/* the event of a Java MotionEvent, for AInputEvent_release (both API 31) */
+const AInputEvent *AMotionEvent_fromJava(JNIEnv *env, jobject event);
+void AInputEvent_release(const AInputEvent *e);
 int32_t AKeyEvent_getAction(const AInputEvent *e);
 int32_t AKeyEvent_getKeyCode(const AInputEvent *e);
 int32_t AKeyEvent_getRepeatCount(const AInputEvent *e);
