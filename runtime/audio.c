@@ -1,6 +1,6 @@
 /* capk audio: an AAudio output stream (capk_audio_start) and an input stream
  * (capk_audio_record), each of interleaved floats, running while the activity is resumed; the
- * output also in the background, if capk_media says so.
+ * output also in the background, if capk_media says so, and the input if capk_record_background does.
  * AAudio runs the callbacks on its own thread. After a device change (headphones unplugged,
  * say) the error callback asks the main thread, through a pipe on its ALooper, to close and
  * reopen the stream: a stream must not be closed from its own callback. */
@@ -32,7 +32,7 @@ static line out = { .name = "audio", .direction = AAUDIO_DIRECTION_OUTPUT };
 static line in = { .name = "record", .direction = AAUDIO_DIRECTION_INPUT };
 static capk_app *app;
 static int resumed;
-static int relaxed;                 /* capk_audio_relaxed: output without low latency */
+static int relaxed;                 /* capk_audio_relaxed: without low latency */
 static int reopen_pipe[2] = {-1, -1};
 
 static aaudio_data_callback_result_t on_data(AAudioStream *s, void *user, void *data,
@@ -81,8 +81,8 @@ static aaudio_result_t try_open(line *l, int channels, aaudio_input_preset_t pre
     AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_FLOAT);
     AAudioStreamBuilder_setChannelCount(b, channels);
     AAudioStreamBuilder_setSharingMode(b, AAUDIO_SHARING_MODE_SHARED);
-    AAudioStreamBuilder_setPerformanceMode(b, relaxed && l == &out ? AAUDIO_PERFORMANCE_MODE_NONE
-                                                                   : AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+    AAudioStreamBuilder_setPerformanceMode(b, relaxed ? AAUDIO_PERFORMANCE_MODE_NONE
+                                                       : AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
     if (l->direction == AAUDIO_DIRECTION_OUTPUT) {
         AAudioStreamBuilder_setUsage(b, AAUDIO_USAGE_MEDIA);
         AAudioStreamBuilder_setContentType(b, AAUDIO_CONTENT_TYPE_MUSIC);
@@ -101,9 +101,10 @@ static int open_stream(line *l, int channels)
 {
     /* recording: VOICE_PERFORMANCE is the input meant for live performance, with low
        latency; a device that lacks it gets the default input */
-    aaudio_result_t r = try_open(l, channels, l->direction == AAUDIO_DIRECTION_INPUT
-                                                  ? AAUDIO_INPUT_PRESET_VOICE_PERFORMANCE : 0);
-    if (r != AAUDIO_OK && l->direction == AAUDIO_DIRECTION_INPUT) {
+    int live = l->direction == AAUDIO_DIRECTION_INPUT && !relaxed;
+    aaudio_result_t r = try_open(l, channels, live ? AAUDIO_INPUT_PRESET_VOICE_PERFORMANCE
+                                : l->direction == AAUDIO_DIRECTION_INPUT ? AAUDIO_INPUT_PRESET_GENERIC : 0);
+    if (r != AAUDIO_OK && live) {
         LOGI("record: no VOICE_PERFORMANCE input (%s), the default instead",
              AAudio_convertResultToText(r));
         r = try_open(l, channels, 0);
@@ -137,7 +138,7 @@ static int open_stream(line *l, int channels)
 static void apply(line *l)
 {
     if (!l->stream) return;
-    int run = l->wanted && (resumed || (capk__background && l == &out));
+    int run = l->wanted && (resumed || (l == &out ? capk__background : capk__recording));
     aaudio_stream_state_t st = AAudioStream_getState(l->stream);
     if (run && (st == AAUDIO_STREAM_STATE_STARTING || st == AAUDIO_STREAM_STATE_STARTED)) return;
     if (!run && st == AAUDIO_STREAM_STATE_STARTED)

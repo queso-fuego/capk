@@ -791,7 +791,7 @@ static void test_rotation(void)
     static const char *const apps[] = { "hello", "bounce", "paint", "tilt", "keys", "pad",
                                          "fetch", "devinfo", "timer", "calc", "snake", "tuner",
                                          "view", "camera", "fonts", "gltests", "notes",
-                                         "read", "share", "scan", "music", "video", "compass", "track", "noise", "maze" };
+                                         "read", "share", "scan", "music", "video", "compass", "track", "noise", "maze", "recorder" };
     char *was = out(NULL, "shell wm user-rotation");               /* "lock 0" or "free" */
     was[strcspn(was, "\r\n")] = 0;
     sh("shell wm user-rotation lock 0");
@@ -2352,6 +2352,75 @@ static void test_track(void)
     finish();
 }
 
+/* recorder: a memo that goes on while the app is left, and is held for a while; what it says of it is in
+   the file. Then one that is cut short by the end of the app, which the next start saves. Both are
+   deleted: the owner's own stay. What the room sounds like does not matter. */
+static void test_recorder(void)
+{
+#define MEMOS "/storage/emulated/0/Recordings/capk"
+    screen s;
+    char v[64], w[64];
+    if (start("recorder", &s)) return;
+    sh("shell pm grant org.capk.recorder android.permission.RECORD_AUDIO");
+    sh("shell pm grant org.capk.recorder android.permission.POST_NOTIFICATIONS");
+    char *before = out(NULL, "shell 'ls " MEMOS "'");
+    NEED(press("RECORD") && wait_log("recorder: recording", 3000), "RECORD does not");
+    msleep(1500);
+    sh("shell input keyevent HOME");
+    msleep(2000);
+    char *d = out(NULL, "shell dumpsys activity services org.capk.recorder");
+    CHECK(strstr(d, "capk.Record") && strstr(d, "isForeground=true"), "no service keeps it going");
+    free(d);
+    launch();
+    msleep(500);
+    NEED(press("HOLD") && wait_log("recorder: on hold, ", 3000) && log_value("recorder: on hold, ", " ", v, sizeof v), "HOLD does not");
+    CHECK(atoi(v) > 3500, "left, it did not go on: %s ms", v);
+    msleep(1500);
+    NEED(press("GO ON") && wait_log("recorder: goes on, ", 3000) && log_value("recorder: goes on, ", " ", w, sizeof w), "GO ON does not");
+    CHECK(atoi(w) - atoi(v) < 300, "on hold, it went on from %s to %s ms", v, w);
+    NEED(press("DONE") && wait_log("recorder: opened, ", 5000) && log_value("recorder: recorded ", " ", v, sizeof v)
+         && log_value("recorder: opened, ", " ", w, sizeof w), "DONE does not");
+    CHECK(abs(atoi(v) - atoi(w)) < 120, "%s ms were recorded, and the file has %s", v, w);
+    CHECK(wait_log("recorder: looked through it, ", 5000) && log_value("recorder: looked through it, ", " ", v, sizeof v)
+          && atoi(v) >= 236, "the waveform is not all there");
+    d = out(NULL, "shell dumpsys activity services org.capk.recorder");
+    CHECK(!strstr(d, "capk.Record"), "its service goes on");
+    free(d);
+    NEED(press("PLAY") && wait_log("recorder: plays at 0 ms", 3000), "PLAY does not");
+    CHECK(wait_log("recorder: played to the end", atoi(w) + 3000), "it does not play to the end");
+    NEED(press("RENAME"), "no RENAME");
+    msleep(800);
+    sh("shell input text capk-memo");
+    NEED(press("SAVE") && wait_log("recorder: renamed to capk-memo.m4a", 3000), "RENAME does not");
+    CHECK(sheet_opens(), "SHARE does not open the share sheet");
+    restart(&s);
+    NEED(button(&s, "MEMOS", &(box){0}), "the open memo is not kept");
+    NEED(press("DELETE") && press("REALLY?") && wait_log("recorder: deleted", 3000), "DELETE does not");
+
+    /* cut short: BACK closes the app and it goes on, then the process ends */
+    sh("logcat -c");
+    NEED(press("RECORD") && wait_log("recorder: recording", 3000), "RECORD does not, the second time");
+    msleep(1000);
+    sh("shell input keyevent BACK");
+    msleep(2000);
+    CHECK(log_has("onDestroy") || log_has("onStop"), "BACK does not leave");
+    sh("shell am force-stop org.capk.recorder");
+    launch();
+    NEED(wait_log("recorder: saved late: ", 5000), "what was cut short is not saved");
+    msleep(1500);
+    list(&s);
+    tap(s.w / 2, s.top + dp(&s, 8 + 44 + 8 + 32));              /* the first row: the newest */
+    NEED(wait_log("recorder: opened, ", 3000) && log_value("recorder: opened, ", " ", v, sizeof v), "it is not in the list");
+    CHECK(atoi(v) > 2300, "only %s ms of it are there", v);
+    NEED(press("DELETE") && press("REALLY?") && wait_log("recorder: deleted", 3000), "DELETE does not, the second time");
+    d = out(NULL, "shell 'ls " MEMOS "; run-as org.capk.recorder ls files | grep aac'");
+    CHECK(!strcmp(d, before), "other files than before: %.200s", d);
+    free(d);
+    free(before);
+    check_theme(&s, dp(&s, 3), s.h / 2);
+    finish();
+}
+
 /* a phone has the sensors, Waydroid none: what they say here is not known, only what it can be. How it
    is worked out from a known attitude is the host test's (compass_test.c). */
 static void test_compass(void)
@@ -2968,7 +3037,7 @@ int main(int argc, char **argv)
         { "camera", test_camera }, { "fonts", test_fonts }, { "gltests", test_gltests },
         { "notes", test_notes }, { "widget", test_widget }, { "sheet", test_sheet }, { "read", test_read }, { "share", test_share },
         { "scan", test_scan }, { "music", test_music }, { "video", test_video },
-        { "compass", test_compass }, { "track", test_track }, { "noise", test_noise },
+        { "compass", test_compass }, { "track", test_track }, { "noise", test_noise }, { "recorder", test_recorder },
         { "maze", test_maze },
         { "sound", test_sound }, { "rotation", test_rotation },
     };

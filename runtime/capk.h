@@ -393,7 +393,9 @@ int  capk_audio_start(capk_app *a, int channels, capk_audio_fill *fill, void *us
 void capk_audio_stop(capk_app *a);
 /* For sound that nobody waits for, such as a song's: called with 1 before capk_audio_start, the
    stream is opened without low latency, with a delay of some 150 ms. fill() is then called far
-   less often, for more frames at a time, and the processor can sleep in between. */
+   less often, for more frames at a time, and the processor can sleep in between. The same goes for
+   capk_audio_record, which then uses the phone's usual input for recordings, not the one for live music:
+   that evens out how loud a voice is. */
 void capk_audio_relaxed(int on);
 /* how long it takes until what fill() wrote last is heard, in ms; 0: not known (yet) */
 int  capk_audio_latency(void);
@@ -407,6 +409,16 @@ int  capk_audio_latency(void);
 typedef void capk_audio_take(void *user, const float *in, int frames, int channels, int rate);
 int  capk_audio_record(capk_app *a, int channels, capk_audio_take *take, void *user);
 void capk_audio_record_stop(capk_app *a);
+/* The microphone too is on only while the activity is resumed, but for this: it goes on in the background,
+   with the screen off, and after Back closed the activity, as long as the notification n is shown. Call it
+   again to change that, and with NULL when the recording is over. Start it while the app is on the screen,
+   after capk_audio_record: 0, or -1 if Android says no.
+   Needs RECORD := 1 in the app's Makefile, which adds the class capk.Record to the APK (tools/mkdex.c), and
+   in the manifest the permissions RECORD_AUDIO, FOREGROUND_SERVICE, FOREGROUND_SERVICE_MICROPHONE and
+   WAKE_LOCK (android.permission.*), android:hasCode="true" and, inside <application>,
+   <service android:name="capk.Record" android:exported="false" android:foregroundServiceType="microphone"/>. */
+typedef struct capk_notice capk_notice;                   /* below */
+int  capk_record_background(capk_app *a, const capk_notice *n);
 
 /* compressed sound (runtime/decode.c), read with Android's codecs: MP3, FLAC, Ogg Vorbis and
    Opus, AAC (M4A), WAV and whatever else the device decodes. It comes as floats, interleaved,
@@ -430,6 +442,20 @@ int  capk_decode_read(capk_decoder *d, float *out, int frames);
 int  capk_decode_seek(capk_decoder *d, int64_t ms);
 const capk_decode_info *capk_decode_about(const capk_decoder *d);
 void capk_decode_close(capk_decoder *d);              /* NULL is fine */
+
+/* sound written (runtime/encode.c, m4a.c), as AAC with 1 or 2 channels. capk_encode_open writes to fd, which it
+   takes over, a stream that can be played at any time up to what was written last (an .aac file): a
+   recording that is cut short is not lost. rate is what capk_audio_record returned, or another usual one;
+   for a voice 64 to 96 kbps are plenty. NULL if that cannot be. capk_encode_write takes interleaved floats,
+   capk_encode_close writes the rest: both 0, or -1 if something could not be written.
+   capk_encode_m4a puts such a stream, from, into to, an M4A file, which can be sought in, and which more
+   apps play. Both are closed. As with decoding, all of it takes a
+   while: call it on a thread of the app's own, never from take(). */
+typedef struct capk_encoder capk_encoder;
+capk_encoder *capk_encode_open(int fd, int rate, int channels, int kbps);
+int  capk_encode_write(capk_encoder *e, const float *in, int frames);
+int  capk_encode_close(capk_encoder *e);
+int  capk_encode_m4a(int from, int to);
 /* Ask the phone's other players to pause (on 1), as a player does when it starts; 0 when it
    stops. 0, or -1 if Android says no, as it does during a call. (runtime/jni.c) */
 int  capk_audio_focus(capk_app *a, int on);
@@ -497,7 +523,6 @@ typedef struct {
     float altitude;          /* m above the sea; before Android 14 above the ellipsoid, up to 100 m off that */
     float speed, bearing;    /* m/s; degrees from true north, clockwise, of the way it moves */
 } capk_place;
-typedef struct capk_notice capk_notice;                   /* below */
 typedef void capk_location_fn(capk_app *a, const capk_place *p);
 int  capk_location_start(capk_app *a, int period_ms, capk_location_fn *fn);
 void capk_location_stop(capk_app *a);
@@ -778,6 +803,8 @@ typedef struct { capk_canvas c; const capk__tap *tap; int ntaps; } capk__widget_
 typedef int capk__widget_draw(capk_app *a, float w, float h, int dpi, int dark, capk__widget_page *p);
 int  capk__widget_show(capk_app *a, capk__widget_draw *draw);    /* how many widgets, or -1 */
 int  capk__widget_tapped(void *env, void *intent, int *what);    /* 1 a tap, 0 draw it, -1 neither */
+extern int capk__recording;                               /* set by jni.c: capk_record_background */
+void capk__record_service(void *env, void *service);      /* from record.c */
 extern int capk__background;                              /* set by jni.c: capk_media keeps the sound going */
 void capk__media_event(int what, int64_t arg);            /* from play.c, these four */
 void capk__media_focus(int change);

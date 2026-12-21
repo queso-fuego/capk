@@ -13,7 +13,7 @@
  *             RSA PKCS#1 v1.5 signature over signed-data verified, cert key == signer key
  *   manifest  binary XML decoded: package, NativeActivity, lib_name=main, MAIN; hasCode=false,
  *             or with a classes.dex true, and its receivers capk.Wake and capk.Widget,
- *             services capk.Play and capk.Follow and provider capk.Share declared, the last
+ *             services capk.Play, capk.Follow and capk.Record and provider capk.Share declared, the last
  *             closed to other apps but for the files they are given
  *   dex       classes.dex, if there is one: header, size and checksum, only capk's classes in
  *             it, their native methods exported by each libmain.so
@@ -454,7 +454,7 @@ static int check_dex(P b, size_t n)
     static const struct { const char *type, *tag, *name; } known[] = {
         { "Lcapk/Wake;", "receiver", "capk.Wake" }, { "Lcapk/Play;", "service", "capk.Play" },
         { "Lcapk/Widget;", "receiver", "capk.Widget" }, { "Lcapk/Follow;", "service", "capk.Follow" },
-        { "Lcapk/Share;", "provider", "capk.Share" }, { "Lcapk/Keys;", NULL, NULL }, { "Lcapk/Noisy;", NULL, NULL },
+        { "Lcapk/Record;", "service", "capk.Record" }, { "Lcapk/Share;", "provider", "capk.Share" }, { "Lcapk/Keys;", NULL, NULL }, { "Lcapk/Noisy;", NULL, NULL },
         { "Lcapk/Place;", NULL, NULL }, { "Lcapk/Sky;", NULL, NULL } };
     enum { KNOWN = sizeof known / sizeof *known };
     int has[KNOWN] = { 0 };
@@ -495,8 +495,8 @@ static int check_dex(P b, size_t n)
                                known[k].name, has[k] ? "is in classes.dex, but not in the manifest"
                                                      : "is in the manifest, but not in classes.dex");
     static const struct { const char *name, *type; uint32_t value; } services[] = {
-        { "capk.Play", "mediaPlayback", 2 }, { "capk.Follow", "location", 8 } };
-    for (int i = 0; i < 2; i++) {
+        { "capk.Play", "mediaPlayback", 2 }, { "capk.Follow", "location", 8 }, { "capk.Record", "microphone", 128 } };
+    for (int i = 0; i < 3; i++) {
         const elem *e = findel("service", "name", services[i].name);
         const attr *type = e ? getattr(e, "foregroundServiceType") : NULL;
         NEED(!e || (type && type->has_int && type->int_ == services[i].value), "%s: foregroundServiceType is not %s",

@@ -2,9 +2,9 @@
  * mkdex: write the classes.dex of an app that Android itself must call: one that an alarm can
  * start (WAKE := 1), that plays on in the background (PLAY := 1), that has a home screen widget
  * (WIDGET := 1), that asks where the phone is (LOCATION := 1), or that gives other apps files
- * (SHARE := 1).
+ * (SHARE := 1), or that records on in the background (RECORD := 1).
  *
- *   mkdex classes.dex wake|play|widget|location|share ...
+ *   mkdex classes.dex wake|play|widget|location|share|record ...
  *
  * Android loads an app's native code by itself only for a NativeActivity, and tells a service,
  * a receiver, a provider or a listener things only through a class of the app's own. So this writes the
@@ -19,7 +19,7 @@
  *   }
  *
  * onReceive is Java_capk_Wake_onReceive in runtime/wake.c; those of the others are in runtime/play.c,
- * widget.c, location.c and share.c.
+ * widget.c, location.c, share.c and record.c.
  * Format: https://source.android.com/docs/core/runtime/dex-format (version 035).
  */
 #define TOOL "mkdex"
@@ -66,6 +66,9 @@ static const class classes[] = {
       { { "onSatelliteStatusChanged", "(Landroid/location/GnssStatus;)V" } } },
     /* the service that keeps that going */
     { "location", "Lcapk/Follow;", "Landroid/app/Service;", NULL,
+      { { "onBind", "(" INTENT ")Landroid/os/IBinder;" }, { "onStartCommand", "(" INTENT "II)I" } } },
+    /* the service that keeps a recording going */
+    { "record", "Lcapk/Record;", "Landroid/app/Service;", NULL,
       { { "onBind", "(" INTENT ")Landroid/os/IBinder;" }, { "onStartCommand", "(" INTENT "II)I" } } },
     /* other apps read a shared file through this one; insert, delete and update have to be there */
     { "share", "Lcapk/Share;", "Landroid/content/ContentProvider;", NULL,
@@ -318,7 +321,7 @@ int main(int argc, char **argv)
             if (!strcmp(classes[k].option, argv[i])) chosen[nchosen++] = &classes[k];
         if (nchosen == had) argc = 0;
     }
-    if (argc < 3) { fprintf(stderr, "usage: mkdex classes.dex wake|play|widget|location|share ...\n"); return 2; }
+    if (argc < 3) { fprintf(stderr, "usage: mkdex classes.dex wake|play|widget|location|share|record ...\n"); return 2; }
     fill_tables();
 
     /* the header and the tables come first; the data they point to follows them */

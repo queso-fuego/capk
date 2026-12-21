@@ -25,6 +25,7 @@ AImage_getTimestamp
 AImage_getWidth
 AMediaCodec_configure
 AMediaCodec_createDecoderByType
+AMediaCodec_createEncoderByType
 AMediaCodec_delete
 AMediaCodec_dequeueInputBuffer
 AMediaCodec_dequeueOutputBuffer

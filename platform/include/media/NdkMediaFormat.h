@@ -15,6 +15,7 @@
 #define AMEDIAFORMAT_KEY_SAMPLE_RATE   "sample-rate"
 #define AMEDIAFORMAT_KEY_CHANNEL_COUNT "channel-count"
 #define AMEDIAFORMAT_KEY_PCM_ENCODING  "pcm-encoding"
+#define AMEDIAFORMAT_KEY_AAC_PROFILE   "aac-profile"
 #define AMEDIAFORMAT_KEY_MAX_INPUT_SIZE "max-input-size"
 /* a video's: a pixel is SAR_WIDTH wide and SAR_HEIGHT high; ROTATION: clockwise, in degrees */
 #define AMEDIAFORMAT_KEY_WIDTH         "width"

@@ -19,7 +19,8 @@ typedef struct AMediaCodecBufferInfo {
     uint32_t flags;
 } AMediaCodecBufferInfo;
 enum {
-    AMEDIACODEC_BUFFER_FLAG_CODEC_CONFIG = 2, AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM = 4,
+    AMEDIACODEC_BUFFER_FLAG_KEY_FRAME = 1, AMEDIACODEC_BUFFER_FLAG_CODEC_CONFIG = 2,
+    AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM = 4,
     AMEDIACODEC_CONFIGURE_FLAG_ENCODE = 1,
     /* what dequeueOutputBuffer returns besides an index */
     AMEDIACODEC_INFO_TRY_AGAIN_LATER = -1, AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED = -2,
@@ -27,6 +28,7 @@ enum {
 };
 
 AMediaCodec   *AMediaCodec_createDecoderByType(const char *mime_type);
+AMediaCodec   *AMediaCodec_createEncoderByType(const char *mime_type);
 media_status_t AMediaCodec_delete(AMediaCodec *codec);
 media_status_t AMediaCodec_configure(AMediaCodec *codec, const AMediaFormat *format, ANativeWindow *surface,
                                      AMediaCrypto *crypto, uint32_t flags);

@@ -3,8 +3,9 @@
 Ideas for capk, roughly in order of usefulness. Each new feature should get a small example app.
 
 ## Next
-- [ ] **A recorder**: voice memos first, then video in camera. capk decodes compressed media but
-      does not encode it: `AMediaCodec` as an encoder, and `AMediaMuxer`, both in the NDK.
+- [ ] **Video in camera**, the second half of the recorder: `AMediaCodec` encodes from a surface that the
+      camera draws into, `runtime/encode.c` has the sound, and `runtime/m4a.c` would get a second track.
+      `AMediaMuxer` is slow for long recordings, and its file is lost if the app ends.
 - [ ] **Accessibility**: the apps are drawn on a canvas, so TalkBack sees none of their buttons or
       text. `capk_button` knows each button's box and label, so many apps might need few changes.
       Probably a class from `tools/mkdex.c` (`AccessibilityNodeProvider`).
@@ -108,6 +109,10 @@ these apps), and more games or sensor apps, which would mostly repeat what is th
       a full path. The system's file picker would need Java to get its answer back
       (`onActivityResult`), so view draws its own browser.
 
+- [x] **A recorder** of voice memos, which records on in the background: `capk_encode_...` makes AAC of the
+      microphone's sound, `capk_encode_m4a` an M4A file, and `capk_record_background` is a foreground
+      service from `tools/mkdex.c` (`RECORD := 1`), which shares its code with the location's.
+      Not done: playing with the screen off, cutting a memo, a hold when a call comes.
 - [x] **The share sheet**, both ways: `capk_share_text` and `capk_share_file` send, `capk_opened_text`
       and `capk_opened_file` take what other apps send. A private file goes through `capk.Share`, a
       `ContentProvider` from `tools/mkdex.c` (`SHARE := 1`), and `capk_image_save` makes a PNG. notes,

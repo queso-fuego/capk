@@ -1319,13 +1319,86 @@ void capk__media_stop(int unless_playing)
     capk_media_stop(media.app);
 }
 
+/* ------------------------------------------------------------------ on in the background */
+
+/* What the app does goes on without its activity as long as a foreground service of its own runs, which
+   shows a notification. The classes are from tools/mkdex.c; all of it is on the main thread. The caller
+   looks at the permission first: without it Android would not let the service into the foreground, and
+   would end the app. */
+typedef struct {
+    const char *service, *tag;          /* its class, and what the log and the wake lock call it */
+    int id, type;                       /* the notification's, as PLAY_NOTE; FOREGROUND_SERVICE_TYPE_... */
+    int want;                           /* the app wants it */
+    int asked;                          /* for the service, which is not there yet */
+    jobject object, note, lock;         /* global references */
+} behind;
+static behind follow = { .service = "capk.Follow", .tag = "location", .id = 0x6b71, .type = 8 };
+static behind record = { .service = "capk.Record", .tag = "record", .id = 0x6b72, .type = 128 };
+
+static void behind_over(jrun *r, behind *b)
+{
+    end_service(r, &b->object);
+    drop(r->env, &b->note);
+}
+
+/* with the notification n, or another one now, or (NULL) no longer: 0 or -1 */
+static int go_on(behind *b, capk_app *a, const capk_notice *n)
+{
+    if (!n && !b->want) return 0;
+    jobject ctx;
+    JNIEnv *env = begin_ctx(a, &ctx);
+    if (!env) return -1;
+    jrun r = run(env);
+    int ok = 1, was = b->want;
+    if (n) {
+        jobject note = keep(&r, notice(&r, ctx, n));
+        if ((ok = note != NULL)) { drop(env, &b->note); b->note = note; }
+        if (ok && b->object) {
+            jcall(&r, service(&r, ctx, "notification"), "notify", "(ILandroid/app/Notification;)V", (jint)b->id, note);
+        } else if (ok && !b->asked) {
+            b->asked = ok = start_service(&r, ctx, b->service);
+        }
+        b->want = ok || was;
+    } else {
+        b->want = 0;
+        if (b->object) behind_over(&r, b);              /* else it stops when it comes */
+    }
+    r = run(env);
+    char tag[32];
+    snprintf(tag, sizeof tag, "capk:%s", b->tag);
+    stay_awake(&r, ctx, &b->lock, b->want, tag);
+    end(env);
+    if (was != b->want) LOGI("%s: %s", b->tag, b->want ? "also in the background" : "only on the screen");
+    return ok ? 0 : -1;
+}
+
+/* the service has started: it goes into the foreground */
+static void service_came(behind *b, void *jnienv, void *service_object)
+{
+    JNIEnv *env = jnienv;
+    jrun r = run(env);
+    if (!b->object) b->object = J(NewGlobalRef, service_object);
+    b->asked = 0;
+    if (!b->note) return;                               /* a second start of one that is over */
+    jcall(&r, b->object, "startForeground", "(ILandroid/app/Notification;I)V", (jint)b->id, b->note, (jint)b->type);
+    if (!b->want) { r = run(env); behind_over(&r, b); } /* it was over before this came */
+}
+
+int capk_record_background(capk_app *a, const capk_notice *n)
+{
+    if (n && !capk_permission(a, "android.permission.RECORD_AUDIO", 0)) return -1;
+    int r = go_on(&record, a, n);
+    capk__recording = record.want;
+    return r;
+}
+
+void capk__record_service(void *jnienv, void *service_object) { service_came(&record, jnienv, service_object); }
+
 /* ------------------------------------------------------------------ where the phone is */
 
 /* Three more classes of tools/mkdex.c, by way of runtime/location.c: capk.Place, which hears from the
    GPS; capk.Sky, which hears of its satellites; and capk.Follow, the foreground service without which
    Android tells a place only to an app on the screen. All of it is on the main thread. */
-#define FOLLOW_SERVICE "capk.Follow"
-#define FOLLOW_NOTE 0x6b71              /* as PLAY_NOTE */
 #define FINE "android.permission.ACCESS_FINE_LOCATION"
 
 static struct {
@@ -1334,15 +1407,12 @@ static struct {
     int period, resumed;
     jobject place, sky;                 /* global references, while the GPS is on for this app */
     int on, seen, used;                 /* as capk_location_status tells them */
-    int behind;                         /* capk_location_background wants it */
-    int asked;                          /* for the service, which is not there yet */
-    jobject service, note, lock;        /* global too */
 } here;
 
 /* the GPS on, or off, as it is wanted now */
 static void location_apply(void)
 {
-    int want = here.fn && (here.resumed || here.behind);
+    int want = here.fn && (here.resumed || follow.want);
     if (want == (here.place != NULL) || (want && !capk_permission(here.app, FINE, 0))) return;
     jobject ctx;
     JNIEnv *env = begin_ctx(here.app, &ctx);
@@ -1410,54 +1480,16 @@ int capk_location_status(int *seen, int *used)
     return !here.place ? -1 : here.on;
 }
 
-static void follow_over(jrun *r)
-{
-    end_service(r, &here.service);
-    drop(r->env, &here.note);
-}
-
 int capk_location_background(capk_app *a, const capk_notice *n)
 {
-    if (!n && !here.behind) return 0;
-    /* without the permission Android would not let the service into the foreground, and end the app */
+    if (!n && !follow.want) return 0;
     if (n && (!here.fn || !capk_permission(a, FINE, 0))) return -1;
-    jobject ctx;
-    JNIEnv *env = begin_ctx(a, &ctx);
-    if (!env) return -1;
-    jrun r = run(env);
-    int ok = 1, was = here.behind;
-    if (n) {
-        jobject note = keep(&r, notice(&r, ctx, n));
-        if ((ok = note != NULL)) { drop(env, &here.note); here.note = note; }
-        if (ok && here.service) {
-            jcall(&r, service(&r, ctx, "notification"), "notify", "(ILandroid/app/Notification;)V", (jint)FOLLOW_NOTE, note);
-        } else if (ok && !here.asked) {
-            here.asked = ok = start_service(&r, ctx, FOLLOW_SERVICE);
-        }
-        here.behind = ok || was;
-    } else {
-        here.behind = 0;
-        if (here.service) follow_over(&r);              /* else it stops when it comes */
-    }
-    r = run(env);
-    stay_awake(&r, ctx, &here.lock, here.behind, "capk:location");
-    end(env);
-    if (was != here.behind) LOGI("location: %s", here.behind ? "also in the background" : "only on the screen");
+    int r = go_on(&follow, a, n);
     location_apply();
-    return ok ? 0 : -1;
+    return r;
 }
 
-void capk__location_service(void *jnienv, void *service_object)
-{
-    JNIEnv *env = jnienv;
-    jrun r = run(env);
-    if (!here.service) here.service = J(NewGlobalRef, service_object);
-    here.asked = 0;
-    if (!here.note) return;                             /* a second start of one that is over */
-    jcall(&r, here.service, "startForeground", "(ILandroid/app/Notification;I)V", (jint)FOLLOW_NOTE, here.note,
-          (jint)8);                                     /* FOREGROUND_SERVICE_TYPE_LOCATION */
-    if (!here.behind) { r = run(env); follow_over(&r); }        /* it was over before this came */
-}
+void capk__location_service(void *jnienv, void *service_object) { service_came(&follow, jnienv, service_object); }
 
 void capk__location_place(void *jnienv, void *location)
 {

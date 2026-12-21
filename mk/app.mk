@@ -17,14 +17,16 @@ $(foreach g,$(goals),$(if $(before),$(eval $(g): | $(before)))$(eval before := $
 # WIDGET := 1: it has a home screen widget (capk_widget in capk.h), with a class and the three
 # resources below. The manifest names @xml/widget_info: the app's widget.xml, or mk/widget.xml.
 # LOCATION := 1: it asks where the phone is (capk_location_start in capk.h), with three classes.
+# RECORD := 1: it records on in the background (capk_record_background in capk.h), with one class.
 # SHARE := 1: it gives other apps files (capk_share_file in capk.h), with one class.
 WAKE     ?=
 PLAY     ?=
 WIDGET   ?=
 LOCATION ?=
 SHARE    ?=
+RECORD   ?=
 CLASSES  := $(if $(WAKE),wake) $(if $(PLAY),play) $(if $(WIDGET),widget) $(if $(LOCATION),location) \
-            $(if $(SHARE),share)
+            $(if $(SHARE),share) $(if $(RECORD),record)
 DEX      := $(if $(strip $(CLASSES)),$(OUT)/classes.dex)
 RUNTIME  += $(CLASSES:%=%.c)
 vpath %.c $(sort $(dir $(SRCS)))

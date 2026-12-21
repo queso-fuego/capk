@@ -58,7 +58,7 @@ CHECK := $(B)/checkapk
 HAVE_CLANG := $(shell command -v clang)
 HAVE_GCC   := $(shell command -v gcc)
 
-check: kat gfx font edit files net share decode music video scan png tuner compass track noise maze epub read platform runtime $(APPS:%=app-%) tamper keygen
+check: kat gfx font edit files net share decode m4a music video scan png tuner compass track noise recorder maze epub read platform runtime $(APPS:%=app-%) tamper keygen
 	@echo "all tests passed"
 
 keygen: $(CHECK) | shared
@@ -172,6 +172,18 @@ $(B)/decode_test: decode_test.c check.h $(addprefix $(TOP)/runtime/,decode.c cod
 decode: $(B)/decode_test
 	@$<
 
+# the sound of the M4A files, decoded, is that of the streams, and a player finds its way in them
+$(B)/m4a_test: m4a_test.c check.h $(TOP)/runtime/m4a.c $(TOP)/runtime/capk.h | $(B)
+	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -o $@ $(filter %.c,$^)
+m4a: $(B)/m4a_test
+	@rm -rf $(B)/m4a && mkdir -p $(B)/m4a && $< $(B)/m4a
+	@if command -v ffmpeg >/dev/null; then set -e; cd $(B)/m4a; for k in "48000 1" "44100 2" "16000 1"; do set -- $$k; \
+	  ffmpeg -v error -y -f lavfi -i "sine=440:r=$$1:d=9" -ac $$2 -c:a aac -b:a 96k s.aac; ../m4a_test s.aac s.m4a; \
+	  for x in aac m4a; do ffmpeg -v error -xerror -i s.$$x -f s16le -y $$x.raw; done; cmp aac.raw m4a.raw; \
+	  ffprobe -v error -show_entries stream=sample_rate,channels -of csv=p=0 s.m4a | grep -qx "$$1,$$2"; done; \
+	  echo "ok   m4a: ffmpeg decodes the same from the files as from the streams"; \
+	else echo "skip m4a: no ffmpeg"; fi
+
 MUSIC := $(TOP)/apps/music
 MUSIC_SRCS := $(addprefix $(MUSIC)/,tags.c library.c player.c spectrum.c) $(addprefix $(TOP)/runtime/,walk.c gfx.c)
 MUSIC_DEPS := music_test.c check.h $(wildcard $(MUSIC)/*.[ch]) $(MUSIC_SRCS) $(TOP)/runtime/capk.h
@@ -231,6 +243,18 @@ $(B)/track_test: track_test.c check.h phone.h $(wildcard $(TRACK)/*.[ch]) $(TRAC
 track: $(B)/track_test
 	@rm -rf $(B)/track && mkdir -p $(B)/track
 	@$< $(B)/track $(FONTS)/DejaVuSans.ttf $(FONTS)/DejaVuSans-Bold.ttf
+
+# the recorder: its main.c, its threads and the M4A files, with the encoder faked, and its screens in build/recorder/*.png
+RECORDER := $(TOP)/apps/recorder
+RECORDER_C := $(RECORDER)/sound.c $(addprefix $(TOP)/runtime/,m4a.c gfx.c ui.c font.c scroll.c) $(TOP)/tools/png.c
+$(B)/recorder_test: recorder_test.c check.h phone.h $(wildcard $(RECORDER)/*.[ch]) $(RECORDER_C) $(TOP)/runtime/capk.h $(TOP)/tools/png.h | $(B)
+	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -D_LARGEFILE64_SOURCE -I$(TOP)/runtime -o $@ $< $(RECORDER_C) -lm -lpthread
+$(B)/recorder_tsan: $(B)/recorder_test
+	$(HOSTTEST) -D_GNU_SOURCE -D_LARGEFILE64_SOURCE -I$(TOP)/runtime -fsanitize=thread -o $@ recorder_test.c $(RECORDER_C) -lm -lpthread
+recorder: $(B)/recorder_test $(B)/recorder_tsan
+	@rm -rf $(B)/recorder $(B)/recorder-tsan && mkdir -p $(B)/recorder $(B)/recorder-tsan
+	@$< $(B)/recorder $(FONTS)/DejaVuSans.ttf $(FONTS)/DejaVuSans-Bold.ttf
+	@$(B)/recorder_tsan $(B)/recorder-tsan $(FONTS)/DejaVuSans.ttf $(FONTS)/DejaVuSans-Bold.ttf
 
 # the noise machine: its sounds measured, its main.c through whole nights, and its screens in build/noise/*.png
 NOISE := $(TOP)/apps/noise

@@ -28,6 +28,7 @@ static intptr_t frame_gen;    /* bumped per activity: stale callbacks are ignore
 static void (*lifecycle_hooks[8])(int resumed);
 static char data_dir[512];    /* the activity's internalDataPath, kept after onDestroy */
 const char *capk__data_dir(void) { return data_dir; }
+int capk__recording;          /* and this, for the microphone */
 int capk__background;         /* here, not in jni.c, since audio.c reads it in every app with sound */
 static int test_mode;         /* debug.capk.test=1: F12 lists the screen (tests/device_test.c) */
 static unsigned frames;       /* drawn by this process */

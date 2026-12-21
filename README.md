@@ -7,7 +7,7 @@ whose code is one C shared library. Every APK step is a small C program:
 |---|---|
 | `tools/axml.c` | aapt2's manifest compilation (text XML -> Android binary XML) |
 | `tools/arsc.c` | aapt2's resource table (`resources.arsc`), for the launcher icon and a home screen widget |
-| `tools/mkdex.c` | javac and d8, for the few classes an app can need (see "Waking the app", "Playing in the background", "A home screen widget", "Where the phone is" and "The share sheet" below) |
+| `tools/mkdex.c` | javac and d8, for the few classes an app can need (see "Waking the app", "Playing in the background", "A home screen widget", "Recording on in the background", "Where the phone is" and "The share sheet" below) |
 | `tools/mkicon.c` (+ `png.c`) | an image editor: draws the launcher icon with capk's renderer and saves a PNG |
 | `tools/apkzip.c` | zip + zipalign (stored entries, `.so` 16 KiB-aligned) |
 | `tools/apksign.c` (+ `sha256.c`, `rsa.c`) | apksigner (APK Signature Scheme v2, own SHA-256 and RSA) |
@@ -298,6 +298,21 @@ anew, and the one for the next takes a longer one.
 
 ![noise](docs/noise.png)
 
+`apps/recorder` records voice memos, and goes on with the screen off and the app closed. HOLD stops for a
+while in the middle of one. A memo's page plays it: its waveform shows where something was said, and a finger
+on it goes there. It can be shared, renamed and deleted.
+- What is said goes straight into a file that can be played up to its last sound. If the battery runs out or
+  Android ends the app, the next start makes a memo of that.
+- A memo is an M4A file in `Recordings/capk`: AAC, 96 kbps, about 43 MB an hour. That of an hour is ready
+  within a second of DONE.
+- From two minutes on, the waveform comes from samples, a sixth of a second in each of its 240 parts, as Android's
+  decoder would take six minutes for an hour of sound. So it takes at most about 13 s, and is drawn as it comes.
+- A headset plugged in or out does not end a memo.
+- It lists only its own files, as `track` does.
+- Not done: playing with the screen off, cutting a memo, a hold when a call comes.
+
+![recorder](docs/recorder.png)
+
 `apps/maze` is a wooden marble maze in 3D: leaning the phone rolls a glass marble past the holes to a green cup.
 There are 99 levels, which get larger and have more and more holes, and the best time of each is kept.
 However the phone is held when a game starts is level, so it can be played lying down too. A tap pauses. A finger
@@ -490,6 +505,11 @@ it, and delete the two overlay files.
 - `tests/noise_test.c` measures `apps/noise`'s sounds, at three sample rates: white, pink and brown noise by the
   octave, how loud each is, and that nothing jumps when a sound goes on or off. It also runs the app, under
   ASan/UBSan, through nights on a faked clock; its screens are left in `tests/build/noise/`
+- `tests/recorder_test.c` runs all of `apps/recorder` under ASan/UBSan and then TSan, with the microphone and the
+  codecs faked: each sample said must be in the file, also over a hold, at a microphone's other rates, and when
+  the phone is full or the app ended in the middle; its screens are left in `tests/build/recorder/`
+- `tests/m4a_test.c` makes M4A files (`runtime/m4a.c`) of streams cut off at every byte; with ffmpeg on the
+  build machine, those of real ones must decode to the very samples of the stream
 - `tests/maze_test.c` steers a marble through all 99 levels of `apps/maze` as a careful player would, without a
   fall; shakes it at random for a quarter of an hour, when it must never be in a wall; measures the sounds; and runs
   the app with the sensor faked, held in five ways on a turned screen, under ASan/UBSan
@@ -690,6 +710,11 @@ What the runtime offers, and an app that shows each:
   `capk_audio_start` returned: Android's codec decodes, and capk resamples and mixes the channels.
   `capk_decode_seek` goes to a millisecond, `capk_decode_about` says what the file is. It blocks, so
   it belongs on a thread of the app's, which `capk_thread` starts. `apps/music` uses it.
+- **Sound written** (`runtime/encode.c`, `m4a.c`): `capk_encode_open(fd, rate, channels, kbps)` and
+  `capk_encode_write` make a stream of AAC frames of floats, by Android's encoder. Such a file (`.aac`) can be
+  played however it ends, but not sought in; `capk_encode_m4a(from, to)` puts it into an M4A file. capk
+  writes that itself: Android's `AMediaMuxer` takes more than a minute for an hour of sound, this 0.2 s.
+  `apps/recorder` uses it.
 - **Video** (`runtime/video.c`): `capk_video_open(a, fd, ms, fn, user)` opens a file's pictures, and
   `capk_video_draw(v, box, us)`, in a scene of `capk_gl`'s, draws the one for that time, turned and
   in the shape that the file says. A thread of its own decodes up to 4 ahead.
@@ -800,7 +825,11 @@ What the runtime offers, and an app that shows each:
   `capk_permission(a, "android.permission.RECORD_AUDIO", 0)` says no, which the app can show.
   It asks for the input meant for live performance (`VOICE_PERFORMANCE`, low latency) and
   takes the default input where the device lacks it. Playing and recording can run at once.
-  `apps/tuner` is the example.
+  `apps/tuner` is the example. After `capk_audio_relaxed(1)` it is the input for recordings instead.
+- **Recording on in the background**: `capk_record_background(a, &notice)` keeps the microphone on with the app
+  closed and the screen off, by a foreground service whose notification is `notice`. `RECORD := 1` in the app's
+  Makefile puts its class, `capk.Record`, in the APK, written by `tools/mkdex.c`, with its methods in C
+  (`runtime/record.c`). The manifest declares it and four permissions: see `capk.h` and `apps/recorder`.
 - **Sensors**: `capk_sensor_start(a, ASENSOR_TYPE_ACCELEROMETER, period_us, fn)` calls `fn`
   with each sensor event on the main thread, only while the app is resumed (the sensor is off
   while paused). It returns -1 if the device has no such sensor. `<android/sensor.h>` follows
