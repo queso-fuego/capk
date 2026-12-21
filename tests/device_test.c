@@ -2042,6 +2042,16 @@ static void test_music(void)
     sh("shell am start -W -a android.intent.action.VIEW -d file://" SONGS "/t.mp3 -t audio/mpeg "
        "-n org.capk.music/android.app.NativeActivity");
     CHECK(wait_log("music: given t.mp3", 5000) && wait_log("music: mpeg", 3000), "a song opened from another app does not play");
+
+    /* found by its title, it plays, and nothing after it */
+    sh("logcat -c");
+    NEED(press("LIST") && press("FIND"), "no LIST or FIND");
+    msleep(1000);
+    sh("shell input text CAPK-TEST%%sFLAC");
+    CHECK(wait_log("music: found 1 of ", 3000), "FIND does not find the song");
+    NEED(press("capk-test flac") && wait_log("music: song capk-test flac", 3000), "the song found does not play");
+    CHECK(wait_log("music: the end", 9000), "it does not end with the only song found");
+    NEED(press("LIST") && press("CLOSE") && button_now("FIND"), "CLOSE does not end the search");
     finish();
     sh("shell rm -r " SONGS);
     unmute(volume);

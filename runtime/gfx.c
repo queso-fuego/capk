@@ -121,19 +121,37 @@ size_t capk_utf8_start(const char *s, size_t at)
     return at;
 }
 
-/* the character at *s as a search takes it: without case, straight quotes, plain spaces */
+/* the character at *s as a search takes it: without case and accents, straight quotes, plain spaces */
 static unsigned plain(const char **s)
 {
+    static const char latin[] = "aaaaaa.ceeeeiiii.nooooo.ouuuuy..",       /* from U+00C0, and again from U+00E0 */
+        more[] = "aaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiii..jjkkkllllllllll"   /* from U+0100 */
+                 "nnnnnnnnnoooooo..rrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzzs";
+    static const struct { unsigned short c, as; } greek[] = {
+        { 0x386, 0x3b1 }, { 0x388, 0x3b5 }, { 0x389, 0x3b7 }, { 0x38a, 0x3b9 }, { 0x38c, 0x3bf }, { 0x38e, 0x3c5 },
+        { 0x38f, 0x3c9 }, { 0x3ac, 0x3b1 }, { 0x3ad, 0x3b5 }, { 0x3ae, 0x3b7 }, { 0x3af, 0x3b9 }, { 0x3cc, 0x3bf },
+        { 0x3cd, 0x3c5 }, { 0x3ce, 0x3c9 }, { 0x3c2, 0x3c3 },
+    };
     unsigned c = capk_utf8_next(s);
+    /* accents that are characters of their own, U+0300 to U+036F, go with the letter before them */
+    for (const unsigned char *p = (const unsigned char *)*s;
+         (p[0] == 0xcc && p[1] >= 0x80) || (p[0] == 0xcd && p[1] >= 0x80 && p[1] < 0xb0); p += 2) *s += 2;
     if (c == 0x2018 || c == 0x2019) return '\'';
     if (c == 0x201c || c == 0x201d) return '"';
     if (c == 0xa0 || c == '\n') return ' ';
     if (c == 0x2013 || c == 0x2010 || c == 0x2011) return '-';
     if (c < 0x80) return c >= 'A' && c <= 'Z' ? c + 32 : c;
-    if ((c >= 0xc0 && c <= 0xde && c != 0xd7) || (c >= 0x391 && c <= 0x3a9) || (c >= 0x410 && c <= 0x42f)) return c + 32;
+    if (c == 0xff) return 'y';
+    if (c >= 0xc0 && c < 0x180) {
+        char as = c < 0x100 ? latin[(c - 0xc0) % 32] : more[c - 0x100];
+        if (as != '.') return (unsigned char)as;
+        return c >= 0x100 ? c | 1 : c < 0xdf && c != 0xd7 ? c + 32 : c;
+    }
+    if (c >= 0x386 && c <= 0x3ce)
+        for (size_t i = 0; i < sizeof greek / sizeof *greek; i++) if (greek[i].c == c) return greek[i].as;
+    if ((c >= 0x391 && c <= 0x3a9) || (c >= 0x410 && c <= 0x42f)) return c + 32;
+    if (c == 0x401 || c == 0x451) return 0x435;             /* Russian leaves its dots out */
     if (c >= 0x400 && c <= 0x40f) return c + 80;
-    if ((c >= 0x100 && c <= 0x137) || (c >= 0x14a && c <= 0x177)) return c | 1;
-    if ((c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17e)) return c & 1 ? c + 1 : c;
     return c;
 }
 

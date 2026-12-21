@@ -135,7 +135,8 @@ int main(int argc, char **argv)
     static const struct { const char *query, *first; int n; } looks[] = {
         { "coffee", "Groceries", 3 }, { "COFFEE ", "Groceries", 3 }, { "  coffee  beans", "", 0 }, { "coffee beans", "Groceries", 1 },
         { "x", "\nan untitled", 1 }, { "[x]", "", 0 }, { "]", "", 0 }, { "KÖLN", "Trip", 1 }, { "CAFÉ", "Trip", 1 },
-        { "ΟΔΎ", "", 0 }, { "οδύ", "Books", 1 }, { "война", "Books", 1 }, { "猫", "Books", 1 }, { "zebra", "", 0 }, { "   ", "Groceries", TEXTS },
+        { "ΟΔΎ", "Books", 1 }, { "οδυσσεια", "Books", 1 }, { "cafe", "Trip", 1 }, { "cafe\xcc\x81 by", "Trip", 1 },
+        { "koln", "Trip", 1 }, { "война", "Books", 1 }, { "猫", "Books", 1 }, { "zebra", "", 0 }, { "   ", "Groceries", TEXTS },
         { "", "Groceries", TEXTS },
     };
     for (size_t i = 0; i < sizeof looks / sizeof *looks; i++) {

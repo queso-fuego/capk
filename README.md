@@ -231,7 +231,8 @@ shared with it becomes a code.
 ![scan](docs/scan.png)
 
 `apps/music` plays the MP3, FLAC, Ogg Vorbis, Opus, M4A and WAV files on the phone. The list is by
-title, artist or album; the song that plays has its cover, a spectrum, a bar to move in it, and
+title, artist or album, and FIND shows the songs that have each word typed in one of these; one
+picked there plays, and then the others found. The song that plays has its cover, a spectrum, a bar to move in it, and
 SHUFFLE and REPEAT. The next song follows without a gap. A song opened from another app, such as
 Files, plays too, and a headset's or a keyboard's keys work. It plays on when you leave the app,
 close it or turn the screen off, with the system's own player (cover, buttons and a seek bar) in
@@ -245,7 +246,7 @@ the notifications and on the lock screen.
   pause, and it pauses for them, for a call (and goes on after it) and when headphones are
   unplugged; it gets quieter while directions are spoken (`capk_media`).
 - Held for ten minutes, or swiped off the recents while held, it lets go of the notification.
-- Not done: a search and playlists; starting from a headset's key when the app is not running.
+- Not done: playlists; starting from a headset's key when the app is not running.
 
 ![music](docs/music.png)
 
@@ -559,6 +560,8 @@ it, and delete the two overlay files.
 - `tests/cff_test.c` runs `runtime/cff.c` on the host under ASan/UBSan, on CFF and CFF2 fonts the
   test writes itself: the same shapes drawn by each operator, with subroutines, hints and blends;
   the fonts damaged; then text that needs a second font, and where its lines end
+- `tests/music_app_test.c` runs the screens of `apps/music` on the host under ASan/UBSan, with the
+  library, the player and the keyboard faked: what FIND finds, and what plays after a song found
 - `tests/notes_test.c` runs all of `apps/notes/main.c` on the host under ASan/UBSan, with the files and
   the keyboard faked: what FIND finds and shows, and where a note opened from it is
 - `tests/net_test.c` runs `runtime/net.c` on the host against a server in the test, on
@@ -677,8 +680,8 @@ What the runtime offers, and an app that shows each:
   state: work out the boxes from the screen size when drawing, and again when a touch comes in.
   `capk_text` takes UTF-8 and draws a hollow box for what the 5x7 font lacks; `capk_utf8_next`,
   `capk_utf8_put` and `capk_utf8_start` read, write and find the start of a character. `apps/pad`
-  and `apps/keys` show the pattern. `capk_find` finds one text in another in either case, for a
-  search as in `apps/notes` and `apps/read`.
+  and `apps/keys` show the pattern. `capk_find` finds one text in another whatever its case and
+  accents, for a search as in `apps/notes`, `apps/music` and `apps/read`.
 - **Lists that scroll** (`runtime/scroll.c`): `capk_scroll_input` takes the touches and the mouse's
   wheel, and says when one was a tap; `capk_scroll_move` lets a quick swipe run on; `capk_scroll_bar`
   shows how far down it is. `apps/music` and `apps/video` use them.

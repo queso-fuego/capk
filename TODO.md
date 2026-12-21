@@ -14,6 +14,8 @@ Perhaps, for fun: a live wallpaper, an on-screen keyboard. Not planned: Vulkan (
 these apps), and more games or sensor apps, which would mostly repeat what is there.
 
 ## Features
+- [x] **Finding in music**: FIND shows the songs with each word typed in their title, artist or album; one picked
+      there plays, and then the others found. `capk_find` takes letters without their accents, too.
 - [x] **Finding in notes**: FIND over the list shows the notes that hold what is typed, each with the line it is
       in, and opens them there (`capk_find`, which read's search shares).
 - [x] **Chinese, Japanese and Korean**, Thai, arrows and signs: what a text's font lacks comes from the
@@ -204,7 +206,7 @@ these apps), and more games or sensor apps, which would mostly repeat what is th
       Done since: it plays on in the background and with the screen off, with the system's
       player in the notifications and on the lock screen, and makes way for calls and other
       players (`capk_media`, with three classes from `tools/mkdex.c`, `PLAY := 1`).
-      Not done: a search, playlists
+      Not done: playlists
 - [x] **video**: plays the phone's videos over the whole screen, with a list that shows a picture of
       each, a seek bar that shows where it goes, and the place where each was left. Shows the codec's
       pictures drawn by the GPU without a copy (`capk_video_open`, on `AImageReader` and

@@ -39,6 +39,9 @@ float AMotionEvent_getY(const AInputEvent *e, size_t i) { (void)i; return e->y; 
 int32_t AKeyEvent_getKeyCode(const AInputEvent *e) { return e->key; }
 int32_t AKeyEvent_getAction(const AInputEvent *e) { return e->action; }
 
+#ifndef LEAST_H                                     /* a button's; 1 for a list whose rows are cut at its edge */
+#define LEAST_H capk_dp(&fake, 28)
+#endif
 static ANativeActivity activity;
 static capk_app fake = { .activity = &activity, .dpi = 420 };
 static capk_canvas screen;
@@ -65,7 +68,7 @@ static void draw(void)
     for (int i = 0; capk__ui_drawn(i, &b, &label); i++) {
         CHECK(b.x >= safe.x && b.y >= safe.y && b.x + b.w <= safe.x + safe.w && b.y + b.h <= safe.y + safe.h,
               "%s is outside the safe area, at %dx%d", label, fake.width, fake.height);
-        CHECK(b.w >= capk_dp(&fake, 32) && b.h >= capk_dp(&fake, 28), "%s is %dx%d, at %dx%d", label, b.w, b.h, fake.width, fake.height);
+        CHECK(b.w >= capk_dp(&fake, 32) && b.h >= LEAST_H, "%s is %dx%d, at %dx%d", label, b.w, b.h, fake.width, fake.height);
         for (int k = 0; k < i && capk__ui_drawn(k, &o, &other); k++)
             CHECK(b.x >= o.x + o.w || o.x >= b.x + b.w || b.y >= o.y + o.h || o.y >= b.y + b.h,
                   "%s lies on %s, at %dx%d", label, other, fake.width, fake.height);
