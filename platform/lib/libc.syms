@@ -171,6 +171,7 @@ strtoll
 strtoul
 strtoull
 tcgetattr
+tcgetpgrp
 tcsetattr
 time
 timerfd_create

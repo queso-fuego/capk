@@ -3,7 +3,7 @@
  * A tap brings the keyboard up; under the text are the keys that it lacks, where CTRL and ALT go with the
  * next key. A drag looks back, or in a program with a screen of its own is the arrow keys, or the wheel; two
  * fingers, or A- and A+, change the size. A long press picks a word, and then its ends can be moved.
- * The shell runs on while the app is in the background, until Android needs the memory. */
+ * + starts another shell, and with more than one a row of tabs shows them. A shell runs on while the app is in the background, until Android needs the memory. */
 #include "capk.h"
 #include "glyphs.h"
 #include "shell.h"
@@ -15,9 +15,21 @@
 #include <string.h>
 
 static capk_app *app;
-static vt term;
-static int opened;                              /* term has its memory */
-static int over;                                /* the shell has ended: a key starts another */
+
+/* Several shells at once, each with a terminal; one is on the screen, and the others go on. */
+typedef struct {
+    vt term;
+    shell *sh;                                  /* NULL: it has ended */
+    int over;                                   /* so it has: a key starts another */
+    float y_at;                                 /* how far down the list of all rows the view is, in pixels */
+    int follow;                                 /* it is at the end, and stays there */
+    int64_t y_from;                             /* the number of the list's first row */
+    unsigned rung;                              /* the bells heard */
+    int news;                                   /* it wrote something since it was last on the screen */
+} tab;
+#define MOST_TABS 8
+static tab *tabs[MOST_TABS], *front;
+static int ntabs;
 
 static struct saved { float dp; } kept = { 13 };        /* term.state: the size of the text */
 #define LEAST_DP 6
@@ -25,9 +37,6 @@ static struct saved { float dp; } kept = { 13 };        /* term.state: the size 
 
 static capk_font *mono, *styled[4], *others[2];        /* styled: 1 bold, 2 italic */
 static int cw, ch;                              /* a cell */
-static float y_at;                              /* how far down the list of all rows the view is, in pixels */
-static int follow = 1;                          /* it is at the end, and stays there */
-static int64_t y_from;                          /* the number of the list's first row */
 static capk_scroll scroll;
 
 /* ------------------------------------------------------------------ colors */
@@ -65,7 +74,7 @@ static uint32_t halfway(uint32_t a, uint32_t b) { return (a >> 1 & 0x7f7f7f) + (
 typedef struct { uint32_t ink, paper; } look;
 static look look_of(const palette *p, const vt_cell *c)
 {
-    uint32_t ink = term.reverse ? p->bg : p->ink, paper = term.reverse ? p->ink : p->bg;
+    uint32_t ink = front->term.reverse ? p->bg : p->ink, paper = front->term.reverse ? p->ink : p->bg;
     look l = { rgb_of(p, c->fg, ink), rgb_of(p, c->bg, paper) };
     if (c->ch & VT_INVERSE) l = (look){ l.paper, l.ink };
     if (c->ch & VT_DIM) l.ink = halfway(l.ink, l.paper);
@@ -84,7 +93,7 @@ static const char *const key_name[NKEYS] = { "ESC", "/", "-", "|", "HOME", "UP",
                                              "TAB", "CTRL", "ALT", "~", "LEFT", "DOWN", "RIGHT", "PGDN" };
 static const uint8_t key_code[NKEYS] = { VT_ESC, 0, 0, 0, VT_HOME, VT_UP, VT_END, VT_PGUP,
                                          VT_TABKEY, 0, 0, 0, VT_LEFT, VT_DOWN, VT_RIGHT, VT_PGDN };
-enum { B_LESS, B_MORE, B_COPY, B_PASTE, B_DONE };
+enum { B_NEW, B_LESS, B_MORE, B_COPY, B_PASTE, B_DONE };
 
 static int picking(void);
 static int scale(const capk_app *a) { return capk_dp(a, 2); }
@@ -110,7 +119,7 @@ static capk_box theme_box(const capk_app *a)
 {
     return capk_theme_box(a, scale(a), bar_h(a), capk_dp(a, 6), capk_dp(a, 6));
 }
-/* A- and A+, or while text is picked COPY, PASTE and DONE */
+/* +, A- and A+, or while text is picked COPY, PASTE and DONE */
 static capk_box bar_button(const capk_app *a, int i)
 {
     int h = bar_h(a) - 2 * capk_dp(a, 6), gap = capk_dp(a, 6), y = a->safe_top + capk_dp(a, 6);
@@ -119,11 +128,30 @@ static capk_box bar_button(const capk_app *a, int i)
         return (capk_box){ a->safe_left + gap + (i - B_COPY) * (w + gap), y, w, h };
     }
     int w = capk_dp(a, 40), right = theme_box(a).x - gap;
-    return (capk_box){ right - (2 - i) * w - (1 - i) * gap, y, w, h };
+    return (capk_box){ right - (3 - i) * w - (2 - i) * gap, y, w, h };
+}
+/* the tabs, below the bar; not where the keyboard leaves little room */
+static int strip_h(const capk_app *a)
+{
+    return ntabs > 1 && capk_bottom(a) - a->safe_top >= capk_dp(a, 300) ? capk_dp(a, 36) : 0;
+}
+static int place_of(const tab *t) { int i = 0; while (i < ntabs && tabs[i] != t) i++; return i; }
+static capk_box tab_box(const capk_app *a, int i)       /* the one on the screen is wider, if they are narrow */
+{
+    capk_box s = capk_safe(a);
+    int at = place_of(front), wide = s.w / ntabs > capk_dp(a, 110) ? s.w / ntabs : capk_dp(a, 110);
+    int w = ntabs > 1 ? (s.w - wide) / (ntabs - 1) : 0;
+    return (capk_box){ s.x + i * w + (i > at ? wide - w : 0), a->safe_top + bar_h(a), i == at ? wide : w, strip_h(a) };
+}
+static capk_box close_box(const capk_app *a)            /* at the right end of that one */
+{
+    capk_box b = tab_box(a, place_of(front));
+    int w = capk_dp(a, 36);
+    return (capk_box){ b.x + b.w - w, b.y, w, b.h };
 }
 static capk_box view_box(const capk_app *a)
 {
-    int y = a->safe_top + bar_h(a), pad = capk_dp(a, 4);
+    int y = a->safe_top + bar_h(a) + strip_h(a), pad = capk_dp(a, 4);
     capk_box s = capk_safe(a), v = { s.x + pad, y, s.w - 2 * pad, keys_box(a).y - y };
     if (v.h < 1) v.h = 1;
     if (v.w < 1) v.w = 1;
@@ -141,42 +169,60 @@ static void measure(const capk_app *a)          /* the cell, in the size that is
 
 /* ------------------------------------------------------------------ the shell */
 
+static int past(const tab *t) { return t->term.page[t->term.alt].hist; }        /* rows above the screen */
+
 /* the rows that there are, history and screen, are a list; how far down it the view can be */
-static int history(void) { return term.page[term.alt].hist; }
+static int history(void) { return past(front); }
 static int most(void)
 {
-    int below = term.rows * ch - view_box(app).h;
+    int below = front->term.rows * ch - view_box(app).h;
     return history() * ch + (below > 0 ? below : 0);
 }
 static int row_y(int64_t number)                /* where a row of that number is on the screen */
 {
-    return view_box(app).y + (int)((number - term.total + history()) * ch) - (int)y_at;
+    return view_box(app).y + (int)((number - front->term.total + history()) * ch) - (int)front->y_at;
 }
 
-static void to_shell(const char *s, size_t n) { if (n) shell_write(s, n); }
-static void answered(void *user, const char *s, size_t n) { (void)user; to_shell(s, n); }
-
-static void on_out(const char *s, size_t n)
+static void to_shell(const char *s, size_t n) { if (n && front->sh) shell_write(front->sh, s, n); }
+static void answered(void *user, const char *s, size_t n)
 {
-    static unsigned rung;
-    vt_put(&term, s, n);
+    tab *t = user;
+    if (t->sh) shell_write(t->sh, s, n);
+}
+
+/* what the tabs say changes with what runs, a little after something is written */
+static capk_timer naming;
+static int names_due;
+static void on_names(void *data) { (void)data; names_due = 0; capk_redraw(app); }
+
+static void on_out(void *user, const char *s, size_t n)
+{
+    tab *t = user;
+    vt_put(&t->term, s, n);
     /* looking at what was before, the user goes on seeing it, for as long as it is there */
-    int64_t from = term.total - history();
-    if (!follow) y_at -= (float)(from - y_from) * (float)ch;
-    y_from = from;
-    if (term.bells != rung) { rung = term.bells; capk_vibrate(app, 25); }
-    capk_redraw(app);
+    int64_t from = t->term.total - past(t);
+    if (!t->follow) t->y_at -= (float)(from - t->y_from) * (float)ch;
+    t->y_from = from;
+    if (t->term.bells != t->rung) { t->rung = t->term.bells; capk_vibrate(app, 25); }
+    if (ntabs > 1 && !names_due) { names_due = 1; capk_timer_start(&naming, 300, on_names, NULL); }
+    if (t == front) capk_redraw(app);
+    else t->news = 1;
 }
 
-static void say(const char *s) { on_out(s, strlen(s)); }
+static void say_in(tab *t, const char *s) { on_out(t, s, strlen(s)); }
+static void say(const char *s) { say_in(front, s); }
 
-static void on_ended(int status)
+static void close_tab(tab *t);
+static void on_ended(void *user, int status)
 {
+    tab *t = user;
     char s[120];
     LOGI("term: the shell has ended, %d", status);
-    over = 1;
+    t->sh = NULL;
+    t->over = 1;
+    if (ntabs > 1) { close_tab(t); return; }
     snprintf(s, sizeof s, "\033[?1049l\033[?1000l\033[?25l\033[0m\r\n[The shell has ended (%d). A key starts another.]\r\n", status);
-    say(s);
+    say_in(t, s);
 }
 
 /* What the shell reads as it starts is the user's to change; at first, a prompt that leaves room on a phone */
@@ -191,28 +237,29 @@ static void first_shrc(void)
     free(has);
 }
 
-static void start_shell(void)
+static void start_shell(tab *t, const char *dir)        /* dir NULL: at home */
 {
     char s[200];
     first_shrc();
-    over = 0;
-    vt_reset(&term);
-    if (!shell_start(app->activity->internalDataPath, term.cols, term.rows, on_out, on_ended)) return;
-    over = 1;
+    t->over = 0;
+    vt_reset(&t->term);
+    t->sh = shell_start(app->activity->internalDataPath, dir, t->term.cols, t->term.rows, on_out, on_ended, t);
+    if (t->sh) return;
+    t->over = 1;
     snprintf(s, sizeof s, "[No shell: %s. A key tries again.]\r\n", strerror(errno));
-    say(s);
+    say_in(t, s);
 }
 
 /* Every key and paste comes by here: it shows the screen's end, and gives an ended shell a successor */
 static void type(const char *s, size_t n)
 {
-    if (over) {
+    if (front->over) {
         say("\033[2J\033[H");
-        start_shell();
+        start_shell(front, NULL);
         return;
     }
     scroll = (capk_scroll){ 0 };
-    follow = 1;
+    front->follow = 1;
     to_shell(s, n);
     capk_redraw(app);
 }
@@ -225,28 +272,53 @@ static void unpick(void);
 static void on_rest(void *data)
 {
     (void)data;
-    if (want_cols != term.cols) unpick();       /* its rows are others now */
-    if (vt_resize(&term, want_cols, want_rows)) { LOGE("term: no memory for %d x %d", want_cols, want_rows); return; }
-    shell_size(term.cols, term.rows);
-    y_from = term.total - history();
-    LOGI("term: %d x %d", term.cols, term.rows);
+    if (want_cols != front->term.cols) unpick();        /* its rows are others now */
+    for (int i = 0; i < ntabs; i++) {
+        tab *t = tabs[i];
+        if (vt_resize(&t->term, want_cols, want_rows)) { LOGE("term: no memory for %d x %d", want_cols, want_rows); continue; }
+        if (t->sh) shell_size(t->sh, t->term.cols, t->term.rows);
+        t->y_from = t->term.total - past(t);
+    }
+    LOGI("term: %d x %d", front->term.cols, front->term.rows);
     capk_redraw(app);
 }
-static void fit(capk_app *a)
+
+static void room_for(const capk_app *a, int *cols, int *rows)
 {
     capk_box v = view_box(a);
     measure(a);
-    int cols = v.w / cw, rows = v.h / ch;
-    cols = cols < 2 ? 2 : cols > VT_MAX_COLS ? VT_MAX_COLS : cols;
-    rows = rows < 1 ? 1 : rows > VT_MAX_ROWS ? VT_MAX_ROWS : rows;
-    if (!opened) {
-        term.send = answered;
-        if (vt_open(&term, cols, rows)) return;
-        opened = 1;
-        want_cols = cols;
-        want_rows = rows;
-        start_shell();
-    }
+    *cols = v.w / cw;
+    *rows = v.h / ch;
+    *cols = *cols < 2 ? 2 : *cols > VT_MAX_COLS ? VT_MAX_COLS : *cols;
+    *rows = *rows < 1 ? 1 : *rows > VT_MAX_ROWS ? VT_MAX_ROWS : *rows;
+}
+
+static void show_tab(tab *t);
+static void add_tab(capk_app *a)                /* one more, in the folder of the one on the screen */
+{
+    char dir[1024];
+    if (ntabs == MOST_TABS) { capk_toast(a, "There is no room for more shells"); return; }
+    int has = front && front->sh && !shell_dir(front->sh, dir, sizeof dir), cols, rows;
+    tab *t = calloc(1, sizeof *t), *was = front;
+    if (!t) return;
+    tabs[ntabs++] = front = t;
+    room_for(a, &cols, &rows);
+    t->follow = 1;
+    t->term.send = answered;
+    t->term.user = t;
+    front = was;
+    if (vt_open(&t->term, cols, rows)) { ntabs--; free(t); capk_toast(a, "There is no memory for another shell"); return; }
+    if (ntabs == 1) { want_cols = cols; want_rows = rows; }
+    show_tab(t);
+    start_shell(t, has ? dir : NULL);
+}
+
+static void fit(capk_app *a)
+{
+    int cols, rows;
+    if (!ntabs) add_tab(a);
+    if (!ntabs) return;
+    room_for(a, &cols, &rows);
     if (cols == want_cols && rows == want_rows) return;
     want_cols = cols;
     want_rows = rows;
@@ -260,7 +332,7 @@ static int held;                                /* CTRL and ALT, tapped, go with
 static void press_key(int key, int mods)
 {
     char s[VT_KEY];
-    type(s, (size_t)vt_key(&term, key, mods | held, s));
+    type(s, (size_t)vt_key(&front->term, key, mods | held, s));
     held = 0;
 }
 static void press_char(unsigned cp, int mods)
@@ -282,7 +354,7 @@ static void no_rows(capk_app *a) { (void)a; field.nrows = 0; }
 static void typed(capk_app *a, int from, int to, const char *s, int pasted)
 {
     (void)a; (void)from; (void)to; (void)pasted;
-    if (!held && !over && !strchr(s, '\n')) type(s, strlen(s));
+    if (!held && !front->over && !strchr(s, '\n')) type(s, strlen(s));
     else while (*s) { unsigned cp = capk_utf8_next(&s); press_char(cp, 0); }
     *nothing = 0;
     field.cur = field.sel = 0;
@@ -292,7 +364,7 @@ static void paste(void)
 {
     char *s = capk_clipboard_get(app);
     size_t n = 0;
-    char *p = s && *s ? vt_paste(&term, s, &n) : NULL;
+    char *p = s && *s ? vt_paste(&front->term, s, &n) : NULL;
     if (p) type(p, n);
     else capk_toast(app, "Nothing to paste");
     free(s);
@@ -319,6 +391,70 @@ static void key_down(int i)
     capk_redraw(app);
 }
 
+/* ------------------------------------------------------------------ tabs */
+
+static tab *sure;                               /* its cross was pressed once while a program ran */
+
+static void show_tab(tab *t)
+{
+    if (t != front) {
+        unpick();
+        scroll = (capk_scroll){ 0 };
+        capk_animate(app, 0);
+        held = 0;
+        repeating = -1;
+    }
+    front = t;
+    front->news = 0;
+    sure = NULL;
+    capk_redraw(app);
+}
+static void next_tab(int by) { show_tab(tabs[(place_of(front) + by + ntabs) % ntabs]); }
+
+static void close_tab(tab *t)                   /* not the only one */
+{
+    int i = place_of(t);
+    if (t->sh) shell_stop(t->sh);
+    memmove(tabs + i, tabs + i + 1, (size_t)(--ntabs - i) * sizeof *tabs);
+    if (t == front) show_tab(tabs[i < ntabs ? i : ntabs - 1]);
+    if (t == sure) sure = NULL;
+    vt_free(&t->term);
+    free(t);
+    LOGI("term: %d shells", ntabs);
+    capk_redraw(app);
+}
+
+static void press_close(void)
+{
+    char name[64], text[120];
+    if (ntabs < 2) return;
+    if (front->sh && sure != front && shell_name(front->sh, name, sizeof name)) {
+        sure = front;
+        snprintf(text, sizeof text, "%s is running: press again to end it", name);
+        capk_toast(app, text);
+        return;
+    }
+    close_tab(front);
+}
+
+/* what a tab says: the program in it, by the title it gave itself if it did, or the shell's folder */
+static void tab_name(const tab *t, char *s, size_t n)
+{
+    if (!t->sh) snprintf(s, n, "ended");
+    else if (shell_name(t->sh, s, n) && *t->term.title) snprintf(s, n, "%s", t->term.title);
+}
+
+static int tab_key(int code, int meta, int down)        /* ctrl tab, ctrl shift tab; ctrl shift T and W */
+{
+    int shift = meta & AMETA_SHIFT_ON;
+    if (!(meta & AMETA_CTRL_ON) || !(code == AKEYCODE_TAB || (shift && (code == AKEYCODE_T || code == AKEYCODE_W)))) return 0;
+    if (!down) return 1;
+    if (code == AKEYCODE_TAB) next_tab(shift ? -1 : 1);
+    else if (code == AKEYCODE_T) add_tab(app);
+    else press_close();
+    return 1;
+}
+
 static int hardware_key(capk_app *a, const AInputEvent *e)
 {
     static const struct { int code, key; } special[] = {
@@ -339,6 +475,7 @@ static int hardware_key(capk_app *a, const AInputEvent *e)
         if (AKeyEvent_getAction(e) == AKEY_EVENT_ACTION_UP) { capk_keyboard(a, 0, NULL); capk_redraw(a); }
         return 1;
     }
+    if (tab_key(code, meta, AKeyEvent_getAction(e) == AKEY_EVENT_ACTION_DOWN)) return 1;
     int mods = (meta & AMETA_SHIFT_ON ? VT_SHIFT : 0) | (meta & AMETA_ALT_ON ? VT_ALT : 0) | (meta & AMETA_CTRL_ON ? VT_CTRL : 0);
     int key = code >= AKEYCODE_F1 && code <= AKEYCODE_F12 ? VT_F1 + code - AKEYCODE_F1 : 0;
     for (size_t i = 0; i < sizeof special / sizeof *special; i++) if (special[i].code == code) key = special[i].key;
@@ -353,9 +490,9 @@ static int hardware_key(capk_app *a, const AInputEvent *e)
     }
     if (!key && !c) return 0;
     if (AKeyEvent_getAction(e) != AKEY_EVENT_ACTION_DOWN) return 1;
-    if (key && mods == VT_SHIFT && (key == VT_PGUP || key == VT_PGDN) && !term.alt) {
-        y_at += (float)((key == VT_PGUP ? -1 : 1) * view_box(a).h);
-        follow = y_at >= (float)most() - 1;
+    if (key && mods == VT_SHIFT && (key == VT_PGUP || key == VT_PGDN) && !front->term.alt) {
+        front->y_at += (float)((key == VT_PGUP ? -1 : 1) * view_box(a).h);
+        front->follow = front->y_at >= (float)most() - 1;
         capk_redraw(a);
     } else if (key) press_key(key, mods);
     else if (mods == (VT_CTRL | VT_SHIFT) && c == 'V') paste();
@@ -381,12 +518,12 @@ static struct place last(void) { return before(pick[1], pick[0]) ? pick[0] : pic
 static struct place place_at(float x, float y)
 {
     capk_box v = view_box(app);
-    int64_t from = term.total - history();
-    struct place p = { from + (int64_t)floorf((y - (float)v.y + (float)(int)y_at) / (float)ch), (int)floorf((x - (float)v.x) / (float)cw) };
+    int64_t from = front->term.total - history();
+    struct place p = { from + (int64_t)floorf((y - (float)v.y + (float)(int)front->y_at) / (float)ch), (int)floorf((x - (float)v.x) / (float)cw) };
     if (p.row < from) p.row = from;
-    if (p.row >= term.total + term.rows) p.row = term.total + term.rows - 1;
+    if (p.row >= front->term.total + front->term.rows) p.row = front->term.total + front->term.rows - 1;
     if (p.x < 0) p.x = 0;
-    if (p.x >= term.cols) p.x = term.cols - 1;
+    if (p.x >= front->term.cols) p.x = front->term.cols - 1;
     return p;
 }
 
@@ -396,10 +533,10 @@ static void on_long(void *data)
 {
     (void)data;
     struct place p = place_at(down_x, down_y);
-    int x0 = p.x, y0 = (int)(p.row - term.total), x1, y1;
-    vt_word(&term, &x0, &y0, &x1, &y1);
-    pick[0] = (struct place){ term.total + y0, x0 };
-    pick[1] = (struct place){ term.total + y1, x1 };
+    int x0 = p.x, y0 = (int)(p.row - front->term.total), x1, y1;
+    vt_word(&front->term, &x0, &y0, &x1, &y1);
+    pick[0] = (struct place){ front->term.total + y0, x0 };
+    pick[1] = (struct place){ front->term.total + y1, x1 };
     picked = 1;
     moving = 2;
     grip = 0;
@@ -411,7 +548,7 @@ static void on_long(void *data)
 static void copy(void)
 {
     struct place f = first(), l = last();
-    char *s = vt_text(&term, f.x, (int)(f.row - term.total), l.x, (int)(l.row - term.total));
+    char *s = vt_text(&front->term, f.x, (int)(f.row - front->term.total), l.x, (int)(l.row - front->term.total));
     if (!s || !*s || capk_clipboard_set(app, s)) capk_toast(app, "Nothing was copied");
     else LOGI("term: copied %zu bytes", strlen(s));
     free(s);
@@ -453,31 +590,31 @@ static void draw_char(const capk_app *a, capk_canvas *c, capk_box b, const vt_ce
 /* c is the view alone, and its first column of pixels the first cell's */
 static void draw_row(const capk_app *a, capk_canvas *c, const palette *p, int y, int top)
 {
-    const vt_cell *r = vt_row(&term, y);
-    int64_t number = term.total + y;
+    const vt_cell *r = vt_row(&front->term, y);
+    int64_t number = front->term.total + y;
     struct place f = first(), l = last();
-    uint32_t base = term.reverse ? p->ink : p->bg;
-    for (int x = 0, n; x < term.cols; x += n) {         /* first what is behind, in runs */
+    uint32_t base = front->term.reverse ? p->ink : p->bg;
+    for (int x = 0, n; x < front->term.cols; x += n) {         /* first what is behind, in runs */
         uint32_t paper = look_of(p, &r[x]).paper;
-        for (n = 1; x + n < term.cols && look_of(p, &r[x + n]).paper == paper; n++) {}
+        for (n = 1; x + n < front->term.cols && look_of(p, &r[x + n]).paper == paper; n++) {}
         if (paper != base) capk_rect(c, x * cw, top, n * cw, ch, px(paper));
     }
     if (picked && number >= f.row && number <= l.row) {
-        int x0 = number == f.row ? f.x : 0, x1 = number == l.row ? l.x : term.cols;
+        int x0 = number == f.row ? f.x : 0, x1 = number == l.row ? l.x : front->term.cols;
         if (x1 > x0) capk_rect(c, x0 * cw, top, (x1 - x0) * cw, ch, px(p->pick));
     }
-    for (int x = 0; x < term.cols; x++) {
+    for (int x = 0; x < front->term.cols; x++) {
         if (!(r[x].ch & ~(uint32_t)VT_TAIL) || r[x].ch & VT_TAIL) continue;
         capk_box b = { x * cw, top, r[x].ch & VT_WIDE ? 2 * cw : cw, ch };
         draw_char(a, c, b, &r[x], look_of(p, &r[x]));
     }
-    if (term.cur.y != y || term.hidden) return;
-    int x = term.cur.x;
+    if (front->term.cur.y != y || front->term.hidden) return;
+    int x = front->term.cur.x;
     if (x && r[x].ch & VT_TAIL) x--;
     capk_box b = { x * cw, top, r[x].ch & VT_WIDE ? 2 * cw : cw, ch };
     int t = capk_dp(a, 2);
-    if (term.shape > 4) rect(c, (capk_box){ b.x, b.y, t, b.h }, p->cursor);
-    else if (term.shape > 2) rect(c, (capk_box){ b.x, b.y + b.h - t, b.w, t }, p->cursor);
+    if (front->term.shape > 4) rect(c, (capk_box){ b.x, b.y, t, b.h }, p->cursor);
+    else if (front->term.shape > 2) rect(c, (capk_box){ b.x, b.y + b.h - t, b.w, t }, p->cursor);
     else {
         rect(c, b, p->cursor);
         draw_char(a, c, b, &r[x], (look){ p->bg, p->cursor });
@@ -496,30 +633,30 @@ static void draw_handle(const capk_app *a, capk_canvas *c, const palette *p, str
 static void draw_screen(capk_app *a, capk_canvas *c, const palette *p)
 {
     capk_box v = view_box(a);
-    capk_rect(c, 0, a->safe_top + bar_h(a), c->w, c->h, px(term.reverse ? p->ink : p->bg));
+    capk_rect(c, 0, a->safe_top + bar_h(a) + strip_h(a), c->w, c->h, px(front->term.reverse ? p->ink : p->bg));
     if (v.x + v.w > c->w || v.y + v.h > c->h) return;
     capk_canvas part = { c->px + v.y * c->stride + v.x, v.w, v.h, c->stride };
-    capk_scroll_move(a, &scroll, &y_at, most());
-    if (scroll.fling != 0) follow = y_at >= (float)most() - 1;
-    else if (follow) y_at = (float)most();
-    int skip = (int)y_at / ch, from = skip - history();
+    capk_scroll_move(a, &scroll, &front->y_at, most());
+    if (scroll.fling != 0) front->follow = front->y_at >= (float)most() - 1;
+    else if (front->follow) front->y_at = (float)most();
+    int skip = (int)front->y_at / ch, from = skip - history();
     const capk__access_hooks *reader = capk__access;
     capk__access = NULL;                        /* a screen reader is told of whole lines, below, not of each character */
-    for (int y = from; y < term.rows; y++) {
-        int top = (y - from) * ch - ((int)y_at - skip * ch);
+    for (int y = from; y < front->term.rows; y++) {
+        int top = (y - from) * ch - ((int)front->y_at - skip * ch);
         if (top >= v.h) break;
         draw_row(a, &part, p, y, top);
     }
     capk__access = reader;
     /* a screen reader reads a line that wraps as one; the one with the cursor brings up the keyboard */
     if (reader)
-        for (int y = from; y < term.rows; y++) {
+        for (int y = from; y < front->term.rows; y++) {
             int to = y, here = 0;
-            while (to < term.rows - 1 && vt_wraps(&term, to)) to++;
-            int top = v.y + (y - from) * ch - ((int)y_at - skip * ch);
+            while (to < front->term.rows - 1 && vt_wraps(&front->term, to)) to++;
+            int top = v.y + (y - from) * ch - ((int)front->y_at - skip * ch);
             if (top >= v.y + v.h) break;
-            here = term.cur.y >= y && term.cur.y <= to;
-            char *s = vt_text(&term, 0, y, term.cols, to);
+            here = front->term.cur.y >= y && front->term.cur.y <= to;
+            char *s = vt_text(&front->term, 0, y, front->term.cols, to);
             capk_box b = capk_cross(v, (capk_box){ v.x, top, v.w, (to - y + 1) * ch });
             if (s && b.h && (*s || here)) {
                 capk_access(c, b, here ? CAPK_BUTTON : CAPK_TEXT, s);
@@ -534,7 +671,7 @@ static void draw_screen(capk_app *a, capk_canvas *c, const palette *p)
             free(s);
             y = to;
         }
-    capk_scroll_bar(c, a, y_at, most() + v.h, v, px(p->ansi[8]));
+    capk_scroll_bar(c, a, front->y_at, most() + v.h, v, px(p->ansi[8]));
     if (picked) {
         draw_handle(a, c, p, first(), "selection start");
         draw_handle(a, c, p, last(), "selection end");
@@ -582,24 +719,56 @@ static void draw_bar(capk_app *a, capk_canvas *c, const palette *p)
         for (int i = 0; i < 3; i++) capk_button_fit(c, a, bar_button(a, B_COPY + i), scale(a), key, ink, name[i]);
         return;
     }
+    capk_button_fit(c, a, bar_button(a, B_NEW), scale(a), key, ink, "+");
+    capk_access_is(0, "another shell");
     capk_button_fit(c, a, bar_button(a, B_LESS), scale(a), key, ink, "A-");
     capk_access_is(0, "smaller text");
     capk_button_fit(c, a, bar_button(a, B_MORE), scale(a), key, ink, "A+");
     capk_access_is(0, "larger text");
-    int x = a->safe_left + capk_dp(a, 10), w = bar_button(a, B_LESS).x - capk_dp(a, 8) - x;
-    if (w > 0) capk_font_cut(c, others[0], x, a->safe_top + (h - capk_font_line(others[0], size)) / 2, w, size, ink, *term.title ? term.title : "Terminal");
+    int x = a->safe_left + capk_dp(a, 10), w = bar_button(a, B_NEW).x - capk_dp(a, 8) - x;
+    if (w > 0) capk_font_cut(c, others[0], x, a->safe_top + (h - capk_font_line(others[0], size)) / 2, w, size, ink, *front->term.title ? front->term.title : "Terminal");
+}
+
+static void draw_strip(capk_app *a, capk_canvas *c, const palette *p)
+{
+    int h = strip_h(a), size = capk_dp(a, 13), pad = capk_dp(a, 8), t = capk_dp(a, 2);
+    if (!h) return;
+    capk_rect(c, 0, a->safe_top + bar_h(a), c->w, h, px(p->bar));
+    for (int i = 0; i < ntabs; i++) {
+        capk_box b = tab_box(a, i), x = close_box(a);
+        int on = tabs[i] == front, y = b.y + (h - capk_font_line(others[0], size)) / 2;
+        uint32_t bg = px(on ? front->term.reverse ? p->ink : p->bg : p->bar), ink = px(on && front->term.reverse ? p->bg : p->key_ink);
+        char name[128], text[160], label[16];
+        tab_name(tabs[i], name, sizeof name);
+        snprintf(label, sizeof label, "SHELL %d", i + 1);
+        snprintf(text, sizeof text, "Shell %d, %s%s", i + 1, name, tabs[i]->news ? ", with news" : "");
+        if (on) b.w -= x.w;
+        capk_button(c, b, 1, bg, bg, label);
+        capk_access_is(on ? CAPK_CHOSEN : 0, text);
+        if (b.w < capk_dp(a, 64)) snprintf(text, sizeof text, "%d", i + 1);      /* else a letter or two of it */
+        else snprintf(text, sizeof text, "%d %s", i + 1, name);
+        capk_font_cut(c, others[0], b.x + pad, y, b.w - pad - (on ? 0 : pad / 2), size, ink, text);
+        if (tabs[i]->news) capk_circle(c, b.x + b.w - pad, b.y + pad, capk_dp(a, 3), px(p->cursor));
+        if (!on) { capk_rect(c, b.x + b.w - 1, b.y + pad, 1, h - 2 * pad, px(p->bar_key)); continue; }
+        capk_button(c, x, 1, bg, bg, "CLOSE SHELL");
+        capk_access_is(0, "end this shell");
+        int cx = x.x + x.w / 2, cy = x.y + h / 2, r = capk_dp(a, 4);
+        uint32_t cross = sure == front ? px(p->ansi[1]) : ink;
+        capk_line(c, cx - r, cy - r, cx + r, cy + r, t, cross);
+        capk_line(c, cx - r, cy + r, cx + r, cy - r, t, cross);
+    }
 }
 
 void app_draw(capk_app *a, capk_canvas *c)
 {
     const palette *p = colors(a);
-    term.ink = p->ink;
-    term.paper = p->bg;
+    for (int i = 0; i < ntabs; i++) { tabs[i]->term.ink = p->ink; tabs[i]->term.paper = p->bg; }
     fit(a);
-    if (!opened) { capk_clear(c, px(p->bg)); return; }
+    if (!ntabs) { capk_clear(c, px(p->bg)); return; }
     draw_screen(a, c, p);
     draw_keys(a, c, p);
     draw_bar(a, c, p);
+    draw_strip(a, c, p);
 }
 
 /* ------------------------------------------------------------------ touch */
@@ -608,10 +777,10 @@ static void set_size(float dp)
 {
     dp = dp < LEAST_DP ? LEAST_DP : dp > MOST_DP ? MOST_DP : dp;
     if (dp == kept.dp) return;
-    float line = y_at / (float)ch;
+    float line = front->y_at / (float)ch;
     kept.dp = dp;
     measure(app);
-    y_at = line * (float)ch;
+    front->y_at = line * (float)ch;
     capk_redraw(app);
 }
 static void keep_size(void)
@@ -621,14 +790,14 @@ static void keep_size(void)
 }
 
 /* a program with a screen of its own has no history to look back at */
-static int wheels(void) { return term.alt || term.mouse; }
+static int wheels(void) { return front->term.alt || front->term.mouse; }
 static void wheel(int lines, float x, float y)
 {
     struct place p = place_at(x, y);
     char s[VT_KEY];
     for (int n = abs(lines); n > 0; n--) {
-        int k = term.mouse ? vt_mouse(&term, lines < 0 ? 64 : 65, 1, p.x, (int)(p.row - term.total), s)
-                           : vt_key(&term, lines < 0 ? VT_UP : VT_DOWN, 0, s);
+        int k = front->term.mouse ? vt_mouse(&front->term, lines < 0 ? 64 : 65, 1, p.x, (int)(p.row - front->term.total), s)
+                           : vt_key(&front->term, lines < 0 ? VT_UP : VT_DOWN, 0, s);
         to_shell(s, (size_t)k);
     }
 }
@@ -636,12 +805,12 @@ static void wheel(int lines, float x, float y)
 static void tapped(float x, float y)
 {
     if (picked) { unpick(); return; }
-    if (over) { type("", 0); return; }
-    if (term.mouse) {
+    if (front->over) { type("", 0); return; }
+    if (front->term.mouse) {
         struct place p = place_at(x, y);
         char s[VT_KEY];
-        to_shell(s, (size_t)vt_mouse(&term, 0, 1, p.x, (int)(p.row - term.total), s));
-        to_shell(s, (size_t)vt_mouse(&term, 0, 0, p.x, (int)(p.row - term.total), s));
+        to_shell(s, (size_t)vt_mouse(&front->term, 0, 1, p.x, (int)(p.row - front->term.total), s));
+        to_shell(s, (size_t)vt_mouse(&front->term, 0, 0, p.x, (int)(p.row - front->term.total), s));
     }
     if (!app->keyboard_up) capk_keyboard(app, 1, &field);
 }
@@ -665,13 +834,21 @@ static int take_handle(float x, float y)        /* the end of the picked text th
 
 static int bar_tap(capk_app *a, float x, float y)
 {
-    if (!bar_h(a) || y > (float)(a->safe_top + bar_h(a))) return 0;
+    int bar = a->safe_top + bar_h(a);
+    if (strip_h(a) && y > (float)bar && y <= (float)(bar + strip_h(a))) {
+        if (capk_inside(close_box(a), x, y)) press_close();
+        else for (int i = 0; i < ntabs; i++) if (capk_inside(tab_box(a, i), x, y)) { show_tab(tabs[i]); break; }
+        capk_redraw(a);
+        return 1;
+    }
+    if (!bar_h(a) || y > (float)bar) return 0;
     if (capk_inside(theme_box(a), x, y)) capk_set_theme(a, a->theme + 1);
     else if (picked) {
         if (capk_inside(bar_button(a, B_COPY), x, y)) copy();
         else if (capk_inside(bar_button(a, B_PASTE), x, y)) { unpick(); paste(); }
         else if (capk_inside(bar_button(a, B_DONE), x, y)) unpick();
-    } else for (int i = B_LESS; i <= B_MORE; i++)
+    } else if (capk_inside(bar_button(a, B_NEW), x, y)) add_tab(a);
+    else for (int i = B_LESS; i <= B_MORE; i++)
         if (capk_inside(bar_button(a, i), x, y)) { set_size(kept.dp + (i == B_MORE ? 1 : -1)); keep_size(); }
     capk_redraw(a);
     return 1;
@@ -687,7 +864,7 @@ int app_input(capk_app *a, const AInputEvent *e)
     static float pinch, pinch_dp;               /* two fingers: how far apart they were at first, and the size then */
     static float turned;                        /* where the wheel's next line counts from */
     static int in_view, dragged;
-    if (!opened) return 0;
+    if (!ntabs) return 0;
     if (AInputEvent_getType(e) == AINPUT_EVENT_TYPE_KEY) return hardware_key(a, e);
     if (AInputEvent_getType(e) != AINPUT_EVENT_TYPE_MOTION) return 0;
     int act = AMotionEvent_getAction(e) & AMOTION_EVENT_ACTION_MASK;
@@ -736,7 +913,7 @@ int app_input(capk_app *a, const AInputEvent *e)
     if (moving) {
         if (act == AMOTION_EVENT_ACTION_MOVE && hypotf(x - down_x, y - down_y) > (float)capk_dp(a, 8)) {
             struct place p = place_at(x + (float)cw / 2, y - grip);
-            if (x > (float)(v.x + term.cols * cw - cw / 2)) p.x = term.cols;
+            if (x > (float)(v.x + front->term.cols * cw - cw / 2)) p.x = front->term.cols;
             pick[moving - 1] = p;
         }
         if (act == AMOTION_EVENT_ACTION_UP || act == AMOTION_EVENT_ACTION_CANCEL) moving = 0;
@@ -754,8 +931,8 @@ int app_input(capk_app *a, const AInputEvent *e)
         capk_redraw(a);
         return 1;
     }
-    int tap = capk_scroll_input(a, &scroll, &y_at, e, v, 3 * ch);
-    if (scroll.moved || act == AMOTION_EVENT_ACTION_SCROLL) follow = y_at >= (float)most() - 1;
+    int tap = capk_scroll_input(a, &scroll, &front->y_at, e, v, 3 * ch);
+    if (scroll.moved || act == AMOTION_EVENT_ACTION_SCROLL) front->follow = front->y_at >= (float)most() - 1;
     if (tap) tapped(x, y);
     return 1;
 }

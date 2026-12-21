@@ -12,6 +12,7 @@ ssize_t read(int fd, void *buf, size_t n);
 ssize_t write(int fd, const void *buf, size_t n);
 ssize_t pread(int fd, void *buf, size_t n, off_t off);
 ssize_t readlink(const char *path, char *buf, size_t n);
+pid_t tcgetpgrp(int fd);
 int close(int fd);
 off_t lseek(int fd, off_t off, int whence);
 int ftruncate(int fd, off_t size);

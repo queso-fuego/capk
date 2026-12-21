@@ -11,6 +11,7 @@
 #include <android/looper.h>
 #include <poll.h>
 #include <pthread.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 /* ---- the runtime and Android */
@@ -52,15 +53,25 @@ int capk_timer_start(capk_timer *t, int ms, capk_call *fn, void *data)
 void capk_timer_stop(capk_timer *t) { t->on = 0; }
 static void fire(capk_timer *t) { if (t->on) { t->on = 0; t->fn(t->data); } }
 
-static struct { int fd, events; ALooper_callbackFunc fn; } watched = { -1, 0, NULL };
+enum { FDS = 16 };
+static struct { int fd, events; ALooper_callbackFunc fn; void *data; } watched[FDS];    /* fn NULL: a free place */
 ALooper *ALooper_forThread(void) { return NULL; }
-int ALooper_addFd(ALooper *l, int f, int ident, int events, ALooper_callbackFunc fn, void *data)
+int ALooper_removeFd(ALooper *l, int f)
 {
-    (void)l; (void)ident; (void)data;
-    watched.fd = f; watched.events = events; watched.fn = fn;
+    (void)l;
+    for (int i = 0; i < FDS; i++) if (watched[i].fn && watched[i].fd == f) watched[i].fn = NULL;
     return 1;
 }
-int ALooper_removeFd(ALooper *l, int f) { (void)l; if (watched.fd == f) watched.fd = -1; return 1; }
+int ALooper_addFd(ALooper *l, int f, int ident, int events, ALooper_callbackFunc fn, void *data)
+{
+    (void)ident;
+    ALooper_removeFd(l, f);
+    int i = 0;
+    while (watched[i].fn) i++;
+    watched[i].fd = f; watched[i].events = events; watched[i].fn = fn; watched[i].data = data;
+    return 1;
+}
+static int watching(void) { int n = 0; for (int i = 0; i < FDS; i++) n += watched[i].fn != NULL; return n; }
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 typedef struct { capk_call *work, *done; void *data; int ready, ran; } job;
@@ -87,12 +98,15 @@ int capk_thread(capk_call *work, capk_call *done, void *data)
 
 static void turn(int ms)                            /* the looper, once */
 {
-    struct pollfd p = { watched.fd, (short)((watched.events & ALOOPER_EVENT_INPUT ? POLLIN : 0) | (watched.events & ALOOPER_EVENT_OUTPUT ? POLLOUT : 0)), 0 };
-    if (poll(&p, 1, ms) > 0 && p.revents) {
-        int ev = (p.revents & POLLIN ? ALOOPER_EVENT_INPUT : 0) | (p.revents & POLLOUT ? ALOOPER_EVENT_OUTPUT : 0) | (p.revents & POLLHUP ? ALOOPER_EVENT_HANGUP : 0);
-        int was = watched.fd;
-        if (!watched.fn(was, ev, NULL) && watched.fd == was) watched.fd = -1;
-    }
+    struct pollfd p[FDS];
+    for (int i = 0; i < FDS; i++)
+        p[i] = (struct pollfd){ watched[i].fn ? watched[i].fd : -1, (short)((watched[i].events & ALOOPER_EVENT_INPUT ? POLLIN : 0) | (watched[i].events & ALOOPER_EVENT_OUTPUT ? POLLOUT : 0)), 0 };
+    if (poll(p, FDS, ms) > 0)
+        for (int i = 0; i < FDS; i++) {
+            int r = p[i].revents, ev = (r & POLLIN ? ALOOPER_EVENT_INPUT : 0) | (r & POLLOUT ? ALOOPER_EVENT_OUTPUT : 0) | (r & POLLHUP ? ALOOPER_EVENT_HANGUP : 0);
+            ALooper_callbackFunc fn = watched[i].fn;
+            if (r && fn && watched[i].fd == p[i].fd && !fn(p[i].fd, ev, watched[i].data) && watched[i].fd == p[i].fd) watched[i].fn = NULL;
+        }
     for (int i = 0; i < 64; i++) {
         pthread_mutex_lock(&lock);
         int now = jobs[i].ready && !jobs[i].ran;
@@ -393,22 +407,98 @@ static void key(int code, int with) { meta = with; AInputEvent e = { .key = code
 static void settle(void)                             /* a shell that asks where the cursor is loses what is typed ahead */
 {
     unsigned was;
-    do { was = term.changes; turn(25); turn(25); } while (term.changes != was);
+    do { was = front->term.changes; turn(25); turn(25); } while (front->term.changes != was);
 }
 static void type_in(const char *s) { settle(); capk__edit_typed(&fake, &field, 0, 0, s, (int)strlen(s), (int)strlen(s)); }
 static int wait_text(const char *want)              /* until it is on the screen or in the history */
 {
     for (int i = 0; i < 300; i++) {
-        char *s = whole(&term);
+        char *s = whole(&front->term);
         int has = strstr(s, want) != NULL;
         free(s);
         if (has) return 1;
         turn(10);
     }
-    printf("     the screen: %s\n", grid(&term));
+    printf("     the screen: %s\n", grid(&front->term));
     return 0;
 }
 static void rest(void) { draw(); fire(&resting); draw(); }
+
+static int has_text(const tab *t, const char *want) { char *s = whole(&t->term); int has = strstr(s, want) != NULL; free(s); return has; }
+static int is_named(int i, const char *want)        /* the tab, before long */
+{
+    char s[128] = "";
+    for (int k = 0; k < 150; k++) { tab_name(tabs[i], s, sizeof s); if (!strcmp(s, want)) return 1; turn(20); }
+    printf("     tab %d is \"%s\"\n", i + 1, s);
+    return 0;
+}
+static int drawn(const char *name)
+{
+    capk_box b;
+    const char *label;
+    draw();
+    for (int i = 0; capk__ui_drawn(i, &b, &label); i++) if (!strcmp(label, name)) return 1;
+    return 0;
+}
+
+static void test_tabs(const char *home)
+{
+    char want[600];
+    CHECK(ntabs == 1 && !drawn("SHELL 1"), "one shell has a row of tabs");
+    int rows = front->term.rows;
+    tab *one = front;
+    mkdir("inner", 0700);
+    type_in("cd inner; echo in-''one\n"); CHECK(wait_text("in-one"), "the first shell");
+    /* a second one, in the same folder, and each has what is typed into it alone */
+    tap_on("+");
+    CHECK(ntabs == 2 && front == tabs[1] && front != one && front->sh && one->sh && front->sh != one->sh, "+ starts no other");
+    rest(); CHECK(drawn("SHELL 1") && drawn("SHELL 2") && front->term.rows < rows && one->term.rows == front->term.rows, "the tabs take no room: %d, %d", front->term.rows, one->term.rows);
+    type_in("PS1='$ '; pwd; echo in-''two\n"); snprintf(want, sizeof want, "%s/inner", home);
+    CHECK(wait_text(want) && wait_text("in-two"), "it is not in the folder of the first");
+    CHECK(!has_text(one, "in-two") && !has_text(front, "in-one"), "they share what is written");
+    type_in("stty size\n"); snprintf(want, sizeof want, "%d %d", front->term.rows, front->term.cols); CHECK(wait_text(want), "its size");
+    CHECK(is_named(0, "inner"), "a tab does not name the folder");
+    type_in("cd ..; sleep 50\n"); CHECK(is_named(1, "sleep"), "a tab does not name the program");
+    /* the other one goes on, is told of, and keeps what was looked at */
+    tap_on("SHELL 1"); CHECK(front == one, "a tab does not come to the front");
+    type_in("i=0; while [ $i -lt 200 ]; do echo line $i; i=$((i+1)); done; sleep 0.5; echo la''ter\n"); wait_text("line 199");
+    draw(); one->follow = 0; one->y_at = 500;
+    key(AKEYCODE_TAB, AMETA_CTRL_ON); CHECK(front == tabs[1] && !one->news, "ctrl tab");
+    float row = (float)(one->y_from * ch) + one->y_at;
+    for (int i = 0; i < 100 && !has_text(one, "later"); i++) turn(20);
+    CHECK(has_text(one, "later") && one->news, "it does not go on, or nothing tells");
+    CHECK((float)(one->y_from * ch) + one->y_at == row, "what was looked at there moves");
+    draw(); shot("tabs"); fake.dark = 0; shot("tabs-light"); fake.dark = 1;
+    key(AKEYCODE_TAB, AMETA_CTRL_ON | AMETA_SHIFT_ON); CHECK(front == one && !one->news && !one->follow, "ctrl shift tab");
+    type_in("echo ty''ped\n"); CHECK(wait_text("typed") && !has_text(tabs[1], "typed") && one->follow, "typing after it");
+    /* a turned phone, and larger text: all of them hear of it */
+    size(2400, 1080, 60, 40, 0, 0); rest(); CHECK(one->term.cols == tabs[1]->term.cols && one->term.cols > 80, "a turn does not reach both: %d, %d", one->term.cols, tabs[1]->term.cols);
+    shot("tabs-wide"); upright(); rest();
+    /* closed: at once, or when a program runs only the second time */
+    tap_on("SHELL 2"); int said_so = toasts;
+    tap_on("CLOSE SHELL"); CHECK(ntabs == 2 && toasts == said_so + 1, "a running program ends without a word");
+    tap_on("SHELL 1"); tap_on("SHELL 2"); tap_on("CLOSE SHELL"); CHECK(ntabs == 2, "the first press counts for ever");
+    tap_on("CLOSE SHELL"); CHECK(ntabs == 1 && front == one && one->sh && watching() == 1, "the second press does not close it: %d", ntabs);
+    rest(); CHECK(!drawn("SHELL 1") && one->term.rows == rows, "one shell, and still a row of tabs");
+    /* as many as there may be; those that end by themselves go, in front or not */
+    for (int i = 0; i < MOST_TABS + 2; i++) { key(AKEYCODE_T, AMETA_CTRL_ON | AMETA_SHIFT_ON); settle(); }
+    CHECK(ntabs == MOST_TABS && watching() == MOST_TABS, "%d tabs", ntabs); rest(); shot("tabs-most");
+    next_tab(1); CHECK(front == one, "after the last comes the first");
+    show_tab(tabs[3]); tab *four = front; type_in("sleep 0.3; exit 5\n"); show_tab(tabs[5]);
+    tab *six = front;
+    for (int i = 0; i < 100 && ntabs == MOST_TABS; i++) turn(20);
+    CHECK(ntabs == MOST_TABS - 1 && front == six && tabs[3] != four, "one that ended behind is still there");
+    type_in("exit\n"); for (int i = 0; i < 100 && ntabs == MOST_TABS - 1; i++) turn(20);
+    CHECK(ntabs == MOST_TABS - 2 && front == tabs[4] && front->sh && !drawn("SHELL 7"), "one that ended in front: %d", ntabs);
+    static const int sizes[][2] = { { 1080, 2400 }, { 2400, 1080 }, { 1700, 1000 }, { 2200, 2000 } };
+    for (size_t i = 0; i < sizeof sizes / sizeof *sizes; i++)
+        for (int k = 0; k < ntabs; k++) { size(sizes[i][0], sizes[i][1], 60, 40, 0, 0); rest(); show_tab(tabs[k]); draw(); }
+    upright(); rest();
+    while (ntabs > 1) { settle(); key(AKEYCODE_W, AMETA_CTRL_ON | AMETA_SHIFT_ON); }
+    key(AKEYCODE_W, AMETA_CTRL_ON | AMETA_SHIFT_ON); CHECK(ntabs == 1 && front->sh, "the last one can be closed");
+    for (int i = 0; i < 10; i++) turn(20);
+    shell_stop(front->sh); front->sh = NULL; for (int i = 0; i < 10; i++) turn(20); CHECK(!front->over && !watching(), "a stopped shell is told of");
+}
 
 static void test_app(const char *home)
 {
@@ -419,22 +509,22 @@ static void test_app(const char *home)
     upright();
     app_init(&fake);
     draw();
-    NEED(opened && shell_runs(), "no shell runs");
+    NEED(ntabs && front->sh, "no shell runs");
     type_in("PS1='$ '; echo $((6*7))-$TERM-$HOME\n");
     char want[300];
     snprintf(want, sizeof want, "42-xterm-256color-%s", home);
     NEED(wait_text(want), "the shell does not do what is typed");
     CHECK(!*nothing && !field.cur, "the keyboard's text stays");
-    type_in("stty size; tty\n"); snprintf(want, sizeof want, "%d %d", term.rows, term.cols);
+    type_in("stty size; tty\n"); snprintf(want, sizeof want, "%d %d", front->term.rows, front->term.cols);
     CHECK(wait_text(want), "the shell does not know the size, %s", want);
     CHECK(wait_text("/dev/pts/"), "the shell is on no terminal");
     /* tap: the keyboard, and the shell hears of the new size */
-    int rows = term.rows;
+    int rows = front->term.rows;
     tap(300, 700); CHECK(keyboard_shown, "a tap does not show the keyboard");
-    rest(); CHECK(term.rows < rows, "the keyboard hides rows"); rows = term.rows;
-    type_in("clear; stty size\n"); snprintf(want, sizeof want, "%d %d", term.rows, term.cols); CHECK(wait_text(want), "the shell was not told of %s", want);
+    rest(); CHECK(front->term.rows < rows, "the keyboard hides rows"); rows = front->term.rows;
+    type_in("clear; stty size\n"); snprintf(want, sizeof want, "%d %d", front->term.rows, front->term.cols); CHECK(wait_text(want), "the shell was not told of %s", want);
     shot("keyboard");
-    capk_keyboard(&fake, 0, NULL); rest(); CHECK(term.rows > rows, "the rows do not come back");
+    capk_keyboard(&fake, 0, NULL); rest(); CHECK(front->term.rows > rows, "the rows do not come back");
     /* CTRL and the next key, from the keyboard and from the row of keys */
     type_in("cat\n"); type_in("catted\n"); wait_text("catted\ncatted");
     tap_on("CTRL"); CHECK(held == VT_CTRL, "CTRL is not held"); type_in("c"); CHECK(!held, "CTRL stays held");
@@ -444,22 +534,22 @@ static void test_app(const char *home)
     /* the history is looked back at, and stays put while more comes */
     type_in("i=0; while [ $i -lt 300 ]; do echo row $i; i=$((i+1)); done; echo la''st\n"); NEED(wait_text("last"), "300 rows");
     draw();
-    CHECK(follow && y_at == (float)most(), "the view is not at the end");
+    CHECK(front->follow && front->y_at == (float)most(), "the view is not at the end");
     touch(AMOTION_EVENT_ACTION_DOWN, 500, 900);
     for (int i = 1; i <= 20; i++) touch(AMOTION_EVENT_ACTION_MOVE, 500, (float)(900 + i * 40));
     usleep(100000);
     touch(AMOTION_EVENT_ACTION_UP, 500, 1700); draw();
-    float looked = y_at;
-    CHECK(!follow && y_at < (float)most() - 500, "a drag does not look back: %g of %d", (double)y_at, most());
-    type_in(""); say("\r\nmore\r\n"); draw(); CHECK(y_at == looked, "the view moves with what comes");
+    float looked = front->y_at;
+    CHECK(!front->follow && front->y_at < (float)most() - 500, "a drag does not look back: %g of %d", (double)front->y_at, most());
+    type_in(""); say("\r\nmore\r\n"); draw(); CHECK(front->y_at == looked, "the view moves with what comes");
     shot("back");
-    type_in("\n"); draw(); CHECK(follow && y_at == (float)most(), "typing does not show the end");
+    type_in("\n"); draw(); CHECK(front->follow && front->y_at == (float)most(), "typing does not show the end");
     /* a word picked, its end moved, copied; pasted */
     type_in("clear; echo hello-there world\n"); wait_text("\nhello-there world"); for (int i = 0; i < 5; i++) turn(20);
     draw();
     int row = 0;
-    while (row < term.rows && (vt_row(&term, row)[0].ch & VT_CHAR) != 'h') row++;
-    float wx = (float)(view_box(&fake).x + 3 * cw + 2), wy = (float)(row_y(term.total + row) + ch / 2);
+    while (row < front->term.rows && (vt_row(&front->term, row)[0].ch & VT_CHAR) != 'h') row++;
+    float wx = (float)(view_box(&fake).x + 3 * cw + 2), wy = (float)(row_y(front->term.total + row) + ch / 2);
     touch(AMOTION_EVENT_ACTION_DOWN, wx, wy); fire(&long_press); touch(AMOTION_EVENT_ACTION_UP, wx, wy);
     CHECK(picked && buzzes, "a long press picks nothing"); shot("picked");
     capk_box v_ = view_box(&fake);
@@ -468,18 +558,18 @@ static void test_app(const char *home)
     tap_on("COPY"); CHECK(!strcmp(clip, "hello-there world"), "copied: \"%s\"", clip); CHECK(!picked, "it stays picked");
     strcpy(clip, "echo pas''ted"); touch(AMOTION_EVENT_ACTION_DOWN, wx, wy); fire(&long_press); touch(AMOTION_EVENT_ACTION_UP, wx, wy); tap_on("PASTE"); type_in("\n"); CHECK(wait_text("\npasted"), "PASTE");
     /* the size of the text */
-    float dp = kept.dp; int cols = term.cols;
-    tap_on("A+"); rest(); CHECK(kept.dp == dp + 1 && saves == 1 && term.cols < cols, "A+: %g, %d saves", (double)kept.dp, saves); tap_on("A-"); rest(); CHECK(term.cols == cols, "A-");
+    float dp = kept.dp; int cols = front->term.cols;
+    tap_on("A+"); rest(); CHECK(kept.dp == dp + 1 && saves == 1 && front->term.cols < cols, "A+: %g, %d saves", (double)kept.dp, saves); tap_on("A-"); rest(); CHECK(front->term.cols == cols, "A-");
     fingers = 1; touch(AMOTION_EVENT_ACTION_DOWN, 400, 800); fingers = 2; second.x = 700; second.y = 800; /* phone.h's getY has both at one height */
     touch(AMOTION_EVENT_ACTION_POINTER_DOWN, 400, 800); second.x = 1000; touch(AMOTION_EVENT_ACTION_MOVE, 400, 800); touch(AMOTION_EVENT_ACTION_POINTER_UP, 400, 800); fingers = 1; touch(AMOTION_EVENT_ACTION_UP, 400, 800);
     CHECK(kept.dp == dp * 2, "two fingers: %g", (double)kept.dp); shot("large"); set_size(dp); rest();
     /* a program with a screen of its own: a drag is arrows, or the wheel */
-    type_in("clear; printf '\\033[?1049h'; cat -v\n"); for (int i = 0; i < 20 && !term.alt; i++) turn(50);
-    CHECK(term.alt, "no alternate screen"); draw();
+    type_in("clear; printf '\\033[?1049h'; cat -v\n"); for (int i = 0; i < 20 && !front->term.alt; i++) turn(50);
+    CHECK(front->term.alt, "no alternate screen"); draw();
     touch(AMOTION_EVENT_ACTION_DOWN, 500, 900); touch(AMOTION_EVENT_ACTION_MOVE, 500, 900 - 2.5f * (float)ch); touch(AMOTION_EVENT_ACTION_UP, 500, 900 - 2.5f * (float)ch);
     CHECK(wait_text("^[[B^[[B"), "a drag is not two arrows"); say("\033[?1000h\033[?1006h"); tap(500, 900); CHECK(wait_text("^[[<0;"), "a tap is no click");
-    tap_on("CTRL"); type_in("c"); type_in("printf '\\033[?1049l\\033[?1000l'\n"); for (int i = 0; i < 40 && (term.alt || term.mouse); i++) turn(50);
-    CHECK(!term.alt && !term.mouse, "the main screen does not come back");
+    tap_on("CTRL"); type_in("c"); type_in("printf '\\033[?1049l\\033[?1000l'\n"); for (int i = 0; i < 40 && (front->term.alt || front->term.mouse); i++) turn(50);
+    CHECK(!front->term.alt && !front->term.mouse, "the main screen does not come back");
     /* a paste that the shell is slow to read */
     type_in("stty -echo; clear; sleep 1; wc -c\n"); for (int i = 0; i < 5; i++) turn(50);
     static char big[60001];
@@ -507,9 +597,9 @@ static void test_app(const char *home)
         }
     fake.keyboard_height = 0; size(2400, 1080, 60, 40, 100, 0); rest(); shot("wide"); upright(); rest();
     /* the end of the shell, and another */
-    type_in("exit 3\n"); CHECK(wait_text("has ended (3)"), "the end is not told"); CHECK(over && !shell_runs(), "it still runs"); shot("ended");
-    type_in("x"); CHECK(!over && shell_runs(), "a key starts no other"); type_in("echo ag''ain\n"); CHECK(wait_text("again"), "the second shell does nothing");
-    shell_stop(); CHECK(!shell_runs(), "it is not stopped"); for (int i = 0; i < 10; i++) turn(20); CHECK(!over, "a stopped shell is told of");
+    type_in("exit 3\n"); CHECK(wait_text("has ended (3)"), "the end is not told"); CHECK(front->over && !front->sh, "it still runs"); shot("ended");
+    type_in("x"); CHECK(!front->over && front->sh, "a key starts no other"); type_in("echo ag''ain\n"); CHECK(wait_text("again"), "the second shell does nothing");
+    test_tabs(home);
 }
 
 int main(int argc, char **argv)
@@ -522,7 +612,8 @@ int main(int argc, char **argv)
     char home[512];
     if (chdir(argv[1]) || !getcwd(home, sizeof home)) { perror(argv[1]); return 1; }
     test_app(home);
-    vt_free(&term);
+    if (front) vt_free(&front->term);
+    free(front);
     if (!fails) printf("ok   term: %d checks\n", checks);
     return fails != 0;
 }

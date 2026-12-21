@@ -3390,6 +3390,22 @@ static void test_term(void)
     CHECK(press("A+") && wait_log("term: text of ", 3000), "A+ does nothing");
     CHECK(press("A-"), "no A-");
     msleep(500);
+    /* a second shell beside it, each with what is typed into it; closed, the first is as it was */
+    sh("logcat -c");
+    type_line("cd /system; who=first");
+    NEED(press("+") && wait_log("term: a shell runs, ", 3000), "+ starts no other shell");
+    msleep(800);
+    type_line("log -p i -t capk $PWD-$who-");
+    CHECK(wait_log("/system--", 5000), "the second shell is not in the first one's folder, or not its own");
+    type_line("sleep 100");
+    msleep(500);
+    NEED(press("SHELL 1"), "there is no tab");
+    type_line("log -p i -t capk is$who");
+    CHECK(wait_log("isfirst", 5000), "the first shell is not the one it was");
+    NEED(press("SHELL 2") && press("CLOSE SHELL") && !log_has("term: 1 shells"), "a running program is ended at once");
+    NEED(press("CLOSE SHELL") && wait_log("term: 1 shells", 2000), "a second press does not close the shell");
+    type_line("log -p i -t capk still$who");
+    CHECK(wait_log("stillfirst", 5000), "the first shell does not go on");
     /* the end of the shell, and another */
     sh("logcat -c");
     type_line("exit 3");
