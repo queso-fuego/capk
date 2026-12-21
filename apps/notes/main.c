@@ -11,6 +11,9 @@
  * The home screen widget shows the note edited last, and a tap on a todo's box there ticks it
  * without the app being opened (capk_widget).
  *
+ * FIND, over the list, shows only the notes that hold what is typed there, with the place where
+ * they do. A note opened from there is at that place, and all such places are marked in it.
+ *
  * SHARE sends a note to another app, and text that another app shares becomes a new note. */
 #include "capk.h"
 #include <math.h>
@@ -39,7 +42,9 @@ static struct {                         /* survives a restart: see capk_keep */
     int cur;                            /* the cursor, a byte offset; never inside a mark */
     float list_y, edit_y;               /* pixels scrolled off the top */
     int64_t edited;                     /* the open note's: its number changes when another app adds one */
-} kept = { -1, 0, 0, 0, 0 };
+    int finding;                        /* the list shows what has query in it */
+    char query[64];
+} kept = { .open = -1 };
 
 static capk_app *app;
 static capk_font *font;                 /* NULL: no TrueType font, the 5x7 one instead */
@@ -103,6 +108,39 @@ static note take_note(int at)
     note n = notes[at];
     memmove(notes + at, notes + at + 1, (size_t)(--nnotes - at) * sizeof *notes);
     return n;
+}
+
+/* What the list shows: the notes that have the query in them, or all of them, each by its number
+   and the first place found, at < 0: none. To be done again when the notes or the query change. */
+static struct { int note, at, len; } *hits;
+static int nhits;
+static char wanted[sizeof kept.query];  /* the query, without the spaces around it; "": all */
+
+static int find_in(const note *n, int from, int *len)   /* as capk_find, but not in a todo's mark */
+{
+    for (int at = from; (at = capk_find(n->text, at, wanted, len)) >= 0; at++) {
+        int start = line_start(n, at);
+        if (!mark_at(n, start) || at >= start + MARK) return at;
+    }
+    return -1;
+}
+
+static void relist(void)
+{
+    const char *q = kept.finding ? kept.query + strspn(kept.query, " ") : "";
+    snprintf(wanted, sizeof wanted, "%s", q);
+    for (size_t k = strlen(wanted); k && wanted[k - 1] == ' '; ) wanted[--k] = 0;
+    nhits = 0;
+    void *more = realloc(hits, (size_t)(nnotes + 1) * sizeof *hits);
+    if (!more) return;
+    hits = more;
+    for (int i = 0; i < nnotes; i++) {
+        int len = 0, at = *wanted ? find_in(&notes[i], 0, &len) : -1;
+        if (*wanted && at < 0) continue;
+        hits[nhits].note = i;
+        hits[nhits].at = at;
+        hits[nhits++].len = len;
+    }
 }
 
 static void sort_notes(void)            /* the last edited first */
@@ -239,6 +277,26 @@ static capk_box list_box(capk_app *a)           /* LIST, at the left of the edit
     capk_box s = capk_safe(a);
     int m = capk_dp(a, 8);
     capk_box b = { s.x + m, s.y + m, capk_dp(a, 72), bar_h(a) - 2 * m };
+    return b;
+}
+static capk_box find_box(capk_app *a)           /* FIND, beside the list's theme button */
+{
+    capk_box t = theme_box(a);
+    int w = capk_dp(a, 64);
+    t.x -= w + capk_dp(a, 8);
+    t.w = w;
+    return t;
+}
+static capk_box close_box(capk_app *a)          /* CLOSE, at the right while finding */
+{
+    capk_box b = list_box(a), s = capk_safe(a);
+    b.x = s.x + s.w - b.w - capk_dp(a, 8);
+    return b;
+}
+static capk_box query_box(capk_app *a)
+{
+    int x = capk_safe(a).x + margin(a);
+    capk_box b = { x, a->safe_top, close_box(a).x - margin(a) - x, bar_h(a) };
     return b;
 }
 static capk_box undo_box(capk_app *a)
@@ -479,10 +537,38 @@ static void open_note(capk_app *a, int i)
     capk_redraw(a);
 }
 
+static void open_hit(capk_app *a, int i)        /* what the list shows at i, at the place found */
+{
+    int at = hits[i].at;
+    if (a->keyboard_up) capk_keyboard(a, 0, NULL);
+    open_note(a, hits[i].note);
+    if (at < 0) return;
+    lay_out(a);
+    kept.edit_y = (float)(capk_edit_place(&edit, at).y - edit.y - view(a).h / 3);
+    move_to(a, at);
+}
+
+static void on_query(capk_app *a) { (void)a; kept.list_y = 0; relist(); LOGI("notes: found %d of %d", nhits, nnotes); }
+static void on_enter(capk_app *a) { capk_keyboard(a, 0, NULL); }
+static capk_edit query = { .text = kept.query, .size = sizeof kept.query, .box = query_box,
+                           .changed = on_query, .enter = on_enter };
+
+static void find(capk_app *a, int on)
+{
+    kept.finding = on;
+    kept.query[0] = 0;
+    kept.list_y = 0;
+    query.cur = query.sel = query.menu = 0;
+    relist();
+    if (on || a->keyboard_up) capk_keyboard(a, on, on ? &query : NULL);
+    capk_redraw(a);
+}
+
 static void new_note(capk_app *a, const char *text)
 {
     note n = { strdup(text), (int)strlen(text), time(NULL) };
     if (!n.text || add_note(0, n)) { free(n.text); return; }
+    kept.finding = 0;                           /* it would not be in what was found */
     open_note(a, 0);
     move_to(a, 0);                              /* in the title */
     capk_keyboard(a, 1, &edit);
@@ -494,6 +580,7 @@ static void close_note(capk_app *a)     /* back to the list; a note with nothing
     if (blank(&notes[kept.open])) { free(take_note(kept.open).text); dirty = 1; }
     edit_note(-1);
     sort_notes();
+    relist();
     save(a);
     capk_redraw(a);
 }
@@ -505,6 +592,7 @@ static void delete_note(capk_app *a)
     forget_gone();
     gone = take_note(kept.open);
     edit_note(-1);
+    relist();
     dirty = 1;
     LOGI("notes: deleted one");
     save(a);
@@ -516,6 +604,7 @@ static void undo(capk_app *a)
     if (!gone.text || add_note(0, gone)) return;
     gone.text = NULL;                           /* the list has it now */
     sort_notes();
+    relist();
     dirty = 1;
     save(a);
     capk_redraw(a);
@@ -561,6 +650,7 @@ static int take_shared(capk_app *a)
     free(text);
     if (blank(&n) || add_note(0, n)) { free(n.text); return 0; }
     LOGI("notes: another app shared %d bytes", n.len);
+    kept.finding = 0;
     open_note(a, 0);
     dirty = 1;
     save(a);
@@ -588,24 +678,26 @@ void app_init(capk_app *a)
     for (int i = 0; restored && kept.open >= 0 && i < nnotes; i++)
         if (notes[i].edited == kept.edited) { kept.open = i; break; }
     drop_blank();
-    edit.font = font;
+    edit.font = query.font = font;
+    query.cur = query.sel = (int)strlen(kept.query);
     if (!restored && take_shared(a)) return;
     edit_note(kept.open < nnotes ? kept.open : -1);
     move_to(a, kept.cur);
     edit.follow = 0;                            /* it stays scrolled as it was */
     if (kept.open < 0) sort_notes();
+    relist();
 }
 
 /* ------------------------------------------------------------------ draw */
 
-typedef struct { uint32_t bg, bar, key, ink, dim, line, accent, on_accent; } palette;
+typedef struct { uint32_t bg, bar, key, ink, dim, line, accent, on_accent, found; } palette;
 static const palette light = {
     RGB(255, 253, 245), RGB(248, 226, 160), RGB(236, 206, 122), RGB(40, 36, 28), RGB(120, 112, 96),
-    RGB(232, 226, 208), RGB(40, 140, 90), RGB(255, 255, 255),
+    RGB(232, 226, 208), RGB(40, 140, 90), RGB(255, 255, 255), RGB(255, 222, 110),
 };
 static const palette dark = {
     RGB(24, 23, 20), RGB(44, 40, 30), RGB(74, 66, 44), RGB(238, 232, 216), RGB(150, 142, 124),
-    RGB(48, 45, 38), RGB(90, 190, 130), RGB(20, 24, 20),
+    RGB(48, 45, 38), RGB(90, 190, 130), RGB(20, 24, 20), RGB(112, 88, 20),
 };
 
 static void clamp_scroll(float *y, int h, int room)
@@ -653,9 +745,40 @@ static int summary(const note *n, char *title, char *under, size_t size)
     return named;
 }
 
-static void draw_top(capk_app *a, capk_canvas *c, const palette *p, int x, const char *text)
+/* The line that a match of len bytes at at is in, from a little before it, into out; the match is
+   *len bytes at the place returned */
+static int around(const note *n, int at, int *len, char *out, size_t size)
 {
-    int s = scale(a), room = theme_box(a).x - x - capk_dp(a, 8);
+    int from = line_start(n, at), end = line_end(n, at + *len), k = 0;
+    if (mark_at(n, from)) from += MARK;
+    int near = at;
+    for (int i = 0; i < 20 && near > from; i++) near = prev_char(n->text, near);
+    if (near > from) {                          /* from a word's start, if there is one */
+        int word = near + (int)strcspn(n->text + near, " ");
+        from = word < at ? word + 1 : near;
+        k = snprintf(out, size, "\xe2\x80\xa6");
+    }
+    int room = (int)size - 1 - k, m = end - from < room ? end - from : (int)capk_char_start(n->text + from, (size_t)room);
+    memcpy(out + k, n->text + from, (size_t)m);
+    out[k + m] = 0;
+    for (char *s = out; *s; s++) if (*s == '\n') *s = ' ';
+    at += k - from;
+    if (at + *len > k + m) *len = k + m > at ? k + m - at : 0;
+    return at;
+}
+
+/* the ground of len bytes at at in s, a text drawn at x, y and cut at w */
+static void draw_mark(capk_canvas *c, const palette *p, int px, int x, int y, int w, const char *s, int at, int len)
+{
+    int l = text_w(px, s, at), r = l + text_w(px, s + at, len);
+    if (r > w) r = w;
+    if (r > l) capk_rect(c, x + l, y, r - l, line_h(px), p->found);
+}
+
+/* the bar over the list or a note; what is right of its text starts at right */
+static void draw_top(capk_app *a, capk_canvas *c, const palette *p, int x, int right, const char *text)
+{
+    int s = scale(a), room = right - x - capk_dp(a, 8);
     capk_box t = top_bar(a);
     capk_rect(c, t.x, t.y, t.w, t.h, p->bar);
     int ts = capk_text_fit(s, 1, room, text);
@@ -667,28 +790,46 @@ static void draw_list(capk_app *a, capk_canvas *c, const palette *p)
 {
     int s = scale(a), rh = row_h(a), m = margin(a), px = text_px(a), sp = small_px(a);
     capk_box v = view(a), safe = capk_safe(a);
-    clamp_scroll(&kept.list_y, nnotes * rh, v.h);
-    capk_access_list(c, v, kept.list_y, (float)(nnotes * rh - v.h));
-    for (int i = (int)(kept.list_y / rh); i < nnotes; i++) {
+    clamp_scroll(&kept.list_y, nhits * rh, v.h);
+    capk_access_list(c, v, kept.list_y, (float)(nhits * rh - v.h));
+    for (int i = (int)(kept.list_y / rh); i < nhits; i++) {
+        const note *n = &notes[hits[i].note];
         int y = v.y + i * rh - (int)lroundf(kept.list_y);
         if (y >= v.y + v.h) break;
         char title[128], under[192], date[16];
-        int named = summary(&notes[i], title, under, sizeof title);
-        when(date, sizeof date, notes[i].edited);
+        int named = summary(n, title, under, sizeof title), at = hits[i].at, len = hits[i].len;
+        int in_text = at >= 0 && !in_title(n, at);
+        if (in_text) at = around(n, at, &len, under, sizeof under);
+        when(date, sizeof date, n->edited);
         capk_box r = { safe.x, y, safe.w, rh }, seen = capk_cross(r, v);
         if (seen.h) capk_button(c, seen, 1, p->bg, p->bg, title);       /* a tap target, for tests too */
         int ty = y + (rh - line_h(px) - line_h(sp)) / 2, dw = text_w(sp, date, (int)strlen(date));
+        if (at >= 0 && !in_text && at + len <= (int)strlen(title))
+            draw_mark(c, p, px, r.x + m, ty, r.w - 3 * m - dw, title, at, len);
         text_cut(c, px, r.x + m, ty, r.w - 3 * m - dw, named ? p->ink : p->dim, title);
         text_at(c, sp, r.x + r.w - m - dw, ty + (line_h(px) - line_h(sp)) / 2, p->dim, date,
                 (int)strlen(date));
-        text_cut(c, sp, r.x + m, ty + line_h(px), r.w - 2 * m, p->dim, under);
+        if (in_text) draw_mark(c, p, sp, r.x + m, ty + line_h(px), r.w - 2 * m, under, at, len);
+        text_cut(c, sp, r.x + m, ty + line_h(px), r.w - 2 * m, in_text ? p->ink : p->dim, under);
         capk_rect(c, r.x + m, y + rh - capk_dp(a, 1), r.w - 2 * m, capk_dp(a, 1), p->line);
     }
-    if (!nnotes) capk_text_center(c, v, s, p->dim, "NO NOTES YET");
+    if (!nhits) capk_text_center(c, v, s, p->dim, nnotes ? "NOTHING FOUND" : "NO NOTES YET");
 
-    char text[32];
-    snprintf(text, sizeof text, "%d NOTE%s", nnotes, nnotes == 1 ? "" : "S");
-    draw_top(a, c, p, safe.x + m, text);
+    if (kept.finding) {
+        capk_box t = top_bar(a), q = query_box(a);
+        int y = q.y + (q.h - line_h(px)) / 2;
+        capk_rect(c, t.x, t.y, t.w, t.h, p->bar);
+        query.px = px;
+        if (!*kept.query) text_cut(c, px, q.x + capk_dp(a, 4), y, q.w, p->dim, "Find in the notes");
+        capk_edit_draw(a, c, &query, p->ink, p->accent, 1);
+        capk_rect(c, q.x, y + line_h(px) + capk_dp(a, 2), q.w, capk_dp(a, 1), p->dim);
+        capk_button(c, close_box(a), s, p->key, p->ink, "CLOSE");
+    } else {
+        char text[32];
+        snprintf(text, sizeof text, "%d NOTE%s", nnotes, nnotes == 1 ? "" : "S");
+        draw_top(a, c, p, safe.x + m, find_box(a).x, text);
+        capk_button_fit(c, a, find_box(a), s, p->key, p->ink, "FIND");
+    }
     capk_box u = undo_bar(a), b = bottom_bar(a);
     if (u.h) {
         char title[128], under[192];
@@ -728,6 +869,24 @@ static capk_box tick_box(capk_app *a, const capk_row *r)       /* the whole of w
     return b;
 }
 
+/* the ground of each place in the open note that has what is looked for */
+static void draw_found(capk_canvas *c, const palette *p, capk_box v, int top)
+{
+    const note *n = &notes[kept.open];
+    int len = 0, at = *wanted ? find_in(n, 0, &len) : -1;
+    for (int i = 0; i < edit.nrows && at >= 0; i++) {
+        const capk_row *r = &edit.rows[i];
+        int y = top + r->y;
+        while (at >= 0 && at < r->to) {
+            int from = at > r->from ? at : r->from, to = at + len < r->to ? at + len : r->to;
+            if (to > from && y < v.y + v.h && y + line_h(r->px) > v.y)
+                draw_mark(c, p, r->px, edit.x + r->x, y, v.w, n->text + r->from, from - r->from, to - from);
+            if (at + len > r->to) break;        /* it goes on in the next row */
+            at = find_in(n, at + len, &len);
+        }
+    }
+}
+
 static void draw_editor(capk_app *a, capk_canvas *c, const palette *p)
 {
     const note *n = &notes[kept.open];
@@ -751,6 +910,7 @@ static void draw_editor(capk_app *a, capk_canvas *c, const palette *p)
     kept.edited = n->edited;
 
     int top = edit.y = g.y - (int)lroundf(kept.edit_y), boxes = 0;
+    draw_found(c, p, v, top);
     capk_edit_under(a, c, &edit, p->accent);
     for (int i = 0; i < edit.nrows; i++) {
         const capk_row *r = &edit.rows[i];
@@ -789,7 +949,7 @@ static void draw_editor(capk_app *a, capk_canvas *c, const palette *p)
     if (total) snprintf(text, sizeof text, "%d/%d DONE", d, total);
     else snprintf(text, sizeof text, "%s", date);
     capk_box l = list_box(a), b = bottom_bar(a);
-    draw_top(a, c, p, l.x + l.w + capk_dp(a, 12), text);
+    draw_top(a, c, p, l.x + l.w + capk_dp(a, 12), theme_box(a).x, text);
     capk_button(c, l, s, p->key, p->ink, "LIST");
     capk_rect(c, b.x, b.y, b.w, b.h, p->bar);
     if (!button(a, 0, KEYS).h) return;
@@ -894,7 +1054,7 @@ void app_draw(capk_app *a, capk_canvas *c)
 {
     const palette *p = a->dark ? &dark : &light;
     capk_clear(c, p->bg);
-    if (kept.open < 0) draw_list(a, c, p);
+    if (kept.open < 0) { draw_list(a, c, p); if (kept.finding) capk_edit_over(a, c, &query, p->accent); }
     else { draw_editor(a, c, p); capk_edit_over(a, c, &edit, p->accent); }
 }
 
@@ -904,10 +1064,11 @@ static int key(capk_app *a, const AInputEvent *e)
 {
     int code = AKeyEvent_getKeyCode(e), action = AKeyEvent_getAction(e);
     int down = action == AKEY_EVENT_ACTION_DOWN;
-    if (code == AKEYCODE_BACK) {                /* hides the keyboard, then closes the note */
-        if (kept.open < 0) return 0;
+    if (code == AKEYCODE_BACK) {                /* hides the keyboard, then closes the note, then the search */
+        if (kept.open < 0 && !kept.finding) return 0;
         if (action == AKEY_EVENT_ACTION_UP) {
             if (a->keyboard_up) { capk_keyboard(a, 0, NULL); capk_redraw(a); }
+            else if (kept.open < 0) find(a, 0);
             else close_note(a);
         }
         return 1;
@@ -923,7 +1084,7 @@ static int key(capk_app *a, const AInputEvent *e)
 static void tap_list(capk_app *a, float y)
 {
     int i = (int)((y - view(a).y + kept.list_y) / row_h(a));
-    if (i >= 0 && i < nnotes) open_note(a, i);
+    if (i >= 0 && i < nhits) open_hit(a, i);
 }
 
 static void tap_page(capk_app *a, float x, float y)     /* ticks a box, or places the cursor */
@@ -941,7 +1102,9 @@ static void tap_page(capk_app *a, float x, float y)     /* ticks a box, or place
 static void press_list(capk_app *a, float x, float y)
 {
     int n = list_buttons();
-    if (capk_inside(button(a, 0, n), x, y)) new_note(a, NEW_NOTE);
+    if (kept.finding && capk_inside(close_box(a), x, y)) find(a, 0);
+    else if (!kept.finding && capk_inside(find_box(a), x, y)) find(a, 1);
+    else if (capk_inside(button(a, 0, n), x, y)) new_note(a, NEW_NOTE);
     else if (capk_inside(button(a, 1, n), x, y)) new_note(a, NEW_LIST);
     else if (n > 2 && capk_inside(button(a, 2, n), x, y)) {
         if (capk_widget_pin(a)) capk_toast(a, "Add it from the home screen: long press there, then Widgets");
@@ -970,6 +1133,7 @@ int app_input(capk_app *a, const AInputEvent *e)
     static int on, moved;
     static float start_y, last_y;
     if (kept.open >= 0 && capk_edit_input(a, &edit, e)) return 1;
+    if (kept.open < 0 && kept.finding && capk_edit_input(a, &query, e)) return 1;
     if (AInputEvent_getType(e) == AINPUT_EVENT_TYPE_KEY) return key(a, e);
     if (AInputEvent_getType(e) != AINPUT_EVENT_TYPE_MOTION) return 0;
     int action = AMotionEvent_getAction(e) & AMOTION_EVENT_ACTION_MASK;
@@ -980,7 +1144,7 @@ int app_input(capk_app *a, const AInputEvent *e)
         capk_redraw(a);
     } else if (action == AMOTION_EVENT_ACTION_DOWN) {
         on = moved = 0;
-        if (capk_inside(theme_box(a), x, y)) capk_set_theme(a, a->theme + 1);
+        if ((kept.open >= 0 || !kept.finding) && capk_inside(theme_box(a), x, y)) capk_set_theme(a, a->theme + 1);
         else if (capk_inside(view(a), x, y)) { on = 1; start_y = last_y = y; }
         else if (kept.open < 0) press_list(a, x, y);
         else press_editor(a, x, y);

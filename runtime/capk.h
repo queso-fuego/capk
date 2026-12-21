@@ -120,6 +120,10 @@ int      capk_utf8_put(char *d, unsigned cp);
 /* where the character starts that byte at of s is in. To cut s at n bytes at most:
    s[capk_utf8_start(s, n)] = 0. The character before at: capk_utf8_start(s, at - 1). */
 size_t   capk_utf8_start(const char *s, size_t at);
+/* the next place at or after byte from where find is in text, and in *len how many bytes of text it
+   takes; -1: none. Upper and lower case are the same (Latin, Greek, Cyrillic), as are curly and
+   straight quotes, the dashes, and a line's end and a space. */
+int      capk_find(const char *text, int from, const char *find, int *len);
 /* The same for what a person sees as one character (runtime/emoji.c), which can be several code
    points: a letter and the accents after it, a flag, an emoji of several with joiners between them.
    A cursor goes from one to the next, and a string is best cut between two. capk_char_next is where

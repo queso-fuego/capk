@@ -159,7 +159,9 @@ STOP holds it still. It draws into a 4x multisampled framebuffer, for smooth edg
 `apps/notes` keeps notes and todo lists. Each has a title and plain text; a line starting with `[ ]` or
 `[x]` is a todo, shown with a box that a tap ticks, so one note can hold both. TODO gives the
 cursor's line a box or takes it away, and Enter in a list starts the next todo. The list of
-notes has the last edited first, with how much of each is done and what comes next. DELETE can
+notes has the last edited first, with how much of each is done and what comes next. FIND shows
+only the notes with what is typed there, in either case, and the line it is in; a note opened from
+there is at that place, with every such place marked. DELETE can
 be undone until another note is opened. The text is in the phone's own font, wrapped, with a
 cursor placed by a tap and text selected by a long press (as in every app here that is typed
 into), and everything is saved as it is typed, in one file. SHARE sends a note to another app, and
@@ -557,6 +559,8 @@ it, and delete the two overlay files.
 - `tests/cff_test.c` runs `runtime/cff.c` on the host under ASan/UBSan, on CFF and CFF2 fonts the
   test writes itself: the same shapes drawn by each operator, with subroutines, hints and blends;
   the fonts damaged; then text that needs a second font, and where its lines end
+- `tests/notes_test.c` runs all of `apps/notes/main.c` on the host under ASan/UBSan, with the files and
+  the keyboard faked: what FIND finds and shows, and where a note opened from it is
 - `tests/net_test.c` runs `runtime/net.c` on the host against a server in the test, on
   127.0.0.1: headers, bodies with 0 bytes, 1 MiB in pieces, bad addresses, failures; and
   https through a fake TLS layer, including a connection cut instead of closed (the end only
@@ -673,7 +677,8 @@ What the runtime offers, and an app that shows each:
   state: work out the boxes from the screen size when drawing, and again when a touch comes in.
   `capk_text` takes UTF-8 and draws a hollow box for what the 5x7 font lacks; `capk_utf8_next`,
   `capk_utf8_put` and `capk_utf8_start` read, write and find the start of a character. `apps/pad`
-  and `apps/keys` show the pattern.
+  and `apps/keys` show the pattern. `capk_find` finds one text in another in either case, for a
+  search as in `apps/notes` and `apps/read`.
 - **Lists that scroll** (`runtime/scroll.c`): `capk_scroll_input` takes the touches and the mouse's
   wheel, and says when one was a tap; `capk_scroll_move` lets a quick swipe run on; `capk_scroll_bar`
   shows how far down it is. `apps/music` and `apps/video` use them.

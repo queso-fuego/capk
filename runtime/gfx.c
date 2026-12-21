@@ -121,6 +121,36 @@ size_t capk_utf8_start(const char *s, size_t at)
     return at;
 }
 
+/* the character at *s as a search takes it: without case, straight quotes, plain spaces */
+static unsigned plain(const char **s)
+{
+    unsigned c = capk_utf8_next(s);
+    if (c == 0x2018 || c == 0x2019) return '\'';
+    if (c == 0x201c || c == 0x201d) return '"';
+    if (c == 0xa0 || c == '\n') return ' ';
+    if (c == 0x2013 || c == 0x2010 || c == 0x2011) return '-';
+    if (c < 0x80) return c >= 'A' && c <= 'Z' ? c + 32 : c;
+    if ((c >= 0xc0 && c <= 0xde && c != 0xd7) || (c >= 0x391 && c <= 0x3a9) || (c >= 0x410 && c <= 0x42f)) return c + 32;
+    if (c >= 0x400 && c <= 0x40f) return c + 80;
+    if ((c >= 0x100 && c <= 0x137) || (c >= 0x14a && c <= 0x177)) return c | 1;
+    if ((c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17e)) return c & 1 ? c + 1 : c;
+    return c;
+}
+
+int capk_find(const char *text, int from, const char *find, int *len)
+{
+    if (!*find || from < 0) return -1;
+    const char *f = find;
+    unsigned first = plain(&f);
+    for (const char *s = text + from; *s; ) {
+        const char *start = s, *q = f, *t;
+        if (plain(&s) != first) continue;
+        for (t = s; *q && *t; ) if (plain(&q) != plain(&t)) { q = "x"; break; }
+        if (!*q) { *len = (int)(t - start); return (int)(start - text); }
+    }
+    return -1;
+}
+
 int capk_splice(char *text, size_t size, int from, int to, const char *utf8)
 {
     size_t len = strlen(text), k = strlen(utf8), rest = len - (size_t)to;

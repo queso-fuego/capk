@@ -3,14 +3,19 @@
 Ideas for capk, roughly in order of usefulness. Each new feature should get a small example app.
 
 ## Next
-- [ ] **More text**: shaping (Arabic, Indic)
+Nothing for now.
 
-Later, given some tags to test with: **NFC**, reading and writing them. As Bluetooth LE, but much smaller.
+Later, if wanted:
+- **Shaping**: right-to-left text and Arabic's joined letters first, with the cursor in lines of both
+  directions; then Hindi and the other Indic scripts. Until then their characters are boxes.
+- **NFC**: reads and writes tags. As Bluetooth LE, but much smaller; needs some tags to test with.
 
 Perhaps, for fun: a live wallpaper, an on-screen keyboard. Not planned: Vulkan (GLES 3 is enough for
 these apps), and more games or sensor apps, which would mostly repeat what is there.
 
 ## Features
+- [x] **Finding in notes**: FIND over the list shows the notes that hold what is typed, each with the line it is
+      in, and opens them there (`capk_find`, which read's search shares).
 - [x] **Chinese, Japanese and Korean**, Thai, arrows and signs: what a text's font lacks comes from the
       phone's other fonts, PostScript outlines included (`runtime/cff.c`), and lines end where there are no
       spaces. Not done: vertical text, a book's own language (the phone's decides which shapes a
@@ -181,7 +186,7 @@ these apps), and more games or sensor apps, which would mostly repeat what is th
 - [x] **notes**: notes and todo lists in plain text, with boxes to tick, a cursor placed by a
       tap, undo for a deleted note, all in one file saved as it is typed.
       Done since: a home screen widget with the note edited last, whose todos can be ticked there.
-      Not done: a search, a widget for a chosen note
+      Not done: a widget for a chosen note
 - [x] **read**: a reader for PDF (Android's PdfRenderer) and EPUB (zip, XHTML, CSS and page layout
       in C), with a library, contents, bookmarks, search, and "Open with".
       Not done: a PDF's outline and passwords, selecting a book's text, covers, an EPUB's own fonts, SVG

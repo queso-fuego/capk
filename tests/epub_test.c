@@ -144,15 +144,15 @@ static void check_chapter(const epub *b)
 static void check_find(const epub *b)
 {
     doc *d = epub_chapter(b, 1);
-    int len, at = d ? doc_find(d, "XYLOPHONE", 0, &len) : -1;
+    int len, at = d ? capk_find(d->text, 0, "XYLOPHONE", &len) : -1;
     CHECK(at > 0 && len == 9 && !strncmp(d->text + at, "Xylophone", 9), "a search finds nothing");
-    CHECK(d && doc_find(d, "xylophone", at + 1, &len) < 0, "or finds it twice");
-    CHECK(d && doc_find(d, "", 0, &len) < 0, "an empty search finds something");
+    CHECK(d && capk_find(d->text, at + 1, "xylophone", &len) < 0, "or finds it twice");
+    CHECK(d && capk_find(d->text, 0, "", &len) < 0, "an empty search finds something");
     doc_free(d);
     d = epub_chapter(b, 0);
-    at = d ? doc_find(d, "CAF\xc3\x89, na\xc3\xafve", 0, &len) : -1;
+    at = d ? capk_find(d->text, 0, "CAF\xc3\x89, na\xc3\xafve", &len) : -1;
     CHECK(at > 0 && len == 13, "a search does not see past accents' case");
-    at = d ? doc_find(d, "\"quoted\"", 0, &len) : -1;
+    at = d ? capk_find(d->text, 0, "\"quoted\"", &len) : -1;
     CHECK(at > 0 && len == 12, "a search does not see past curly quotes");
     doc_free(d);
 }
@@ -181,7 +181,7 @@ static void check_layout(const epub *b)
         }
     /* a place holds when the text size changes */
     laid *t = lay_out(b, 1, &the_look);
-    int len, at = t ? doc_find(t->d, "xylophone", 0, &len) : -1;
+    int len, at = t ? capk_find(t->d->text, 0, "xylophone", &len) : -1;
     int pg = t ? laid_page(t, at) : 0;
     CHECK(t && pg > 5 && t->pg[pg].from <= at && (pg + 1 == t->npg || t->pg[pg + 1].from > at), "the word is not on page %d", pg);
     laid_free(t);

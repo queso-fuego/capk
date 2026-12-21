@@ -26,6 +26,7 @@
 #             tests/build/compass/*.png (without the DejaVu fonts: with the 5x7 font)
 #   blue      apps/blue: what it makes of what devices send, noise; and all of the app with Bluetooth faked.
 #             Its screens are left in tests/build/blue/*.png
+#   notes     apps/notes: finding, with all of the app but its widget. Its screens are left in tests/build/notes/*.png
 #   weather   apps/weather: JSON and forecasts, whole and damaged; and all of the app and its widget with the
 #             network faked. Its screens are left in tests/build/weather/*.png
 #   track     all of apps/track with the GPS faked, ASan + UBSan: walks of a known length with a GPS's
@@ -69,7 +70,7 @@ CHECK := $(B)/checkapk
 HAVE_CLANG := $(shell command -v clang)
 HAVE_GCC   := $(shell command -v gcc)
 
-check: kat gfx font emoji cff edit access files net share decode mp4 music video scan png tuner compass track noise recorder term blue weather maze epub read platform runtime $(APPS:%=app-%) tamper keygen
+check: kat gfx font emoji cff edit access files net share decode mp4 music video scan png tuner compass track noise recorder term blue weather notes maze epub read platform runtime $(APPS:%=app-%) tamper keygen
 	@echo "all tests passed"
 
 keygen: $(CHECK) | shared
@@ -300,6 +301,14 @@ blue: $(B)/blue_test
 	@rm -rf $(B)/blue && mkdir -p $(B)/blue
 	@$< $(B)/blue $(FONTS)/DejaVuSans.ttf $(FONTS)/DejaVuSans-Bold.ttf
 
+# apps/notes with the files, the keyboard and the clipboard faked, and its screens in build/notes/*.png
+NOTES_C := $(addprefix $(TOP)/runtime/,edit.c gfx.c ui.c) $(FONT_C) $(TOP)/tools/png.c
+$(B)/notes_test: notes_test.c check.h phone.h $(TOP)/apps/notes/main.c $(NOTES_C) $(TOP)/runtime/capk.h $(TOP)/tools/png.h | $(B)
+	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -o $@ $< $(NOTES_C) -lz -lm
+notes: $(B)/notes_test
+	@rm -rf $(B)/notes && mkdir -p $(B)/notes
+	@$< $(B)/notes $(FONTS)/DejaVuSans.ttf $(FONTS)/DejaVuSans-Bold.ttf
+
 # the weather: its forecasts, whole and damaged, and its main.c with the network, the place and the clock
 # faked, and its screens in build/weather/*.png
 WEATHER   := $(TOP)/apps/weather
@@ -416,4 +425,4 @@ tamper: app-hello
 clean:
 	rm -rf $(B)
 
-.PHONY: check shared runtime kat gfx font emoji cff edit access files net share decode music music-asan music-tsan video scan png tuner track noise term blue weather maze epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean
+.PHONY: check shared runtime kat gfx font emoji cff edit access files net share decode music music-asan music-tsan video scan png tuner track noise term blue weather notes maze epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean

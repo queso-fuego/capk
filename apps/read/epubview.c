@@ -98,7 +98,7 @@ static void find_all(job *j)            /* a job back for each chapter; j itself
         int c = (first + i) % b->nch, len;
         doc *d = epub_chapter(b, c);
         job *r = NULL;
-        for (int p = d ? doc_find(d, j->text, 0, &len) : -1; p >= 0 && total < MAX_HITS; p = doc_find(d, j->text, p + len, &len)) {
+        for (int p = d ? capk_find(d->text, 0, j->text, &len) : -1; p >= 0 && total < MAX_HITS; p = capk_find(d->text, p + len, j->text, &len)) {
             if (!r && !(r = calloc(1, sizeof *r))) break;
             hit *more = realloc(r->hits, (size_t)(r->nhits + 1) * sizeof *more);
             if (!more) break;

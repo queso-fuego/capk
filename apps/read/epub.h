@@ -93,8 +93,5 @@ int   epub_link(const epub *b, int i, const char *href, char **id);
 char *epub_picture(const epub *b, int i, const char *src, size_t head, size_t *size);
 /* the size of a PNG, JPEG, GIF or WebP from its first bytes: 1, or 0 for anything else */
 int   picture_size(const void *data, size_t n, int *w, int *h);
-/* the next place at or after byte from where find is in d's text, any case, and *len, how many bytes
-   of the text it takes; -1: none */
-int   doc_find(const doc *d, const char *find, int from, int *len);
 
 #endif

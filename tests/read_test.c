@@ -416,7 +416,7 @@ static void check_epub(void)
     /* the place stays when the text's size, the margins or the screen change */
     int len;
     doc *d = epub_chapter(epubview_book(), 1);
-    int word = doc_find(d, "xylophone", 0, &len);
+    int word = capk_find(d->text, 0, "xylophone", &len);
     doc_free(d);
     middle();
     CHECK(press("SEARCH") && the_app.keyboard_up && keyboard_on, "SEARCH brings no keyboard");

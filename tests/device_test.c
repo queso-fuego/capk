@@ -1551,8 +1551,16 @@ static void test_notes(void)
     sh("shell input text capk%%stwo");
     restart(&s);
     NEED(button(&s, "LIST", &b) && button(&s, "TICK 2", &b), "the open note is not kept");
+    /* found by what is in it, whichever its case, and opened from there */
+    sh("logcat -c");
+    NEED(press("LIST") && press("FIND"), "no LIST or FIND");
+    msleep(1000);
+    sh("shell input text CAPK%%sTWO");
+    CHECK(wait_log("notes: found 1 of", 3000), "FIND does not find the note");
+    NEED(press("capk list2") && !list(&s) && button(&s, "TICK 2", &b), "the note found does not open");
     NEED(press("DELETE"), "no DELETE");
     CHECK(noted("capk oneZZ", 0), "DELETE does not delete");
+    NEED(press("CLOSE"), "the search is not there after the note");
     NEED(press("UNDO"), "no UNDO");
     CHECK(noted("capk oneZZ", 1), "UNDO does not bring it back");
     NEED(press("capk list2") && button_now("TICK 2"), "a tap in the list does not open the note");
