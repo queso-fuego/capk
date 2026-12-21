@@ -3,9 +3,10 @@
  * those that tell a screen reader what is on the screen, which every app has, and those of one that an alarm can
  * start (WAKE := 1), that plays on in the background (PLAY := 1), that has a home screen widget
  * (WIDGET := 1), that asks where the phone is (LOCATION := 1), that gives other apps files
- * (SHARE := 1), that records on in the background (RECORD := 1), or that uses Bluetooth LE (BLE := 1).
+ * (SHARE := 1), that records on in the background (RECORD := 1), that uses Bluetooth LE (BLE := 1),
+ * or that Android runs every so often (JOB := 1).
  *
- *   mkdex classes.dex access|wake|play|widget|location|share|record|ble ...
+ *   mkdex classes.dex access|wake|play|widget|place|location|share|record|ble|job ...
  *
  * Android loads an app's native code by itself only for a NativeActivity, and tells a service,
  * a receiver, a provider or a listener things only through a class of the app's own. So this writes the
@@ -20,7 +21,7 @@
  *   }
  *
  * onReceive is Java_capk_Wake_onReceive in runtime/wake.c; those of the others are in runtime/access.c,
- * play.c, widget.c, location.c, share.c, record.c and ble.c.
+ * play.c, widget.c, place.c, location.c, share.c, record.c, ble.c and job.c.
  * Format: https://source.android.com/docs/core/runtime/dex-format (version 035).
  */
 #define TOOL "mkdex"
@@ -70,14 +71,17 @@ static const class classes[] = {
     { "widget", "Lcapk/Widget;", "Landroid/content/BroadcastReceiver;", NULL,
       { { "onReceive", "(" CONTEXT INTENT ")V" } } },
     /* where the phone is; the interface's other methods have a body of their own */
-    { "location", "Lcapk/Place;", "Ljava/lang/Object;", "Landroid/location/LocationListener;",
+    { "place", "Lcapk/Place;", "Ljava/lang/Object;", "Landroid/location/LocationListener;",
       { { "onLocationChanged", "(Landroid/location/Location;)V" }, { "onProviderDisabled", "(Ljava/lang/String;)V" },
         { "onProviderEnabled", "(Ljava/lang/String;)V" } } },
-    { "location", "Lcapk/Sky;", "Landroid/location/GnssStatus$Callback;", NULL,
+    { "place", "Lcapk/Sky;", "Landroid/location/GnssStatus$Callback;", NULL,
       { { "onSatelliteStatusChanged", "(Landroid/location/GnssStatus;)V" } } },
     /* the service that keeps that going */
     { "location", "Lcapk/Follow;", "Landroid/app/Service;", NULL,
       { { "onBind", "(" INTENT ")Landroid/os/IBinder;" }, { "onStartCommand", "(" INTENT "II)I" } } },
+    /* what Android runs every so often */
+    { "job", "Lcapk/Job;", "Landroid/app/job/JobService;", NULL,
+      { { "onStartJob", "(Landroid/app/job/JobParameters;)Z" }, { "onStopJob", "(Landroid/app/job/JobParameters;)Z" } } },
     /* the service that keeps a recording going */
     { "record", "Lcapk/Record;", "Landroid/app/Service;", NULL,
       { { "onBind", "(" INTENT ")Landroid/os/IBinder;" }, { "onStartCommand", "(" INTENT "II)I" } } },
@@ -345,7 +349,7 @@ int main(int argc, char **argv)
             if (!strcmp(classes[k].option, argv[i])) chosen[nchosen++] = &classes[k];
         if (nchosen == had) argc = 0;
     }
-    if (argc < 3) { fprintf(stderr, "usage: mkdex classes.dex access|wake|play|widget|location|share|record|ble ...\n"); return 2; }
+    if (argc < 3) { fprintf(stderr, "usage: mkdex classes.dex access|wake|play|widget|place|location|share|record|ble|job ...\n"); return 2; }
     fill_tables();
 
     /* the header and the tables come first; the data they point to follows them */

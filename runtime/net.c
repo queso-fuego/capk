@@ -263,18 +263,19 @@ static void worker(void *arg)
 static void on_done(void *data)
 {
     job *j = data;
+    int shown = (int)strcspn(j->url, "?");      /* what is asked may be the user's own business: not in the log */
     if (j->error[0]) {
         j->r.status = 0;
         j->r.error = j->error;
         j->r.headers = j->r.body = "";
         j->r.size = 0;
         j->r.tls = NULL;
-        LOGE("http: %s: %s", j->url, j->error);
+        LOGE("http: %.*s: %s", shown, j->url, j->error);
     }
     j->r.url = j->url;
     j->r.ms = (int)((capk_now_ns() - j->start_ns) / 1000000);
     if (!j->error[0])
-        LOGI("http: %s: %d, %zu bytes in %d ms%s%s", j->url, j->r.status, j->r.size, j->r.ms,
+        LOGI("http: %.*s: %d, %zu bytes in %d ms%s%s", shown, j->url, j->r.status, j->r.size, j->r.ms,
              j->r.tls ? ", " : "", j->r.tls ? j->r.tls : "");
     j->fn(j->app, j->user, &j->r);
     free(j->url); free(j->host); free(j->port); free(j->path); free(j->data);

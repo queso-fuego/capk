@@ -18,10 +18,12 @@ $(foreach g,$(goals),$(if $(before),$(eval $(g): | $(before)))$(eval before := $
 # PLAY := 1: it plays on in the background (capk_media in capk.h), with three classes of its own.
 # WIDGET := 1: it has a home screen widget (capk_widget in capk.h), with a class and the three
 # resources below. The manifest names @xml/widget_info: the app's widget.xml, or mk/widget.xml.
-# LOCATION := 1: it asks where the phone is (capk_location_start in capk.h), with three classes.
+# LOCATION := 1: it asks where the phone is (capk_location_start in capk.h), with three classes; LOCATION := once:
+# only now and then (capk_location_once), with two, and no service in the manifest.
 # RECORD := 1: it records on in the background (capk_record_background in capk.h), with one class.
 # SHARE := 1: it gives other apps files (capk_share_file in capk.h), with one class.
 # BLE := 1: it uses Bluetooth LE (capk_ble_scan in capk.h), with three classes.
+# JOB := 1: Android runs it every so often, also when it is closed (capk_job in capk.h), with one class.
 WAKE     ?=
 PLAY     ?=
 WIDGET   ?=
@@ -29,8 +31,10 @@ LOCATION ?=
 SHARE    ?=
 RECORD   ?=
 BLE      ?=
-CLASSES  := access $(if $(WAKE),wake) $(if $(PLAY),play) $(if $(WIDGET),widget) $(if $(LOCATION),location) \
-            $(if $(SHARE),share) $(if $(RECORD),record) $(if $(BLE),ble)
+JOB      ?=
+CLASSES  := access $(if $(WAKE),wake) $(if $(PLAY),play) $(if $(WIDGET),widget) $(if $(LOCATION),place) \
+            $(if $(filter-out once,$(LOCATION)),location) $(if $(SHARE),share) $(if $(RECORD),record) \
+            $(if $(BLE),ble) $(if $(JOB),job)
 DEX      := $(OUT)/classes.dex
 RUNTIME  += $(CLASSES:%=%.c)
 vpath %.c $(sort $(dir $(SRCS)))

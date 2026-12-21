@@ -1046,7 +1046,7 @@ static jobject own_object(jrun *r, jobject ctx, const char *name)
     JNIEnv *env = r->env;
     jobject loader = jcall(r, ctx, "getClassLoader", "()Ljava/lang/ClassLoader;").l;
     jclass c = jcall(r, loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", jtext(r, name)).l;
-    if (!r->ok || !c) { LOGE("no class %s: is PLAY, LOCATION or BLE := 1 in the Makefile?", name); r->ok = 0; return NULL; }
+    if (!r->ok || !c) { LOGE("no class %s: is PLAY, LOCATION or BLE in the Makefile?", name); r->ok = 0; return NULL; }
     jmethodID m = J(GetMethodID, c, "<init>", "()V");
     jobject o = failed(r, name) ? NULL : J(NewObject, c, m);
     return failed(r, name) ? NULL : o;
@@ -1504,11 +1504,10 @@ int capk_location_background(capk_app *a, const capk_notice *n)
 
 void capk__location_service(void *jnienv, void *service_object) { service_came(&follow, jnienv, service_object); }
 
-void capk__location_place(void *jnienv, void *location)
+/* a Location's place */
+static capk_place place_of(jrun *run_, jobject l)
 {
-    JNIEnv *env = jnienv;
-    jrun r = run(env);
-    jobject l = location;
+    jrun r = *run_;
     capk_place p = { .accuracy = NAN, .altitude = NAN, .speed = NAN, .bearing = NAN };
     p.lat = jcall(&r, l, "getLatitude", "()D").d;
     p.lon = jcall(&r, l, "getLongitude", "()D").d;
@@ -1520,7 +1519,80 @@ void capk__location_place(void *jnienv, void *location)
     if (sdk >= 34 && jcall(&r, l, "hasMslAltitude", "()Z").z)
         p.altitude = (float)jcall(&r, l, "getMslAltitudeMeters", "()D").d;
     else if (jcall(&r, l, "hasAltitude", "()Z").z) p.altitude = (float)jcall(&r, l, "getAltitude", "()D").d;
-    if (r.ok && here.fn) here.fn(here.app, &p);
+    *run_ = r;
+    return p;
+}
+
+/* the one that capk_location_once waits for */
+static struct {
+    capk_app *app;
+    capk_location_fn *fn;               /* NULL: none */
+    jobject place;                      /* a global reference: the listener, a capk.Place */
+    capk_place found;
+    capk_timer late;
+} once;
+
+static void once_end(const capk_place *p)
+{
+    capk_location_fn *fn = once.fn;
+    jobject ctx;
+    JNIEnv *env = begin_ctx(once.app, &ctx);
+    once.fn = NULL;
+    capk_timer_stop(&once.late);
+    if (env) {
+        jrun r = run(env);
+        if (once.place) jcall(&r, service(&r, ctx, "location"), "removeUpdates", "(Landroid/location/LocationListener;)V", once.place);
+        drop(env, &once.place);
+        end(env);
+    }
+    LOGI("location: %s", p ? "found, about" : "not found");
+    if (fn) fn(once.app, p);
+}
+static void once_late(void *data) { (void)data; if (once.fn) once_end(NULL); }
+static void once_known(void *data) { (void)data; if (once.fn) once_end(&once.found); }
+
+int capk_location_once(capk_app *a, capk_location_fn *fn)
+{
+    static const char *const providers[] = { "fused", "network", "gps" };
+    if (once.fn) { once.fn = fn; return 0; }
+    if (!capk_permission(a, "android.permission.ACCESS_COARSE_LOCATION", 0)) return -1;
+    jobject ctx;
+    JNIEnv *env = begin_ctx(a, &ctx);
+    if (!env) return -1;
+    jrun r = run(env);
+    jobject lm = service(&r, ctx, "location");
+    const char *by = NULL;
+    for (int i = 0; i < 3 && !by && r.ok; i++)
+        if (jcall(&r, lm, "hasProvider", "(Ljava/lang/String;)Z", jtext(&r, providers[i])).z
+            && jcall(&r, lm, "isProviderEnabled", "(Ljava/lang/String;)Z", jtext(&r, providers[i])).z) by = providers[i];
+    int known = 0;
+    if (by) {
+        jobject l = jcall(&r, lm, "getLastKnownLocation", "(Ljava/lang/String;)Landroid/location/Location;", jtext(&r, by)).l;
+        if (l) once.found = place_of(&r, l);
+        known = l && r.ok && capk_boot_ns() - once.found.ns < (int64_t)600 * 1000000000;    /* ten minutes */
+        if (!known) {
+            jobject place = own_object(&r, ctx, "capk.Place");
+            jcall(&r, lm, "requestLocationUpdates", "(Ljava/lang/String;JFLandroid/location/LocationListener;Landroid/os/Looper;)V",
+                  jtext(&r, by), (jlong)1000, 0.0, place, NULL);
+            once.place = keep(&r, place);
+        }
+    }
+    end(env);
+    if (!by || !r.ok) return -1;
+    once.app = a;
+    once.fn = fn;
+    if (known) capk_post(once_known, NULL);
+    else capk_timer_start(&once.late, 30000, once_late, NULL);
+    return 0;
+}
+
+void capk__location_place(void *jnienv, void *location)
+{
+    jrun r = run(jnienv);
+    capk_place p = place_of(&r, location);
+    if (!r.ok) return;
+    if (here.fn) here.fn(here.app, &p);
+    if (once.fn && once.place) once_end(&p);
 }
 
 void capk__location_sky(void *jnienv, void *status)
@@ -2050,6 +2122,83 @@ int capk_lock_screen(capk_app *a, int show)
     jcall(&r, act, "setTurnScreenOn", "(Z)V", (jboolean)(show != 0));
     end(env);
     return r.ok ? 0 : -1;
+}
+
+/* ------------------------------------------------------------------ work every so often */
+
+#define JOB_ID 0x6b72
+
+static struct {
+    capk_app *app;
+    void (*fn)(capk_app *a);
+    jobject service, params;            /* global references, while one runs */
+    int starting;                       /* fn is being called; 2: it is done already */
+} job;
+
+int capk_job(capk_app *a, int minutes, void (*fn)(capk_app *a))
+{
+    job.app = a;
+    job.fn = fn;
+    jobject ctx;
+    JNIEnv *env = begin_ctx(a, &ctx);
+    if (!env) return -1;
+    jrun r = run(env);
+    jobject js = service(&r, ctx, "jobscheduler");
+    jobject old = jcall(&r, js, "getPendingJob", "(I)Landroid/app/job/JobInfo;", (jint)JOB_ID).l;
+    jlong every = (jlong)minutes * 60000, is = old ? jcall(&r, old, "getIntervalMillis", "()J").j : 0;
+    if (!minutes && old) {
+        jcall(&r, js, "cancel", "(I)V", (jint)JOB_ID);
+        LOGI("job: no more");
+    } else if (minutes && is != every) {            /* set again, it would start its time anew */
+        jobject name = jnew(&r, "android/content/ComponentName", "(Landroid/content/Context;Ljava/lang/String;)V", ctx, jtext(&r, "capk.Job"));
+        jobject b = jnew(&r, "android/app/job/JobInfo$Builder", "(ILandroid/content/ComponentName;)V", (jint)JOB_ID, name);
+        jcall(&r, b, "setPeriodic", "(J)Landroid/app/job/JobInfo$Builder;", every);
+        jcall(&r, b, "setRequiredNetworkType", "(I)Landroid/app/job/JobInfo$Builder;", (jint)1);     /* NETWORK_TYPE_ANY */
+        jcall(&r, b, "setPersisted", "(Z)Landroid/app/job/JobInfo$Builder;", (jint)1);
+        jobject info = jcall(&r, b, "build", "()Landroid/app/job/JobInfo;").l;
+        if (jcall(&r, js, "schedule", "(Landroid/app/job/JobInfo;)I", info).i != 1) r.ok = 0;       /* RESULT_SUCCESS */
+        LOGI("job: every %d minutes%s", minutes, r.ok ? "" : ": Android says no");
+    }
+    end(env);
+    return r.ok ? 0 : -1;
+}
+
+int capk__job_start(void *jnienv, void *service_object, void *params)
+{
+    JNIEnv *env = jnienv;
+    if (!job.fn) return 0;
+    jrun r = run(env);
+    drop(env, &job.service);
+    drop(env, &job.params);
+    job.service = keep(&r, service_object);
+    job.params = keep(&r, params);
+    LOGI("job: starts");
+    job.starting = 1;
+    job.fn(job.app);
+    int on = job.starting == 1;
+    job.starting = 0;
+    if (!on) capk__job_stop(env);
+    return on;
+}
+
+void capk__job_stop(void *jnienv)
+{
+    drop(jnienv, &job.service);
+    drop(jnienv, &job.params);
+}
+
+void capk_job_done(capk_app *a)
+{
+    if (!job.service) return;
+    LOGI("job: done");
+    if (job.starting) { job.starting = 2; return; }
+    jobject ctx;
+    JNIEnv *env = begin_ctx(a, &ctx);
+    if (!env) return;
+    jrun r = run(env);
+    jcall(&r, job.service, "jobFinished", "(Landroid/app/job/JobParameters;Z)V", job.params, (jint)0);
+    capk__job_stop(env);
+    end(env);
 }
 
 /* ------------------------------------------------------------------ the home screen widget */

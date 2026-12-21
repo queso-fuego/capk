@@ -791,7 +791,8 @@ static void test_rotation(void)
     static const char *const apps[] = { "hello", "bounce", "paint", "tilt", "keys", "pad",
                                          "fetch", "devinfo", "timer", "calc", "snake", "tuner",
                                          "view", "camera", "fonts", "gltests", "notes",
-                                         "read", "share", "scan", "music", "video", "compass", "track", "noise", "maze", "recorder", "term", "blue" };
+                                         "read", "share", "scan", "music", "video", "compass", "track", "noise", "maze", "recorder", "term", "blue",
+                                         "weather" };
     char *was = out(NULL, "shell wm user-rotation");               /* "lock 0" or "free" */
     was[strcspn(was, "\r\n")] = 0;
     sh("shell wm user-rotation lock 0");
@@ -3168,6 +3169,94 @@ static void test_blue(void)
     CHECK(press("ALL") && button_now("NAMED"), "ALL does not change which are shown");
 }
 
+/* weather, with Reykjavik: a search, its forecast, and the widget with its job, if there is one on the home
+   screen. HERE is tried only with Location on, at Greenwich, so that nobody is told where the phone is. */
+static void use_weather(void)
+{
+    screen s;
+    box b = {0};
+    if (start("weather", &s)) return;
+    NEED(button_now("SEARCH") && !button_now("REFRESH"), "without a place it does not ask for one");
+    NEED(button(&s, "SEARCH", &b), "no SEARCH");
+    tap(b.x / 2, b.y + b.h / 2);
+    msleep(1000);
+    sh("shell input text Reykjavik");
+    sh("shell input keyevent ENTER");
+    if (!wait_log(" places", 20000)) {
+        printf("the rest skipped: no answer to the search (no network?) ");
+        finish();
+        return;
+    }
+    msleep(500);
+    CHECK(!log_has("weather: 0 places"), "Reykjavik is not found");
+    NEED(!list(&s) && button(&s, "SEARCH", &b), "no SEARCH");
+    tap(s.w / 3, b.y + b.h + dp(&s, 60));
+    NEED(wait_log("weather: 192 hours, 8 days", 20000), "no forecast comes");
+    msleep(500);
+    CHECK(button_now("REFRESH") && on_screen("Today", &b), "it does not show the days");
+    CHECK(!log_has("latitude"), "the log says where");
+    sh("logcat -c");
+    CHECK(press("REFRESH") && wait_log("weather: 192 hours", 20000), "REFRESH does not");
+    int metric = button_now("C, KM/H");
+    CHECK(press(metric ? "C, KM/H" : "F, MPH") && button_now(metric ? "F, MPH" : "C, KM/H"), "the units do not change");
+
+    sh("logcat -c");
+    if (button_now("ADD WIDGET")) {
+        NEED(press("ADD WIDGET"), "no ADD WIDGET");
+        msleep(2500);
+        CHECK(on_screen("Add to home", &b), "the launcher does not ask about a widget");
+        sh("shell input keyevent BACK");
+        printf("(no widget on the home screen: only the dialog) ");
+    } else {
+        /* in a new process, with no activity */
+        char *jobs = out(NULL, "shell dumpsys jobscheduler org.capk.weather");
+        CHECK(strstr(jobs, "org.capk.weather/capk.Job"), "there is a widget, but no job");
+        free(jobs);
+        sh("shell input keyevent HOME");
+        msleep(1500);
+        sh("shell am kill org.capk.weather");
+        msleep(500);
+        sh("logcat -c");
+        sh("shell cmd jobscheduler run -f org.capk.weather 27506");
+        CHECK(wait_log("job: done", 25000) && log_has("weather: 192 hours") && !log_has("onCreate"), "the job does not fetch");
+        CHECK(!log_has(": failed"), "the widget is not drawn after it");
+        launch();
+        msleep(1500);
+    }
+
+    char *d = out(NULL, "shell cmd location is-location-enabled");
+    int off = strncmp(d, "true", 4) != 0;
+    free(d);
+    if (off) { printf("(HERE skipped: Location is off in the phone's settings) "); finish(); return; }
+    sh("shell appops set com.android.shell android:mock_location allow");
+    sh("shell cmd location providers add-test-provider fused");
+    sh("shell cmd location providers set-test-provider-enabled fused true");
+    sh("shell cmd location providers set-test-provider-location fused --location 51.477900,-0.001500 --accuracy 900");
+    sh("shell pm grant org.capk.weather android.permission.ACCESS_COARSE_LOCATION");
+    msleep(500);
+    sh("logcat -c");
+    CHECK(press("PLACES") && press("HERE") && wait_log("location: found, about", 32000), "HERE does not find the place");
+    CHECK(wait_log("weather: 192 hours", 20000) && button_now("REFRESH"), "no forecast for it");
+    d = out(NULL, "shell run-as org.capk.weather od -An -v -t f8 files/places");
+    CHECK(strstr(d, "5.14799999999999") || strstr(d, "5.14800000000000"), "the place kept is not 51.48, on two decimals");
+    free(d);
+    sh("shell cmd location providers remove-test-provider fused");
+    sh("shell appops set com.android.shell android:mock_location default");
+    finish();
+}
+/* with none of the places that the phone's owner has: they are put aside, and back at the end. Those put
+   aside by a run that was broken off are still the owner's. */
+static void test_weather(void)
+{
+#define IN_FILES "shell \"run-as org.capk.weather sh -c 'cd files && { %s }'\""
+    sh("shell am force-stop org.capk.weather");
+    sh(IN_FILES, "[ -e places.theirs ] || mv places places.theirs; [ -e forecast.theirs ] || mv forecast forecast.theirs; rm -f places forecast;");
+    use_weather();
+    stopped = 0;
+    sh("shell am force-stop org.capk.weather");
+    sh(IN_FILES, "rm -f places forecast; mv places.theirs places; mv forecast.theirs forecast;");
+}
+
 /* typed and entered; %s is a space for `input text`, and $ is for the shell in the app, not this one's or adb's */
 static void type_line(const char *line)
 {
@@ -3335,6 +3424,7 @@ int main(int argc, char **argv)
         { "notes", test_notes }, { "widget", test_widget }, { "sheet", test_sheet }, { "read", test_read }, { "share", test_share },
         { "scan", test_scan }, { "music", test_music }, { "video", test_video },
         { "compass", test_compass }, { "track", test_track }, { "noise", test_noise }, { "recorder", test_recorder }, { "term", test_term }, { "blue", test_blue },
+        { "weather", test_weather },
         { "maze", test_maze }, { "access", test_access },
         { "sound", test_sound }, { "rotation", test_rotation },
     };

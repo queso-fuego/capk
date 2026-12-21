@@ -22,6 +22,8 @@
 #             tests/build/compass/*.png (without the DejaVu fonts: with the 5x7 font)
 #   blue      apps/blue: what it makes of what devices send, noise; and all of the app with Bluetooth faked.
 #             Its screens are left in tests/build/blue/*.png
+#   weather   apps/weather: JSON and forecasts, whole and damaged; and all of the app and its widget with the
+#             network faked. Its screens are left in tests/build/weather/*.png
 #   track     all of apps/track with the GPS faked, ASan + UBSan: walks of a known length with a GPS's
 #             error, their files whole and damaged. Its screens are left in tests/build/track/*.png
 #   noise     all of apps/noise under ASan + UBSan: its sounds' spectra and loudness, and the sleep timer
@@ -63,7 +65,7 @@ CHECK := $(B)/checkapk
 HAVE_CLANG := $(shell command -v clang)
 HAVE_GCC   := $(shell command -v gcc)
 
-check: kat gfx font edit access files net share decode mp4 music video scan png tuner compass track noise recorder term blue maze epub read platform runtime $(APPS:%=app-%) tamper keygen
+check: kat gfx font edit access files net share decode mp4 music video scan png tuner compass track noise recorder term blue weather maze epub read platform runtime $(APPS:%=app-%) tamper keygen
 	@echo "all tests passed"
 
 keygen: $(CHECK) | shared
@@ -280,6 +282,17 @@ blue: $(B)/blue_test
 	@rm -rf $(B)/blue && mkdir -p $(B)/blue
 	@$< $(B)/blue $(FONTS)/DejaVuSans.ttf $(FONTS)/DejaVuSans-Bold.ttf
 
+# the weather: its forecasts, whole and damaged, and its main.c with the network, the place and the clock
+# faked, and its screens in build/weather/*.png
+WEATHER   := $(TOP)/apps/weather
+WEATHER_C := $(addprefix $(WEATHER)/,forecast.c json.c sky.c) $(COMPASS)/shapes.c \
+             $(addprefix $(TOP)/runtime/,gfx.c ui.c font.c scroll.c) $(TOP)/tools/png.c
+$(B)/weather_test: weather_test.c check.h phone.h $(wildcard $(WEATHER)/*.[ch]) $(WEATHER_C) $(TOP)/runtime/capk.h $(TOP)/tools/png.h | $(B)
+	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -o $@ $< $(WEATHER_C) -lm
+weather: $(B)/weather_test
+	@rm -rf $(B)/weather && mkdir -p $(B)/weather
+	@$< $(B)/weather $(FONTS)/DejaVuSans.ttf $(FONTS)/DejaVuSans-Bold.ttf
+
 # the terminal: what it makes of bytes, whole and damaged, and its main.c with a real shell, and its screens in build/term/*.png
 TERMINAL := $(TOP)/apps/term
 TERMINAL_C := $(TERMINAL)/vt.c $(TERMINAL)/shell.c $(TERMINAL)/glyphs.c $(addprefix $(TOP)/runtime/,gfx.c ui.c font.c scroll.c edit.c) $(TOP)/tools/png.c
@@ -385,4 +398,4 @@ tamper: app-hello
 clean:
 	rm -rf $(B)
 
-.PHONY: check shared runtime kat gfx font edit access files net share decode music music-asan music-tsan video scan png tuner track noise term blue maze epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean
+.PHONY: check shared runtime kat gfx font edit access files net share decode music music-asan music-tsan video scan png tuner track noise term blue weather maze epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean

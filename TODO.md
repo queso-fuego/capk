@@ -4,8 +4,6 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
 
 ## Next
 - [ ] **NFC**: reads and writes tags. As Bluetooth LE, but much smaller; needs the phone and some tags.
-- [ ] **Weather**, with a widget: https, the location and the widget together. Would add to
-      `capk_http_get` (POST, keep-alive), and fetching in the background at set times.
 - [ ] **PDFs read out**: for a screen reader a page of a PDF in `read` is a picture. `PdfRenderer` gives
       its text on newer Android, as `read` uses to search.
 - [ ] **More text**: color emoji (notes would gain most), shaping (Arabic, Indic), CFF outlines (CJK)
@@ -104,6 +102,9 @@ these apps), and more games or sensor apps, which would mostly repeat what is th
       a full path. The system's file picker would need Java to get its answer back
       (`onActivityResult`), so view draws its own browser.
 
+- [x] **Weather**: `apps/weather`, with a widget that `capk_job` keeps up to date (`JOB := 1`, Android's
+      `JobScheduler`), and `capk_location_once` for about where the phone is (`LOCATION := once`). Later, if
+      wanted: POST and keep-alive in `capk_http_get`, which it did without.
 - [x] **Bluetooth LE**: `capk_ble_scan`, `capk_ble_connect`, `capk_ble_read` and `capk_ble_listen`, by three
       classes from `tools/mkdex.c` (`BLE := 1`), and `apps/blue`, which shows what is near and reads its values.
       Not done: writing values, and more than one device at once.

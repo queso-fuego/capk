@@ -473,7 +473,7 @@ static int check_dex(P b, size_t n)
 {
     static const struct { const char *type, *tag, *name; } known[] = {
         { "Lcapk/Wake;", "receiver", "capk.Wake" }, { "Lcapk/Play;", "service", "capk.Play" },
-        { "Lcapk/Widget;", "receiver", "capk.Widget" }, { "Lcapk/Follow;", "service", "capk.Follow" },
+        { "Lcapk/Widget;", "receiver", "capk.Widget" }, { "Lcapk/Job;", "service", "capk.Job" }, { "Lcapk/Follow;", "service", "capk.Follow" },
         { "Lcapk/Record;", "service", "capk.Record" }, { "Lcapk/Share;", "provider", "capk.Share" }, { "Lcapk/Keys;", NULL, NULL }, { "Lcapk/Noisy;", NULL, NULL },
         { "Lcapk/Access;", NULL, NULL }, { "Lcapk/Nodes;", NULL, NULL }, { "Lcapk/Place;", NULL, NULL }, { "Lcapk/Sky;", NULL, NULL },
         { "Lcapk/Near;", NULL, NULL }, { "Lcapk/Link;", NULL, NULL }, { "Lcapk/Radio;", NULL, NULL } };
@@ -537,7 +537,13 @@ static int check_dex(P b, size_t n)
         NEED(!e || (type && type->has_int && type->int_ == services[i].value), "%s: foregroundServiceType is not %s",
              services[i].name, services[i].type);
     }
-    const elem *e = findel("provider", "name", "capk.Share");
+    const elem *e = findel("service", "name", "capk.Job");
+    const attr *may = e ? getattr(e, "permission") : NULL;
+    NEED(!e || (may && may->s && !strcmp(may->s, "android.permission.BIND_JOB_SERVICE")), "capk.Job: without its permission Android does not run it");
+    NEED(!e || (findel("uses-permission", "name", "android.permission.RECEIVE_BOOT_COMPLETED")
+                && findel("uses-permission", "name", "android.permission.ACCESS_NETWORK_STATE")),
+         "capk.Job: Android does not schedule it without RECEIVE_BOOT_COMPLETED and ACCESS_NETWORK_STATE");
+    e = findel("provider", "name", "capk.Share");
     if (e) {
         const attr *open = getattr(e, "exported"), *grant = getattr(e, "grantUriPermissions"), *at = getattr(e, "authorities");
         const attr *pkg = getattr(findel("manifest", NULL, NULL), "package");

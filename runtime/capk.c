@@ -422,9 +422,9 @@ static void onConfigurationChanged(ANativeActivity *a)
     capk_redraw(&app);
 }
 
-/* A broadcast, of an alarm (runtime/wake.c) or for the widget (runtime/widget.c). In a process that
-   Android has just started for it, app_init runs, without an activity, as it can also be after
-   onDestroy. */
+/* A broadcast, of an alarm (runtime/wake.c) or for the widget (runtime/widget.c), or a job
+   (runtime/job.c). In a process that Android has just started for it, app_init runs, without an
+   activity, as it can also be after onDestroy. */
 void capk__wake(void *env, void *context)
 {
     if (data_dir[0]) return;      /* not a new process: app_init ran in it before */

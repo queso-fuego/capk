@@ -572,6 +572,11 @@ int  capk_location_background(capk_app *a, const capk_notice *n);
 /* 1 if the GPS is on for the app, 0 if the user switched the phone's location off, -1 if it is not
    started, paused or not allowed; and how many satellites it hears, and works the place out from */
 int  capk_location_status(int *seen, int *used);
+/* Just once, and only about where: by the Wi-Fi and the cells around, or whatever the phone has that is
+   quickest. fn gets the place, some km exact, or NULL if none came in 30 s. It takes "android.permission.
+   ACCESS_COARSE_LOCATION" alone, granted before, and LOCATION := once in the Makefile (or 1). -1: not
+   allowed, or the phone's location is switched off; fn is not called then. */
+int  capk_location_once(capk_app *a, capk_location_fn *fn);
 
 /* Bluetooth LE: what is near, and what it says (runtime/jni.c, ble.c). Main thread only.
    capk_ble_scan: fn gets each advertisement, of which a device sends up to ten a second, and before these
@@ -689,6 +694,19 @@ void  capk_notify_cancel(capk_app *a, int id);
    minutes late), android:hasCode="true" and, inside <application>,
    <receiver android:name="capk.Wake" android:exported="false"/>. */
 int   capk_wake_at(capk_app *a, int64_t when);
+
+/* Work that has to be done every so often, also when the app is closed, as for a widget that shows news.
+   capk_job(a, minutes, fn), in app_init: Android calls fn about every so many minutes (15 at the least) when
+   there is a network, also after a reboot. It chooses the time, and does it less often in an app that is hardly
+   used. The app may be on the screen, or closed, and app_init may have run just for this, with a->activity NULL,
+   as with capk_wake_at. The app is not frozen until fn, or what it started, calls capk_job_done, for some
+   minutes at most. minutes 0: no more; fn is still called if one runs already. 0, or -1.
+   Needs JOB := 1 in the app's Makefile, which adds the class capk.Job to the APK, and in the manifest
+   <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>, the same with
+   ACCESS_NETWORK_STATE, android:hasCode="true" and, inside <application>, <service android:name="capk.Job" android:exported="false"
+   android:permission="android.permission.BIND_JOB_SERVICE"/>. */
+int   capk_job(capk_app *a, int minutes, void (*fn)(capk_app *a));
+void  capk_job_done(capk_app *a);
 
 /* A widget for the home screen (runtime/widget.c, jni.c), drawn on a canvas as the app is. Call
    capk_widget in app_init. draw(a, c) draws it, c being the size that the user gave it: a->dpi and
@@ -916,7 +934,7 @@ int    capk__mp4_film(int fd, int index);
 int    capk__mp4_parameters(const uint8_t *d, size_t n, capk__film_head *f);     /* sps and pps, from the encoder's */
 size_t capk__mp4_units(const uint8_t *d, size_t n, uint8_t *out);                /* a frame of its, as a file has them */
 const char *capk__data_dir(void);                         /* internalDataPath, kept */
-void capk__wake(void *env, void *context);                /* from wake.c: the alarm came; and widget.c */
+void capk__wake(void *env, void *context);                /* from wake.c: the alarm came; widget.c, job.c */
 extern void (*capk__on_theme)(capk_app *a);               /* capk_set_theme was called */
 /* jni.c, for widget.c: hand the launcher its pictures, which draw makes: w x h dp, at dpi */
 typedef struct { capk_box box; int what; const char *label; } capk__tap;
@@ -931,7 +949,7 @@ void capk__media_event(int what, int64_t arg);            /* from play.c, these 
 void capk__media_focus(int change);
 void capk__media_service(void *env, void *service, void *intent);
 void capk__media_stop(int unless_playing);
-void capk__location_service(void *env, void *service);    /* from location.c, these four */
+void capk__location_service(void *env, void *service);    /* from location.c; the next three from place.c */
 void capk__location_place(void *env, void *location);
 void capk__location_sky(void *env, void *status);
 void capk__location_on(int on);
@@ -942,6 +960,8 @@ void capk__ble_state(void *env, void *gatt, int status, int state);
 void capk__ble_services(void *env, void *gatt, int status);
 void capk__ble_data(void *env, void *gatt, void *characteristic, void *bytes, int status, int asked);
 void capk__ble_listening(void *env, void *gatt, int status);
+int  capk__job_start(void *env, void *service, void *params);     /* from job.c, these two */
+void capk__job_stop(void *env);
 void *capk__share_open(void *env, void *uri);             /* from share.c, these three */
 void *capk__share_type(void *env, void *uri);
 void *capk__share_about(void *env, void *uri, void *columns);

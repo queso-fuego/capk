@@ -8,7 +8,7 @@ Android tells only to Java. Every APK step is a small C program:
 |---|---|
 | `tools/axml.c` | aapt2's manifest compilation (text XML -> Android binary XML) |
 | `tools/arsc.c` | aapt2's resource table (`resources.arsc`), for the launcher icon and a home screen widget |
-| `tools/mkdex.c` | javac and d8, for the two classes that every app has (see "Screen readers" below) and the few it can need ("Waking the app", "Playing in the background", "A home screen widget", "Recording on in the background", "Where the phone is" and "The share sheet" below) |
+| `tools/mkdex.c` | javac and d8, for the two classes that every app has (see "Screen readers" below) and the few it can need ("Waking the app", "Playing in the background", "A home screen widget", "Recording on in the background", "Where the phone is", "Work every so often" and "The share sheet" below) |
 | `tools/mkicon.c` (+ `png.c`) | an image editor: draws the launcher icon with capk's renderer and saves a PNG |
 | `tools/apkzip.c` | zip + zipalign (stored entries, `.so` 16 KiB-aligned) |
 | `tools/apksign.c` (+ `sha256.c`, `rsa.c`) | apksigner (APK Signature Scheme v2, own SHA-256 and RSA) |
@@ -358,6 +358,22 @@ temperature.
 
 ![blue](docs/blue.png)
 
+`apps/weather` shows what it is like in a place now, the next 24 hours and the week, from
+[Open-Meteo](https://open-meteo.com), which needs no key. The places are searched for by name; HERE takes where the
+phone is. Its home screen widget has the last place picked, and is up to date without the app being opened.
+- What is sent is the name searched for, or a place on two decimals, which is about 1 km. HERE asks Android only for
+  the approximate place, rounds that before anything is saved or sent, and looks again only when it is pressed.
+- `forecast.c` reads what comes, with a JSON reader of its own (`json.c`). It is fetched anew when it is a
+  quarter of an hour old and the app is open, and about every hour while there is a widget.
+- The forecast is kept, and it is for a week: with no connection the app and the widget go on with what was
+  foreseen for the hour, and the app says how old it is.
+- The skies are drawn from circles, lines and triangles (`sky.c`), so they are sharp at each size.
+- Open-Meteo is free of charge for uses that are not commercial.
+
+![weather](docs/weather.png)
+
+![weather's widget, light and dark](docs/weather-widget.png)
+
 `apps/maze` is a wooden marble maze in 3D: leaning the phone rolls a glass marble past the holes to a green cup.
 There are 99 levels, which get larger and have more and more holes, and the best time of each is kept.
 However the phone is held when a game starts is level, so it can be played lying down too. A tap pauses. A finger
@@ -561,6 +577,9 @@ it, and delete the two overlay files.
   size. It also runs all of the app with a real shell, and leaves its screens in `tests/build/term/`
 - `tests/blue_test.c` checks under ASan/UBSan what `apps/blue` makes of advertisements and values, whole, cut short
   and as noise. It also runs all of the app with Bluetooth faked, and leaves its screens in `tests/build/blue/`
+- `tests/weather_test.c` checks under ASan/UBSan what `apps/weather` makes of forecasts, whole, cut off and with
+  bytes changed. It also runs all of the app, its widget and its hourly job, with the network, the place and the
+  clock faked, and leaves its screens in `tests/build/weather/`
 - `tests/mp4_test.c` makes M4A files (`runtime/mp4.c`) of streams cut off at every byte. With ffmpeg on the
   build machine (`mp4_test.sh`), those of real ones must decode to the very samples of the stream, and films
   to the very pictures, turned each way, with a click in the sound within 4 ms of its time, though the sound's
@@ -874,6 +893,13 @@ What the runtime offers, and an app that shows each:
     gives other sizes than `mk/widget.xml`.
   - `capk_widget_pin(a)` has the launcher ask the user whether to add one; `capk_widget_count(a)` says
     how many there are.
+- **Work every so often**: `capk_job(a, 60, fn)`, in `app_init`, has Android call `fn` about every hour when there
+  is a network, also with the app closed and after a reboot; 0 minutes ends it. The app may go on after `fn`, with
+  `capk_http_get` say, until it calls `capk_job_done(a)`.
+  - Android chooses the time, 15 minutes apart at the least, and less often for an app that is hardly used.
+  - It is Android's `JobScheduler`. `JOB := 1` in the app's Makefile puts `capk.Job` in the APK, a service whose
+    methods are in `runtime/job.c`, and the manifest has it and two permissions: see `apps/weather`.
+  - To try it: `adb shell cmd jobscheduler run -f org.capk.weather 27506`.
 - **Light and dark**: `a->dark` says whether to draw dark. It follows the system's dark mode
   setting, and changes while the app runs, unless the app's override says otherwise:
   `capk_set_theme(a, a->theme + 1)` goes AUTO, LIGHT, DARK and keeps the choice in a file.
@@ -925,6 +951,9 @@ What the runtime offers, and an app that shows each:
     classes in the APK, written by `tools/mkdex.c`, whose methods are in C (`runtime/location.c`):
     `capk.Place` and `capk.Sky`, which hear of places and satellites, and `capk.Follow`, the service.
     The manifest declares the service and five permissions: see `capk.h` and `apps/track`.
+  - `capk_location_once(a, fn)` asks just once, and only for about where the phone is, by the Wi-Fi and the cells
+    around. `LOCATION := once` leaves the service out, and the manifest needs `ACCESS_COARSE_LOCATION` alone: see
+    `apps/weather`.
   - To try it at a desk: `adb shell appops set com.android.shell android:mock_location allow`, then
     `adb shell cmd location providers add-test-provider gps`, `... set-test-provider-enabled gps true` and
     `... set-test-provider-location gps --location 51.4779,-0.0015 --accuracy 4`; at the end

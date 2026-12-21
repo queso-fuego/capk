@@ -67,6 +67,7 @@ static const attrdef attrs[] = {
     {"scheme", 0x01010027, T_STR, 0},
     {"host", 0x01010028, T_STR, 0},
     {"pathPattern", 0x0101002c, T_STR, 0},
+    {"permission", 0x01010006, T_STR, 0},
     {"id", 0x010100d0, T_REF, 0},
     {"layout_width", 0x010100f4, T_DIMEN, size_syms},
     {"layout_height", 0x010100f5, T_DIMEN, size_syms},

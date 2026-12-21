@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- NativeActivity app in C; its classes.dex holds only capk.Widget, written by tools/mkdex.c -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+          package="org.capk.weather"
+          android:versionCode="1"
+          android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="35"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- where the phone is, about: only when the user presses HERE -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+    <!-- capk_job: only when there is a network; and it goes on after a reboot -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <application android:label="C Weather" android:icon="@mipmap/icon" android:hasCode="true" android:debuggable="true"
+                 android:extractNativeLibs="false">
+        <activity android:name="android.app.NativeActivity"
+                  android:exported="true"
+                  android:configChanges="orientation|keyboard|keyboardHidden|navigation|screenSize|screenLayout|smallestScreenSize|uiMode">
+            <meta-data android:name="android.app.lib_name" android:value="main"/>
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+        <!-- the home screen widget (capk_widget): Android says when one is added or resized -->
+        <receiver android:name="capk.Widget" android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info"/>
+        </receiver>
+        <!-- what Android runs every hour for the widget (capk_job) -->
+        <service android:name="capk.Job" android:exported="false"
+                 android:permission="android.permission.BIND_JOB_SERVICE"/>
+    </application>
+</manifest>
