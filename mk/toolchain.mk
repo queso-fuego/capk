@@ -75,7 +75,7 @@ $(foreach a,$(ALL_ABIS),$(eval $(call stub_rule,$(a))))
 
 # The runtime, compiled once for all apps: runtime/*.c -> bin/obj/TOOLCHAIN-ABI-API/*.o. Flags
 # are not tracked, but a change to this file compiles it again.
-RUNTIME  := capk.c loop.c gfx.c ui.c edit.c font.c emoji.c gl.c files.c audio.c sensor.c jni.c net.c \
+RUNTIME  := capk.c loop.c gfx.c ui.c edit.c font.c cff.c emoji.c gl.c files.c audio.c sensor.c jni.c net.c \
             image.c camera.c pdf.c qr.c codec.c decode.c encode.c mp4.c film.c video.c walk.c scroll.c
 objdir    = $(OBJROOT)/$(TOOLCHAIN)-$(1)-$(API)
 rtobjs    = $(RUNTIME:%.c=$(objdir)/%.o)

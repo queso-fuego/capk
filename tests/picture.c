@@ -2,6 +2,7 @@
  * palette, not interlaced, which is what the emoji fonts have. One too large is shrunk by
  * averaging, as near to what the phone does as the tests need. */
 #include "capk.h"
+#include <android/font_matcher.h>
 #include <stdlib.h>
 #include <string.h>
 #include <zlib.h>
@@ -95,3 +96,7 @@ int capk_image_decode(const void *data, size_t size, int max_w, int max_h, capk_
     *img = (capk_canvas){ px, w, h, w };
     return px ? 0 : -1;
 }
+
+/* the phone's language, which font.c asks for and tells the font matcher: none */
+void AFontMatcher_setLocales(AFontMatcher *m, const char *tags) { (void)m; (void)tags; }
+int __system_property_get(const char *name, char *value) { (void)name; *value = 0; return 0; }

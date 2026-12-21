@@ -1,4 +1,4 @@
-/* TrueType text: capk reads the font file itself (cmap, hmtx, loca, glyf) and fills each
+/* Text in the phone's fonts: capk reads the font file itself (cmap, hmtx, loca, glyf; CFF: cff.c) and fills each
  * glyph's outline into an anti-aliased mask, kept in a cache, then blends the mask onto the
  * canvas in the text's color. No hinting, no kerning, and a variable font draws its default
  * instance. Emoji come from the phone's own color font (emoji.c). Every read of the file is
@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/system_properties.h>
 #include <unistd.h>
 
 #define MAX_PX 1024                   /* the largest em size drawn, in pixels */
@@ -20,7 +21,8 @@
 #define THICKER 30                    /* a thickened font's stems grow by its em over this */
 #define SLANT 0.2f                    /* and a slanted one leans this much right for 1 up */
 #define CACHE 1024                    /* hash slots; the cache empties at half full */
-#define CACHE_BYTES (4 << 20)         /* or when its masks pass 4 MiB */
+#define CJK_CACHE 4096                /* a page of Chinese has many more different ones than one of English */
+#define CACHE_BYTES (8 << 20)         /* or when its masks pass 8 MiB */
 
 /* ------------------------------------------------------------------ reading */
 
@@ -71,14 +73,18 @@ static capk_font *parse(const uint8_t *d, size_t n, int index, int color)
         base = u32(f, 12 + 4 * (uint64_t)index);
     } else if (index != 0) goto bad;
     uint32_t ver = u32(f, base);
-    if (ver != 0x00010000 && ver != 0x74727565) goto bad;  /* TrueType outlines: 1.0 or 'true' */
+    if (ver != 0x00010000 && ver != 0x74727565 && ver != 0x4f54544f) goto bad;       /* 1.0, 'true' or 'OTTO' */
     uint32_t head = table(f, base, "head", &head_n), hhea = table(f, base, "hhea", &hhea_n);
     uint32_t maxp = table(f, base, "maxp", &maxp_n), cmap = table(f, base, "cmap", &cmap_n);
     f->hmtx = table(f, base, "hmtx", &f->hmtx_n);
     f->loca = table(f, base, "loca", &f->loca_n);
     f->glyf = table(f, base, "glyf", &f->glyf_n);
+    uint32_t cff_n = 0, cff = table(f, base, "CFF2", &cff_n), two = cff != 0;
+    if (!cff) cff = table(f, base, "CFF ", &cff_n);
+    if (f->glyf && f->loca) cff = 0;
+    if (cff && !capk__cff_open(f, cff, cff_n, (int)two)) goto bad;
     if (!head || head_n < 54 || !hhea || hhea_n < 36 || !maxp || maxp_n < 6 || !cmap ||
-        !f->hmtx || ((!f->loca || !f->glyf) && !color))
+        !f->hmtx || ((!f->loca || !f->glyf) && !cff && !color))
         goto bad;
     if (color) {
         uint32_t some;
@@ -101,9 +107,10 @@ static capk_font *parse(const uint8_t *d, size_t n, int index, int color)
         (f->loca && (uint64_t)(f->nglyphs + 1) * (f->loca_long ? 4 : 2) > f->loca_n) ||
         !pick_cmap(f, cmap, cmap_n))
         goto bad;
-    f->cache = malloc(CACHE * sizeof *f->cache);
+    f->slots = cff ? CJK_CACHE : CACHE;
+    f->cache = malloc((size_t)f->slots * sizeof *f->cache);
     if (!f->cache) goto bad;
-    for (int i = 0; i < CACHE; i++) f->cache[i].id = 0xffff;
+    for (int i = 0; i < f->slots; i++) f->cache[i].id = 0xffff;
     return f;
 bad:
     free(f);
@@ -133,6 +140,21 @@ capk_font *capk_font_file(const char *path, int index) { return capk__font_file(
 
 capk_font *capk_font_system(const char *family) { return capk_font_system_style(family, 0, 0); }
 
+/* the font file that af names, in the style asked for (1 bold, 2 italic), or NULL */
+static capk_font *open_matched(const AFont *af, int style)
+{
+    const char *path = AFont_getFontFilePath(af);
+    capk_font *f = path ? capk_font_file(path, (int)AFont_getCollectionIndex(af)) : NULL;
+    if (!f) { LOGE("font: %s is not a font capk reads", path ? path : "?"); return NULL; }
+    /* capk draws a variable font's default, upright and regular: no use for the axes */
+    int variable = AFont_getAxisCount(af) > 0;
+    f->bold = (style & 1) && (variable || AFont_getWeight(af) < 600);
+    f->slant = (style & 2) && (variable || !AFont_isItalic(af));
+    return f;
+}
+
+static const char *const families[] = { "sans-serif", "serif", "monospace" };
+
 capk_font *capk_font_system_style(const char *family, int bold, int italic)
 {
     AFontMatcher *m = AFontMatcher_create();
@@ -142,17 +164,13 @@ capk_font *capk_font_system_style(const char *family, int bold, int italic)
     AFont *af = AFontMatcher_match(m, family, a, 1, NULL);
     capk_font *f = NULL;
     if (af) {
-        const char *path = AFont_getFontFilePath(af);
-        f = path ? capk_font_file(path, (int)AFont_getCollectionIndex(af)) : NULL;
+        f = open_matched(af, (bold != 0) | (italic != 0) << 1);
         if (f) {
-            /* capk draws a variable font's default, upright and regular: no use for the axes */
-            int variable = AFont_getAxisCount(af) > 0;
-            f->bold = bold && (variable || AFont_getWeight(af) < 600);
-            f->slant = italic && (variable || !AFont_isItalic(af));
+            for (int i = 0; i < 3; i++) if (!strcmp(family, families[i])) f->family = i;
+            f->style = (bold != 0) | (italic != 0) << 1;
+            LOGI("font: %s%s%s is %s%s%s", family, bold ? " bold" : "", italic ? " italic" : "", AFont_getFontFilePath(af),
+                 f->bold ? ", thickened" : "", f->slant ? ", slanted" : "");
         }
-        if (f) LOGI("font: %s%s%s is %s%s%s", family, bold ? " bold" : "", italic ? " italic" : "", path,
-                    f->bold ? ", thickened" : "", f->slant ? ", slanted" : "");
-        else LOGE("font: %s is %s, not a TrueType font capk reads", family, path ? path : "?");
         AFont_close(af);
     }
     AFontMatcher_destroy(m);
@@ -161,7 +179,7 @@ capk_font *capk_font_system_style(const char *family, int bold, int italic)
 
 static void drop_cache(capk_font *f)
 {
-    for (int i = 0; i < CACHE; i++) {
+    for (int i = 0; i < f->slots; i++) {
         if (f->cache[i].id != 0xffff) free(f->cache[i].mask);
         f->cache[i].id = 0xffff;
     }
@@ -247,7 +265,7 @@ static uint32_t glyph_data(const capk_font *f, int g, uint32_t *len)
 
 /* ------------------------------------------------------------------ outlines */
 
-static void add_line(outline *o, float x0, float y0, float x1, float y1)
+void capk__font_line(outline *o, float x0, float y0, float x1, float y1)
 {
     if (y0 == y1 || o->n < 0) return;                  /* level lines add no coverage */
     if (o->n == o->cap) {
@@ -272,7 +290,7 @@ static void add_quad(outline *o, float x0, float y0, float cx, float cy, float x
         float t = (float)i / n, u = 1 - t;
         float x = u * u * x0 + 2 * u * t * cx + t * t * x1;
         float y = u * u * y0 + 2 * u * t * cy + t * t * y1;
-        add_line(o, px, py, x, y);
+        capk__font_line(o, px, py, x, y);
         px = x;
         py = y;
     }
@@ -345,7 +363,7 @@ static void simple_glyph(const capk_font *f, uint64_t at, uint64_t end, int cont
             place_pt(o, m, xs[i], ys[i], &x, &y);
             if (flag[i] & 1) {
                 if (off) add_quad(o, lx, ly, cx, cy, x, y);
-                else add_line(o, lx, ly, x, y);
+                else capk__font_line(o, lx, ly, x, y);
                 lx = x; ly = y; off = 0;
             } else {
                 if (off) {                             /* two off-curve: on-curve between them */
@@ -357,7 +375,7 @@ static void simple_glyph(const capk_font *f, uint64_t at, uint64_t end, int cont
             }
         }
         if (off) add_quad(o, lx, ly, cx, cy, sx, sy);  /* close the contour */
-        else add_line(o, lx, ly, sx, sy);
+        else capk__font_line(o, lx, ly, sx, sy);
         first = last + 1;
     }
 out:
@@ -413,7 +431,8 @@ static void glyph_outline(const capk_font *f, int g, const xform *m, int depth, 
 
 void capk__font_outline(const capk_font *f, int g, const xform *m, outline *o)
 {
-    glyph_outline(f, g, m, 0, o);
+    if (f->cff.n) capk__cff_outline(f, g, m, o);
+    else glyph_outline(f, g, m, 0, o);
 }
 
 /* ------------------------------------------------------------------ filling */
@@ -536,19 +555,19 @@ uint8_t *capk__font_fill(const outline *o, int left, int top, int w, int h)
 /* glyph g at px, from the cache or rasterized into it; NULL if out of memory */
 static const glyph *get_glyph(capk_font *f, int g, int px)
 {
-    uint32_t h = ((uint32_t)g * 2654435761u ^ (uint32_t)px * 40503u) % CACHE;
+    uint32_t h = ((uint32_t)g * 2654435761u ^ (uint32_t)px * 40503u) % (uint32_t)f->slots;
     while (f->cache[h].id != 0xffff) {
         if (f->cache[h].id == g && f->cache[h].px == px) return &f->cache[h];
-        h = (h + 1) % CACHE;
+        h = (h + 1) % (uint32_t)f->slots;
     }
-    if (f->cached >= CACHE / 2 || f->bytes > CACHE_BYTES) {   /* full: start again */
+    if (f->cached >= f->slots / 2 || f->bytes > CACHE_BYTES) {   /* full: start again */
         drop_cache(f);
         return get_glyph(f, g, px);
     }
     glyph gl = { (uint16_t)g, (uint16_t)px, 0, 0, 0, 0, NULL };
     outline o = { NULL, 0, 0, 0, (float)px / f->upem };
     xform id = { 1, 0, f->slant ? SLANT : 0, 1, 0, 0 };
-    glyph_outline(f, g, &id, 0, &o);
+    capk__font_outline(f, g, &id, &o);
     float more = f->bold ? (float)px / THICKER : 0;    /* each pixel also covers this far right */
     int l, t, r, b;                                    /* a glyph far past its em is not drawn */
     if (capk__font_bounds(&o, 4.0f * px + 64, &l, &t, &r, &b)) {
@@ -565,6 +584,79 @@ static const glyph *get_glyph(capk_font *f, int g, int px)
     f->cache[h] = gl;
     f->cached++;
     return &f->cache[h];
+}
+
+/* ------------------------------------------------------------------ characters the font lacks */
+
+/* The phone has other fonts for those: Chinese, Japanese and Korean, Thai, arrows and signs. Which
+   one is for the font matcher to say, as for the system's own text. Any thread may ask, so what is
+   found is only added to, in one step each: the fonts, and for a character which of them it was. */
+#define MAX_FAR 48
+#define SEEN_BITS 14
+static capk_font *far_fonts[MAX_FAR];
+static uint32_t seen[1 << SEEN_BITS];                            /* the character << 11, the style << 6, and the font + 1 (0: none) */
+
+/* the scripts whose letters join, move or run from right to left: letter by letter they would be
+   wrong, not just plain, so they stay boxes */
+static int needs_shaping(unsigned cp)
+{
+    return (cp >= 0x590 && cp <= 0xdff) || (cp >= 0xf00 && cp <= 0x109f) || (cp >= 0x1700 && cp <= 0x18af) ||
+           (cp >= 0x1900 && cp <= 0x1c4f) || (cp >= 0xa800 && cp <= 0xa8ff) || (cp >= 0xa980 && cp <= 0xaaff) ||
+           (cp >= 0xabc0 && cp <= 0xabff) || (cp >= 0xfb1d && cp <= 0xfdff) || (cp >= 0xfe70 && cp <= 0xfefe) ||
+           (cp >= 0x10800 && cp <= 0x11fff) || (cp >= 0x1e800 && cp <= 0x1eeff);
+}
+
+/* the place in far_fonts of the font that af names, opened if it is new: -1 if there is none */
+static int keep_far(const AFont *af, int family, int style)
+{
+    const char *path = AFont_getFontFilePath(af);
+    uint64_t key = 14695981039346656037u;              /* FNV-1a of what tells it from the others */
+    if (!path) return -1;
+    for (const char *p = path; *p; p++) key = (key ^ (unsigned char)*p) * 1099511628211u;
+    key = (key ^ (uint64_t)AFont_getCollectionIndex(af)) * 1099511628211u;
+    key = (key ^ (uint64_t)(family << 2 | style)) * 1099511628211u;
+    capk_font *mine = NULL;
+    for (int i = 0; i < MAX_FAR; i++) {
+        capk_font *f = GET(&far_fonts[i]);
+        if (!f) {
+            if (!mine && !(mine = open_matched(af, style))) return -1;
+            mine->key = key;
+            if (__atomic_compare_exchange_n(&far_fonts[i], &f, mine, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                LOGI("font: and %s", path);
+                return i;
+            }                                          /* another thread put one there: f */
+        }
+        if (f->key == key) { capk_font_free(mine); return i; }
+    }
+    capk_font_free(mine);
+    return -1;
+}
+
+/* the font for cp, which f (NULL: the 5x7 one) lacks: NULL if the phone has none either */
+static capk_font *far_font(const capk_font *f, unsigned cp)
+{
+    if (cp < 0x80 || needs_shaping(cp)) return NULL;
+    int family = f ? f->family : 0, style = f ? f->style : 0, at = -1;
+    uint32_t want = (uint32_t)cp << 11 | (uint32_t)(family << 2 | style) << 6, *slot = &seen[want * 2654435761u >> (32 - SEEN_BITS)];
+    uint32_t v = GET(slot);
+    if ((v & ~63u) == want) return v & 63 ? far_fonts[(v & 63) - 1] : NULL;
+    uint16_t text[2] = { (uint16_t)cp, 0 };
+    if (cp >= 0x10000) { text[0] = (uint16_t)(0xd7c0 + (cp >> 10)); text[1] = (uint16_t)(0xdc00 | (cp & 0x3ff)); }
+    char locale[128] = { 0 };                          /* a Chinese character's shape is not the same in Japan */
+    AFontMatcher *m = AFontMatcher_create();
+    if (!m) return NULL;
+    AFontMatcher_setStyle(m, style & 1 ? 700 : 400, (style & 2) != 0);
+    if (__system_property_get("persist.sys.locale", locale) > 0 || __system_property_get("ro.product.locale", locale) > 0)
+        AFontMatcher_setLocales(m, locale);
+    AFont *af = AFontMatcher_match(m, families[family], text, cp >= 0x10000 ? 2 : 1, NULL);
+    if (af) {
+        at = keep_far(af, family, style);
+        if (at >= 0 && !capk__font_glyph(far_fonts[at], cp)) at = -1;
+        AFont_close(af);
+    }
+    AFontMatcher_destroy(m);
+    PUT(slot, want | (uint32_t)(at + 1));
+    return at >= 0 ? far_fonts[at] : NULL;
 }
 
 /* ------------------------------------------------------------------ text */
@@ -616,8 +708,19 @@ static int step(capk_canvas *c, capk_font *f, int x, int base, int px, uint32_t 
         if (adv >= 0) { *s = end; return adv; }
     }
     int pen = 0, old = old_scale(px);
+    capk_font *own = f;
     while (*s < end) {                                 /* a letter, and any marks over it */
         unsigned cp = capk_utf8_next(s);
+        if (cp >= 0x80) {                              /* one letter in parts, and a font that has it */
+            for (unsigned whole; *s < end; cp = whole) {
+                const char *next = *s;
+                if (!(whole = capk__together(cp, capk_utf8_next(&next)))) break;
+                *s = next;
+            }
+            f = own;
+            if (!blank(cp) && !(f && capk__font_glyph(f, cp))) f = far_font(f, cp);
+            if (!f) f = own;
+        }
         int adv = glyph_step(f, px, cp), at = x + ((pen + 32) >> 6);
         if (c && adv && !f) {
             char one[5] = { 0 };
@@ -699,7 +802,7 @@ int capk_font_cut(capk_canvas *c, capk_font *f, int x, int y, int w, int px, uin
 
 int capk_font_break(capk_font *f, int px, int w, const char *s, int from, int end)
 {
-    int fit = from;                                    /* past the last space so far */
+    int fit = from;                                    /* the last place so far where a line may end */
     int64_t pen = 0;
     for (int at = from; at < end; ) {
         const char *p = s + at;
@@ -707,7 +810,7 @@ int capk_font_break(capk_font *f, int px, int w, const char *s, int from, int en
         pen += capk_font_step(f, px, &p, s + end);
         int next = (int)(p - s);
         if (!space && (pen + 32) >> 6 > w) return fit > from ? fit : at > from ? at : next;
-        if (space) fit = next;
+        if (space || capk_char_breaks(s, (size_t)next)) fit = next;
         at = next;
     }
     return end;
@@ -729,8 +832,8 @@ const char *capk_font_wrap(capk_canvas *c, capk_font *f, capk_box b, int px, uin
             else NEWLINE;
             continue;
         }
-        const char *e = s;                   /* a word: up to the next space or newline */
-        while (*e && *e != ' ' && *e != '\n') e++;
+        const char *e = s;                   /* a word: up to where a line may end */
+        do e += capk_char_next(e, 0); while (*e && *e != ' ' && *e != '\n' && !capk_char_breaks(s, (size_t)(e - s)));
         int w = run(NULL, f, 0, 0, px, 0, s, e);
         if (x > b.x && x + w > right) { NEWLINE; continue; }   /* wrap before it */
         if (x + w <= right) {

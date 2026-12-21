@@ -49,8 +49,8 @@ away from the middle of the screen tilts the board.
 
 ![tilt](docs/tilt.png)
 
-`apps/pad` is a scratch pad for text: tap it to type on the on-screen keyboard (emoji are
-drawn in color; accents arrive too, though the 5x7 font shows them as hollow boxes), copy and paste, open the
+`apps/pad` is a scratch pad for text: tap it to type on the on-screen keyboard (what the
+5x7 font lacks, such as accents, Chinese and emoji, is drawn in the phone's fonts), copy and paste, open the
 text as a web address, or buzz. Each of those is a Java API, called from C through JNI.
 
 ![pad](docs/pad.png)
@@ -141,7 +141,7 @@ Here on a Pixel 8, before it had videos:
 ![camera](docs/camera.png)
 
 `apps/fonts` shows text in the phone's own fonts, drawn by capk's TrueType rasterizer: lower
-case, accents, Greek and Cyrillic. SANS, SERIF and MONO pick the font, - and + its size, and
+case, accents, Greek and Cyrillic, Chinese, Japanese, Korean and emoji. SANS, SERIF and MONO pick the font, - and + its size, and
 TYPE (or a tap on the page) brings up the keyboard, to see your own text in it. Its buttons
 stay in the 5x7 font, as in every capk app:
 
@@ -243,8 +243,7 @@ the notifications and on the lock screen.
   pause, and it pauses for them, for a call (and goes on after it) and when headphones are
   unplugged; it gets quieter while directions are spoken (`capk_media`).
 - Held for ten minutes, or swiped off the recents while held, it lets go of the notification.
-- Not done: a search and playlists; starting from a headset's key when the app is not running;
-  titles in scripts that the phone's Roboto font lacks, such as Japanese.
+- Not done: a search and playlists; starting from a headset's key when the app is not running.
 
 ![music](docs/music.png)
 
@@ -341,7 +340,7 @@ press picks a word, whose ends can then be moved, to copy it.
   that an app wrote itself, so nothing can be installed; a script goes with `sh script`.
 - In the background it is frozen, as any app, and ends when Android needs the memory.
 - Not done: several shells at once, going on in the background, accents put over a letter that comes before them
-  (as macOS names files), Chinese and Japanese (their fonts are not TrueType).
+  (as macOS names files).
 
 ![term](docs/term.png)
 
@@ -555,6 +554,9 @@ it, and delete the two overlay files.
   then color fonts the test writes itself, with each kind of paint, a PNG, ligatures and a skin
   tone, whole and damaged. If the host has Noto Color Emoji, a page of it is left in
   `tests/build/emoji/page.png`
+- `tests/cff_test.c` runs `runtime/cff.c` on the host under ASan/UBSan, on CFF and CFF2 fonts the
+  test writes itself: the same shapes drawn by each operator, with subroutines, hints and blends;
+  the fonts damaged; then text that needs a second font, and where its lines end
 - `tests/net_test.c` runs `runtime/net.c` on the host against a server in the test, on
   127.0.0.1: headers, bodies with 0 bytes, 1 MiB in pieces, bad addresses, failures; and
   https through a fake TLS layer, including a connection cut instead of closed (the end only
@@ -709,8 +711,15 @@ What the runtime offers, and an app that shows each:
     `capk_font_step` is a character's width in 1/64 pixel, for laying out lines yourself, on any
     thread.
   - Not done: hinting, kerning, the other weights of a variable font (its default instance
-    draws), CFF outlines (so no CJK, whose system fonts are CFF) and shaping (Arabic, the Indic
-    scripts). A character the font lacks draws its `.notdef` glyph.
+    draws) and shaping (Arabic, the Indic scripts), whose characters stay boxes.
+  - **What the font lacks** is drawn in another of the phone's fonts, whichever the font matcher
+    names for the phone's language: Chinese, Japanese and Korean, Thai, arrows and signs. Nothing for
+    the app to do, and the 5x7 font (NULL) gets them too. Those for the first three have PostScript
+    outlines (CFF, or CFF2 in a variable font), which `runtime/cff.c` reads. A page of 600 different
+    Chinese characters takes 35 ms to draw the first time on a Pixel 8, and about 6 ms after that.
+  - Where there are no spaces, a line ends between any two characters, but not before a full stop or
+    after an opening bracket (`capk_char_breaks`). A long press takes a run of one script there, which
+    is about a word.
   - **Emoji** (`runtime/emoji.c`) draw in color in any of these texts, with nothing for the app to
     do. They come from the phone's own emoji font, whichever the font matcher names: Android can
     have got a newer one than it came with. The font's ligatures make one picture of a sequence,

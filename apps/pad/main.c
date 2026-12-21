@@ -1,8 +1,8 @@
 /* pad: a scratch pad for one piece of text, and a tour of the JNI helpers (runtime/jni.c).
  * Tap the text to bring up the on-screen keyboard, or type on a hardware one; a long press
  * selects (capk_edit). COPY, of it all or what is selected, and PASTE use the clipboard, OPEN shows the text as a web address in the browser, BUZZ vibrates.
- * The text is saved after every change. The 5x7 font has no lowercase letters and nothing
- * beyond ASCII but emoji, so those show as capitals and as hollow boxes. */
+ * The text is saved after every change. The 5x7 font has no lowercase letters, which
+ * show as capitals; what is not ASCII comes from the phone's fonts. */
 #include "capk.h"
 #include <stdio.h>
 #include <stdlib.h>

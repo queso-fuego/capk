@@ -42,6 +42,8 @@ static struct AFont the_font;
 static struct AFontMatcher the_matcher;
 AFontMatcher *AFontMatcher_create(void) { return &the_matcher; }
 void AFontMatcher_destroy(AFontMatcher *m) { (void)m; }
+void AFontMatcher_setLocales(AFontMatcher *m, const char *tags) { (void)m; (void)tags; }
+int __system_property_get(const char *name, char *value) { (void)name; *value = 0; return 0; }
 void AFontMatcher_setStyle(AFontMatcher *m, uint16_t w, bool i) { m->bold = w > 500; m->italic = i; }
 AFont *AFontMatcher_match(const AFontMatcher *m, const char *family, const uint16_t *text,
                           const uint32_t n, uint32_t *run)

@@ -340,6 +340,13 @@ static void test_characters(void)
     CHECK(is(11, 19), "and the next: " STATE);
     long_press(2, 0);
     CHECK(is(0, 3), "and the word by them: " STATE);
+    begin("日本語のテスト。", NULL);                     /* a run of one script; here each is a box */
+    long_press(1, 0);
+    CHECK(is(0, 9), "a long press on Chinese characters: " STATE);
+    long_press(3, 0);
+    CHECK(is(9, 12), "on the hiragana after them: " STATE);
+    long_press(5, 0);
+    CHECK(is(12, 21), "on katakana: " STATE);
     begin("a" THUMB "b", NULL);
     for (int x = 0; x < 6; x++) {                       /* a tap never lands inside it */
         down(cx(x), cy(0)); up(cx(x), cy(0));

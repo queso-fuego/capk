@@ -81,6 +81,52 @@ int capk__unseen(unsigned cp)
            (cp >= 0xe0000 && cp <= 0xe0fff);
 }
 
+/* ---- Korean syllables, which can be written as their letters, and kana with a voice mark (as in the
+   names of files from a Mac) */
+
+unsigned capk__together(unsigned a, unsigned b)
+{
+    if (a >= 0x1100 && a <= 0x1112 && b >= 0x1161 && b <= 0x1175) return 0xac00 + ((a - 0x1100) * 21 + b - 0x1161) * 28;
+    if (a >= 0xac00 && a <= 0xd7a3 && (a - 0xac00) % 28 == 0 && b > 0x11a7 && b <= 0x11c2) return a + b - 0x11a7;
+    if (b != 0x3099 && b != 0x309a) return 0;
+    unsigned kana = a >= 0x30a1 && a <= 0x30f6 ? 0x60 : 0, k = a - kana;
+    if (k >= 0x306f && k <= 0x307b && k % 3 == 0) return a + 1 + (b == 0x309a);         /* ha to ho */
+    if (b == 0x309a) return 0;
+    if (k == 0x3046) return a + 0x4e;                                                   /* u */
+    return (k >= 0x304b && k <= 0x3062 && k % 2) || k == 0x3064 || k == 0x3066 || k == 0x3068 ? a + 1 : 0;
+}
+
+/* ---- where a line may end in text without spaces */
+
+static int wide(unsigned cp)
+{
+    static const unsigned some[][2] = {
+        { 0x2e80, 0x312f }, { 0x3190, 0x4dbf }, { 0x4e00, 0x9fff }, { 0xac00, 0xd7a3 }, { 0xf900, 0xfaff },
+        { 0xfe30, 0xfe4f }, { 0xff01, 0xff60 }, { 0xffe0, 0xffe6 }, { 0x20000, 0x3ffff },
+    };
+    return cp >= 0x2e80 && IN(some, cp);
+}
+
+static int one_of(const char *all, unsigned cp)
+{
+    while (*all) if (capk_utf8_next(&all) == cp) return 1;
+    return 0;
+}
+
+int capk_char_breaks(const char *s, size_t at)
+{
+    if (!at || !s[at] || s[at] == ' ' || s[at] == '\n') return 0;
+    const char *p = s + at;
+    unsigned next = capk_utf8_next(&p), was;
+    if (next < 0x80 && (unsigned char)s[at - 1] < 0x80) return 0;
+    p = s + capk_utf8_start(s, at - 1);
+    was = capk_utf8_next(&p);
+    if ((!wide(was) && !wide(next)) || was <= ' ' || mark(next)) return 0;
+    return !one_of("、。，．・：；！？）］｝〕〉》」』】〙〗〟’”…‥ー々〻ゝゞヽヾ〜～％"
+                   "ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶ,.:;!?)]}%", next) &&
+           !one_of("（［｛〔〈《「『【〘〖〝‘“([{￥＄$", was);
+}
+
 static unsigned code(const char *s, size_t at)
 {
     s += at;
@@ -95,6 +141,8 @@ size_t capk_char_next(const char *s, size_t at)
     int picture = pictorial(first);
     if (first < 0x20) return (size_t)(p - s);
     if (letter(first) && letter(code(p, 0))) capk_utf8_next(&p);
+    if (first >= 0x1100 && first <= 0xd7a3)             /* a syllable of two or three */
+        for (unsigned whole; (whole = capk__together(last, code(p, 0))); last = whole) capk_utf8_next(&p);
     for (unsigned cp; (cp = code(p, 0)); last = cp) {
         if (!mark(cp) && !(picture && (skin(cp) || (last == ZWJ && pictorial(cp))))) break;
         capk_utf8_next(&p);
@@ -108,7 +156,7 @@ size_t capk_char_start(const char *s, size_t at)
     while (p > 0) {                     /* back to where one starts for certain, then on again */
         size_t before = capk_utf8_start(s, p - 1);
         unsigned cp = code(s, p), was = code(s, before);
-        if (!mark(cp) && !skin(cp) && was != ZWJ && !(letter(cp) && letter(was))) break;
+        if (!mark(cp) && !skin(cp) && was != ZWJ && !(letter(cp) && letter(was)) && !(cp >= 0x1161 && cp <= 0x11c2)) break;
         p = before;
     }
     for (size_t next; p < at && (next = capk_char_next(s, p)) <= at; ) p = next;

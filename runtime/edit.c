@@ -44,25 +44,30 @@ static int left_of(const capk_edit *e, int at)
 }
 static int right_of(const capk_edit *e, int at) { return snap(e, next_char(e, at)); }
 
-/* what a character is to a long press: 0 space, 1 punctuation, 2 a part of a word, 3 an emoji */
+/* what a character is to a long press: 0 space, 1 punctuation, 2 a part of a word, 3 an emoji, and in
+   text without spaces 4 to 6: a Chinese character, hiragana, katakana, whose runs are about words */
 static int kind(const capk_edit *e, int at)
 {
     const char *p = e->text + at;
     if (!*p) return 0;
     unsigned cp = capk_utf8_next(&p);
     if (cp <= ' ' || cp == 0xa0) return 0;
+    if (cp >= 0x20000) return 4;
     if (cp >= 0x1f000) return 3;
+    if ((cp >= 0x3001 && cp <= 0x3004) || (cp >= 0x3008 && cp <= 0x3020) || cp == 0x30fb || (cp >= 0xff01 && cp <= 0xff0f)) return 1;
+    if ((cp >= 0x3400 && cp <= 0x9fff) || cp == 0x3005) return 4;
+    if (cp >= 0x3040 && cp <= 0x30ff) return cp < 0x30a0 ? 5 : 6;
     if (cp >= 0x80) return cp >= 0x2010 && cp <= 0x205e && cp != 0x2019 ? 1 : 2;
     return (cp >= '0' && cp <= '9') || ((cp | 32) >= 'a' && (cp | 32) <= 'z') || cp == '_' || cp == '\'' ? 2 : 1;
 }
 
 /* the word at at, or that ends there, or one emoji, or else the punctuation; from == to: none of them.
-   x is where the finger is: with an emoji on either side of at, it is on the one or the other */
+   x is where the finger is: with an emoji or no space on either side of at, it is on the one or the other */
 static void word_at(const capk_edit *e, int at, float x, int *from, int *to)
 {
     int start = line_start(e, at), before = at > start ? kind(e, prev_char(e, at)) : 0, here = kind(e, at);
     int k = before > here ? before : here, left = before && (!here || x < (float)capk_edit_place(e, at).x);
-    if (k == 3) k = left ? before : here;
+    if (k >= 3) k = left ? before : here;
     *from = *to = at;
     if (!k) return;
     if (k == 3) {

@@ -142,11 +142,6 @@ static line *add_line(layout *y, int from, int to, int x0, int w)
     return q;
 }
 
-static int cjk(unsigned c)              /* no spaces between words: a line may end after any */
-{
-    return (c >= 0x2e80 && c < 0xa000) || (c >= 0xac00 && c < 0xd7a4) || (c >= 0xff00 && c < 0xff61);
-}
-
 static void lay_para(layout *y, const para *p)
 {
     laid *t = y->t;
@@ -195,7 +190,7 @@ static void lay_para(layout *y, const para *p)
             if (pic >= 0 && pos > at) stop = pos;       /* a line may also end before a picture */
             w += cw;
             pos = next;
-            if (c == ' ' || pic >= 0 || cjk(c) || c == 0x2014 || c == 0x2013 ||
+            if (c == ' ' || pic >= 0 || capk_char_breaks(d->text, (size_t)pos) || c == 0x2014 || c == 0x2013 ||
                 (c == '-' && pos < p->to && d->text[pos] != ' ' && pos - 1 > at)) stop = pos;
         }
         if (pos < p->to && stop > at) pos = stop;

@@ -2580,6 +2580,7 @@ static void test_fonts(void)
             uint32_t v = at(&a, x, y);
             yellow += (v >> 16) > 230 && (v >> 8 & 255) > 150 && (v & 255) < 110;
         }
+    CHECK(wait_log("font: and /system/fonts/NotoSansCJK", 1000), "Chinese is not drawn in another font");
     CHECK(wait_log("font: emoji are /", 1000) && yellow > 200, "%d pixels of the emoji are yellow", yellow);
     static const char *const fam[3][2] = { { "SERIF", "serif" }, { "MONO", "monospace" },
                                            { "SANS", "sans-serif" } };

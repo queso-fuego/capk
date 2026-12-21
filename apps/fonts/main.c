@@ -1,5 +1,5 @@
 /* fonts: text in the phone's own TrueType fonts (capk_font_system, runtime/font.c), lower case,
- * accents, Greek, Cyrillic and color emoji included. SANS, SERIF and MONO pick the font, - and + its size;
+ * accents, Greek, Cyrillic and what the phone's other fonts have. SANS, SERIF and MONO pick the font, - and + its size;
  * TYPE (or a tap on the page) brings up the keyboard, and the text typed shows in place of the
  * samples until CLEAR. The buttons and labels stay in the 5x7 font, as in every capk app. */
 #include "capk.h"
@@ -17,6 +17,7 @@ static const char *const sample =
     "Ångström, naïve café, Straße, œuvre, Æsir.\n"
     "Ελληνικά: Γειά σου κόσμε. Кириллица: Привет, мир!\n"
     "0123456789 (){}[]<> @#$%&*+-=/?!\n"
+    "中文，日本語、한국어 ไทย → ∞\n"       /* each from another of the phone's fonts */
     "\U0001F600\U0001F60D\U0001F44D\U0001F3FD\U0001F469\U0001F3FE\u200D\U0001F680"      /* a tone, and one of three joined */
     "\U0001F1FA\U0001F1F3\U0001F3F3\uFE0F\u200D\U0001F308\u2764\uFE0F" "1\uFE0F\u20E3\U0001F355\U0001F431";
 

@@ -5,6 +5,8 @@
 #   gfx       runtime/gfx.c on the host under ASan + UBSan
 #   emoji     runtime/emoji.c under ASan + UBSan, on color fonts made here, whole and damaged; and where the
 #             host has Noto Color Emoji, a page of it, left in tests/build/emoji/page.png
+#   cff       runtime/cff.c under ASan + UBSan, on fonts made here, whole and damaged; a character drawn in
+#             another font than the text's; where lines end in Chinese and Japanese
 #   edit      runtime/edit.c on the host under ASan + UBSan: touches, keys and the menu
 #   access    runtime/access.c under ASan + UBSan: what a screen reader finds of what was drawn
 #   net       runtime/net.c on the host against a server on 127.0.0.1
@@ -67,7 +69,7 @@ CHECK := $(B)/checkapk
 HAVE_CLANG := $(shell command -v clang)
 HAVE_GCC   := $(shell command -v gcc)
 
-check: kat gfx font emoji edit access files net share decode mp4 music video scan png tuner compass track noise recorder term blue weather maze epub read platform runtime $(APPS:%=app-%) tamper keygen
+check: kat gfx font emoji cff edit access files net share decode mp4 music video scan png tuner compass track noise recorder term blue weather maze epub read platform runtime $(APPS:%=app-%) tamper keygen
 	@echo "all tests passed"
 
 keygen: $(CHECK) | shared
@@ -84,7 +86,7 @@ include $(TOP)/mk/toolchain.mk
 HOSTTEST := $(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -I$(TOP)/runtime \
             -idirafter $(PLATFORM)/include
 ASAN     := -fsanitize=address,undefined -fno-sanitize-recover=all
-FONT_C   := $(TOP)/runtime/font.c $(TOP)/runtime/emoji.c picture.c     # which needs -lz -lm
+FONT_C   := $(TOP)/runtime/font.c $(TOP)/runtime/cff.c $(TOP)/runtime/emoji.c picture.c     # which needs -lz -lm
 
 # the toolchain app.mk picks by default, and the other one if it is installed too
 DEFAULT_TC := $(if $(HAVE_CLANG),clang,gcc)
@@ -129,6 +131,12 @@ emoji: $(B)/emoji_test
 	@rm -rf $(B)/emoji && mkdir -p $(B)/emoji && $< $(B)/emoji
 	@$(if $(wildcard $(EMOJI)),$< $(B)/emoji $(EMOJI) >/dev/null,echo "skip a page of emoji: no $(EMOJI)")
 EMOJI ?= /usr/share/fonts/noto/NotoColorEmoji.ttf
+
+$(B)/cff_test: cff_test.c check.h $(FONT_C) $(TOP)/runtime/font.h $(TOP)/runtime/gfx.c $(TOP)/runtime/capk.h $(TOP)/tools/png.c | $(B)
+	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -I$(TOP)/tools -o $@ $(filter %.c,$^) -lz -lm
+cff: $(B)/cff_test
+	@rm -rf $(B)/cff && mkdir -p $(B)/cff && $< $(B)/cff $(wildcard $(CJK))
+CJK ?= /usr/share/fonts/noto/NotoSansCJK-Regular.ttc
 
 $(B)/edit_test: edit_test.c check.h $(addprefix $(TOP)/runtime/,edit.c ui.c gfx.c capk.h) $(FONT_C) | $(B)
 	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -o $@ $(filter %.c,$^) -lz -lm
@@ -408,4 +416,4 @@ tamper: app-hello
 clean:
 	rm -rf $(B)
 
-.PHONY: check shared runtime kat gfx font emoji edit access files net share decode music music-asan music-tsan video scan png tuner track noise term blue weather maze epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean
+.PHONY: check shared runtime kat gfx font emoji cff edit access files net share decode music music-asan music-tsan video scan png tuner track noise term blue weather maze epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean

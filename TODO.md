@@ -3,13 +3,18 @@
 Ideas for capk, roughly in order of usefulness. Each new feature should get a small example app.
 
 ## Next
-- [ ] **NFC**: reads and writes tags. As Bluetooth LE, but much smaller; needs the phone and some tags.
-- [ ] **More text**: shaping (Arabic, Indic), CFF outlines (CJK)
+- [ ] **More text**: shaping (Arabic, Indic)
+
+Later, given some tags to test with: **NFC**, reading and writing them. As Bluetooth LE, but much smaller.
 
 Perhaps, for fun: a live wallpaper, an on-screen keyboard. Not planned: Vulkan (GLES 3 is enough for
 these apps), and more games or sensor apps, which would mostly repeat what is there.
 
 ## Features
+- [x] **Chinese, Japanese and Korean**, Thai, arrows and signs: what a text's font lacks comes from the
+      phone's other fonts, PostScript outlines included (`runtime/cff.c`), and lines end where there are no
+      spaces. Not done: vertical text, a book's own language (the phone's decides which shapes a
+      character shared by Chinese and Japanese has).
 - [x] **Color emoji** in all TrueType text (notes, read, term and the rest), from the phone's own font:
       `runtime/emoji.c`, with sequences as one picture (skin tones, families, flags), which the cursor and
       backspace take as one character. Not done: emoji in the 5x7 font's texts, labels and buttons.
@@ -93,8 +98,8 @@ these apps), and more games or sensor apps, which would mostly repeat what is th
 - [x] **TrueType text**, beside the 5x7 font, which stays the one for the UI: `capk_font_*`
       reads TrueType outlines itself and fills them anti-aliased, from the phone's fonts
       (libandroid's font matcher) or the app's own. `apps/fonts` shows it.
-      Could come later: kerning (GPOS), a variable font's other weights (gvar), CFF outlines
-      (CJK) and shaping (Arabic, Indic).
+      Could come later: kerning (GPOS), a variable font's other weights (gvar) and shaping
+      (Arabic, Indic).
 - [x] **Image decoding** with `AImageDecoder` (API 30): `capk_image_decode` from bytes (an
       asset, a file or an http body) into a canvas, and `capk_image_draw`, scaled (bilinear)
       and blended. `apps/view` shows four samples; fetch shows image responses.

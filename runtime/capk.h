@@ -126,6 +126,9 @@ size_t   capk_utf8_start(const char *s, size_t at);
    the one at at ends, and capk_char_start where the one that byte at is in starts. */
 size_t   capk_char_next(const char *s, size_t at);
 size_t   capk_char_start(const char *s, size_t at);
+/* 1 if a line may end before the character at at, though there is no space: in Chinese, Japanese and
+   Korean, but not before a full stop or after an opening bracket */
+int      capk_char_breaks(const char *s, size_t at);
 
 /* UI helpers (runtime/ui.c): work out boxes from the screen size when drawing, and again to
    hit-test a touch with capk_inside; nothing is kept between calls. */
@@ -213,18 +216,19 @@ void     capk_scroll_bar(capk_canvas *c, const capk_app *a, float y, int all, ca
                          uint32_t color);
 
 /* TrueType text (runtime/font.c), beside the 5x7 font, which stays the one for buttons and
-   labels: for text to read, in lower case and with accents. capk reads TrueType outlines
-   (glyf) itself and draws them anti-aliased, with no hinting and no kerning; a variable font
-   draws its default instance. A character the font lacks draws its .notdef glyph, often a box.
+   labels: for text to read, in lower case and with accents. capk reads the outlines
+   (glyf, CFF) itself and draws them anti-aliased, with no hinting and no kerning; a variable font
+   draws its default instance. A character the font lacks is drawn in another of the phone's fonts
+   that has it (Chinese, Thai, arrows), as the system would; one that none has, as a box.
    Emoji are drawn in color, from the phone's own emoji font, in text of any of these fonts (and
    of NULL), each sequence of them as the one picture it stands for. No shaping otherwise: scripts
-   that need it (Arabic, the Indic scripts) do not draw right. A font keeps a cache of the glyphs it drew, at each size.
+   that need it (Arabic, the Indic scripts) stay boxes.
+   A font keeps a cache of the glyphs it drew, at each size.
    capk_font_system: the phone's font for a family ("sans-serif", "serif", "monospace"), as
-   libandroid's font matcher picks it; NULL if that is not TrueType (CFF, as for CJK) or
-   cannot be read. capk_font_file: a font file, mapped into memory (index: the font in a
+   libandroid's font matcher picks it; NULL if that cannot be read. capk_font_file: a font file, mapped into memory (index: the font in a
    .ttc collection, else 0). capk_font_open: a font in memory, such as capk_asset's buffer,
    which the caller keeps until capk_font_free. All three return NULL for what is not a
-   TrueType font capk can read. The other functions take NULL for the 5x7 font, at a scale that
+   font capk can read. The other functions take NULL for the 5x7 font, at a scale that
    fits px.
    capk_font_system_style: the same in bold, italic or both. Where the phone has that style only
    inside a variable font, capk thickens or slants the regular outlines instead. */
