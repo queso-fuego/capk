@@ -5,10 +5,13 @@
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <signal.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/timerfd.h>
 #include <sys/types.h>
 #include <sys/utsname.h>
+#include <termios.h>
 #include <zlib.h>
 #include <android/bitmap.h>
 #include <android/native_activity.h>
@@ -29,6 +32,10 @@
 #define TYPE(t, want) want *CAT(capk_want_, __LINE__); \
     t **CAT(capk_type_, __LINE__) = &CAT(capk_want_, __LINE__)
 
+SAME(sizeof(struct termios), 36);
+SAME(offsetof(struct termios, c_cc), 17);
+SAME(sizeof(struct winsize), 8);
+SAME(sizeof(sigset_t), 8);
 SAME(sizeof(z_stream), 112);
 SAME(offsetof(z_stream, adler), 96);
 SAME(sizeof(AndroidBitmapInfo), 20);

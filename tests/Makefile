@@ -15,6 +15,8 @@
 #             seeks, closing at any moment, stills; ASan + UBSan, then TSan
 #   scan      runtime/qr.c's QR codes against another encoder's, and apps/scan reading them and
 #             barcodes in pictures drawn here as a camera would take them: ASan + UBSan
+#   term      apps/term's terminal: the text, colors and answers for what programs write, sizes that change,
+#             noise; and all of the app with a real shell. Its screens are left in tests/build/term/*.png
 #   compass   all of apps/compass with the sensors faked, ASan + UBSan: the phone held in every way on a
 #             screen turned each way, the marks, the smooth shapes. Its screens are left in
 #             tests/build/compass/*.png (without the DejaVu fonts: with the 5x7 font)
@@ -59,7 +61,7 @@ CHECK := $(B)/checkapk
 HAVE_CLANG := $(shell command -v clang)
 HAVE_GCC   := $(shell command -v gcc)
 
-check: kat gfx font edit access files net share decode mp4 music video scan png tuner compass track noise recorder maze epub read platform runtime $(APPS:%=app-%) tamper keygen
+check: kat gfx font edit access files net share decode mp4 music video scan png tuner compass track noise recorder term maze epub read platform runtime $(APPS:%=app-%) tamper keygen
 	@echo "all tests passed"
 
 keygen: $(CHECK) | shared
@@ -266,6 +268,15 @@ noise: $(B)/noise_test
 	@rm -rf $(B)/noise && mkdir -p $(B)/noise
 	@$< $(B)/noise $(FONTS)/DejaVuSans.ttf $(FONTS)/DejaVuSans-Bold.ttf
 
+# the terminal: what it makes of bytes, whole and damaged, and its main.c with a real shell, and its screens in build/term/*.png
+TERMINAL := $(TOP)/apps/term
+TERMINAL_C := $(TERMINAL)/vt.c $(TERMINAL)/shell.c $(TERMINAL)/glyphs.c $(addprefix $(TOP)/runtime/,gfx.c ui.c font.c scroll.c edit.c) $(TOP)/tools/png.c
+$(B)/term_test: term_test.c check.h phone.h $(wildcard $(TERMINAL)/*.[ch]) $(TERMINAL_C) $(TOP)/runtime/capk.h $(TOP)/tools/png.h | $(B)
+	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE '-DSHELL="/bin/sh"' -o $@ $< $(TERMINAL_C) -lm -lpthread
+term: $(B)/term_test
+	@rm -rf $(B)/term && mkdir -p $(B)/term
+	@$< $(B)/term $(FONTS)/DejaVuSansMono.ttf $(FONTS)/DejaVuSansMono-Bold.ttf
+
 # the marble maze: its levels, marble and sounds, its main.c, and what that lays over the scene in build/maze/*.png
 MAZE := $(TOP)/apps/maze
 MAZE_C := $(MAZE)/world.c $(MAZE)/sounds.c $(addprefix $(TOP)/runtime/,gfx.c ui.c font.c) $(TOP)/tools/png.c
@@ -362,4 +373,4 @@ tamper: app-hello
 clean:
 	rm -rf $(B)
 
-.PHONY: check shared runtime kat gfx font edit access files net share decode music music-asan music-tsan video scan png tuner track noise maze epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean
+.PHONY: check shared runtime kat gfx font edit access files net share decode music music-asan music-tsan video scan png tuner track noise term maze epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean

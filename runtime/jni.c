@@ -681,6 +681,7 @@ void capk_keyboard(capk_app *a, int show, capk_edit *e)
             free(known);
             known = NULL;
             put_text();
+            jcall(&f, edit, "setFocusableInTouchMode", "(Z)V", (jint)1);
             jcall(&f, edit, "requestFocus", "()Z");
         }
         done = jcall(&r, imm, "showSoftInput", "(Landroid/view/View;I)Z", typing ? edit : decor,
@@ -692,7 +693,11 @@ void capk_keyboard(capk_app *a, int show, capk_edit *e)
                          (jint)0).z && r.ok;
         if (edit) {
             jrun f = run(env);
-            jcall(&f, edit, "clearFocus", "()V");
+            /* clearFocus alone is not enough. The keyboard stays connected to the field, as nothing else takes the
+               focus, and a hardware key gives that back to the field: the keyboard then comes up again and types
+               where nobody looks. TYPE_NULL ends the connection. */
+            jcall(&f, edit, "setInputType", "(I)V", (jint)0);
+            jcall(&f, edit, "setFocusable", "(Z)V", (jint)0);
         }
     }
     end(env);

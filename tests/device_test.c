@@ -791,7 +791,7 @@ static void test_rotation(void)
     static const char *const apps[] = { "hello", "bounce", "paint", "tilt", "keys", "pad",
                                          "fetch", "devinfo", "timer", "calc", "snake", "tuner",
                                          "view", "camera", "fonts", "gltests", "notes",
-                                         "read", "share", "scan", "music", "video", "compass", "track", "noise", "maze", "recorder" };
+                                         "read", "share", "scan", "music", "video", "compass", "track", "noise", "maze", "recorder", "term" };
     char *was = out(NULL, "shell wm user-rotation");               /* "lock 0" or "free" */
     was[strcspn(was, "\r\n")] = 0;
     sh("shell wm user-rotation lock 0");
@@ -3124,6 +3124,94 @@ static int act(int action, const char *what)
     return done;
 }
 
+/* typed and entered; %s is a space for `input text`, and $ is for the shell in the app, not this one's or adb's */
+static void type_line(const char *line)
+{
+    char s[600];
+    size_t n = 0;
+    for (; *line && n < sizeof s - 8; line++) {
+        if (*line == ' ') n += (size_t)sprintf(s + n, "%%s");
+        else if (*line == '$') n += (size_t)sprintf(s + n, "\\$");
+        else s[n++] = *line;
+    }
+    s[n] = 0;
+    sh("shell \"input text '%s'; input keyevent ENTER\"", s);
+}
+
+/* term: what the shell in it does is seen in the log, where that writes with Android's own log command */
+static void test_term(void)
+{
+    screen s;
+    char v[32], w[32];
+    if (start("term", &s)) return;
+    NEED(wait_log("term: a shell runs, ", 3000), "no shell runs");
+    msleep(500);
+    shot a = take();
+    type_line("log -p i -t capk got$((6*7))");
+    NEED(wait_log("got42", 5000), "the shell does not do what is typed");
+    box view = { 0, s.top + dp(&s, 48), s.w, s.h / 3 };
+    shot b = take();
+    CHECK(changed(&a, &b, view) > 0, "what is typed does not show");
+    /* the keyboard takes a part of the screen, and the shell knows */
+    sh("logcat -c");
+    tap(s.w / 2, s.top + dp(&s, 200));
+    NEED(wait_log("term: ", 5000) && log_value("term: ", " x", v, sizeof v), "a tap does not bring the keyboard up");
+    msleep(500);
+    type_line("log -p i -t capk size $(stty size)");
+    CHECK(wait_log("size ", 5000) && log_value("size ", " ", w, sizeof w), "stty does not tell the size");
+    char *log = out(NULL, "logcat -d -s capk:I"), want[64], *last = NULL;
+    for (char *p = log; (p = strstr(p, "term: ")); p++) last = p;
+    int cols = 0, rows = 0;
+    if (last) sscanf(last, "term: %d x %d", &cols, &rows);
+    snprintf(want, sizeof want, "size %d %d", rows, cols);
+    CHECK(strstr(log, want), "the shell does not have %s", want);
+    free(log);
+    /* the keyboard closed, and typed on as on a hardware one: it goes to the shell, and the keyboard stays closed */
+    sh("logcat -c");
+    sh("shell input keyevent BACK");
+    NEED(wait_log("keyboard: closed by the user", 3000), "BACK does not close the keyboard");
+    msleep(500);
+    type_line("log -p i -t capk hard$((5*5))");
+    CHECK(wait_log("hard25", 5000), "keys are lost after the keyboard was closed");
+    /* ctrl c, with the key below the text */
+    type_line("sleep 100");
+    msleep(500);
+    NEED(press("CTRL"), "no CTRL key");
+    sh("shell input text c");
+    msleep(500);
+    type_line("log -p i -t capk status$?");
+    CHECK(wait_log("status130", 5000), "ctrl c does not stop a program");
+    /* a word picked and copied */
+    type_line("clear; echo capk-copied");
+    msleep(800);
+    sh("shell input swipe %d %d %d %d 800", dp(&s, 40), s.top + dp(&s, 52), dp(&s, 40), s.top + dp(&s, 52));
+    CHECK(press("COPY") && wait_log("term: copied 11 bytes", 3000), "a long press and COPY do not copy the word");
+    /* vi has the screen to itself, and gives it back */
+    msleep(500);
+    shot before = take();
+    type_line("vi");
+    msleep(1200);
+    shot vi = take();
+    CHECK(changed(&before, &vi, view) > 0, "vi does not show");
+    sh("shell input keyevent ESCAPE");         /* over the ESC key Android shows what was copied, for a while */
+    type_line(":q!");
+    msleep(500);
+    type_line("log -p i -t capk after$((40+2))vi");
+    CHECK(wait_log("after42vi", 5000), "vi does not end");
+    /* the size of the text; it is put back */
+    CHECK(press("A+") && wait_log("term: text of ", 3000), "A+ does nothing");
+    CHECK(press("A-"), "no A-");
+    msleep(500);
+    /* the end of the shell, and another */
+    sh("logcat -c");
+    type_line("exit 3");
+    CHECK(wait_log("term: the shell has ended, 3", 5000), "exit does not end it");
+    sh("shell input keyevent ENTER");
+    CHECK(wait_log("term: a shell runs, ", 5000), "a key starts no other");
+    free(a.px); free(b.px); free(before.px); free(vi.px);
+    finish();
+}
+
 static void test_access(void)
 {
     enum { CLICK = 16, READ = 64, FORWARD = 4096, BACK = 8192, SET_TEXT = 0x200000 };
@@ -3202,7 +3290,7 @@ int main(int argc, char **argv)
         { "camera", test_camera }, { "film", test_film }, { "fonts", test_fonts }, { "gltests", test_gltests },
         { "notes", test_notes }, { "widget", test_widget }, { "sheet", test_sheet }, { "read", test_read }, { "share", test_share },
         { "scan", test_scan }, { "music", test_music }, { "video", test_video },
-        { "compass", test_compass }, { "track", test_track }, { "noise", test_noise }, { "recorder", test_recorder },
+        { "compass", test_compass }, { "track", test_track }, { "noise", test_noise }, { "recorder", test_recorder }, { "term", test_term },
         { "maze", test_maze }, { "access", test_access },
         { "sound", test_sound }, { "rotation", test_rotation },
     };

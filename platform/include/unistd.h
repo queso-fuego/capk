@@ -23,6 +23,12 @@ int fsync(int fd);
 int unlink(const char *path);
 int rmdir(const char *path);
 int access(const char *path, int mode);
+extern char **environ;
+pid_t fork(void);                       /* in an app, only to call execve soon after: other threads hold locks */
+int execve(const char *path, char *const argv[], char *const envp[]);
+pid_t setsid(void);
+int chdir(const char *path);
+void _exit(int status) __attribute__((noreturn));
 pid_t getpid(void);
 pid_t gettid(void);
 unsigned sleep(unsigned seconds);

@@ -322,6 +322,26 @@ on it goes there. It can be shared, renamed and deleted.
 
 ![recorder](docs/recorder.png)
 
+`apps/term` is a terminal, with the phone's own shell in it (`/system/bin/sh`, mksh) and what Android has in
+`/system/bin`: ls, grep, vi, top, ping and some 200 others. A tap brings up the keyboard, and below the text are
+the keys that it lacks; CTRL and ALT go with the next key. A drag looks back over 3000 lines, or is the arrow keys
+or the mouse's wheel in a program with a screen of its own. Two fingers, or A- and A+, change the size. A long
+press picks a word, whose ends can then be moved, to copy it.
+- `vt.c` is the terminal itself, which knows neither the screen nor the shell: bytes go in, and a grid of cells
+  comes out. It does what xterm does, as far as vi, less, tmux and the like ask for it: 256 colors and any
+  other, the alternate screen, regions, wide characters, the mouse, pastes in brackets.
+- Lines that wrapped are wrapped anew when the phone is turned or the size changes, also those above the screen.
+- `shell.c` opens the pseudo-terminal and starts the shell, in the app's own folder. The shell reads
+  `.shrc` there as it starts, which the app writes the first time, with a short prompt; change it as you like.
+- Lines, blocks and braille are drawn by `glyphs.c`, so that they meet; the rest are the phone's fonts.
+- The shell may do what the app may: read and write its own folder, and use the network. Android runs no program
+  that an app wrote itself, so nothing can be installed; a script goes with `sh script`.
+- In the background it is frozen, as any app, and ends when Android needs the memory.
+- Not done: several shells at once, going on in the background, accents put over a letter that comes before them
+  (as macOS names files), Chinese and Japanese (their fonts are not TrueType).
+
+![term](docs/term.png)
+
 `apps/maze` is a wooden marble maze in 3D: leaning the phone rolls a glass marble past the holes to a green cup.
 There are 99 levels, which get larger and have more and more holes, and the best time of each is kept.
 However the phone is held when a game starts is level, so it can be played lying down too. A tap pauses. A finger
@@ -520,6 +540,9 @@ it, and delete the two overlay files.
 - `tests/recorder_test.c` runs all of `apps/recorder` under ASan/UBSan and then TSan, with the microphone and the
   codecs faked: each sample said must be in the file, also over a hold, at a microphone's other rates, and when
   the phone is full or the app ended in the middle; its screens are left in `tests/build/recorder/`
+- `tests/term_test.c` checks `apps/term`'s terminal under ASan/UBSan: what the screen shows after what programs
+  write, what it answers, what each key sends, and noise; the text must stay the same through 150 changes of
+  size. It also runs all of the app with a real shell, and leaves its screens in `tests/build/term/`
 - `tests/mp4_test.c` makes M4A files (`runtime/mp4.c`) of streams cut off at every byte. With ffmpeg on the
   build machine (`mp4_test.sh`), those of real ones must decode to the very samples of the stream, and films
   to the very pictures, turned each way, with a click in the sound within 4 ms of its time, though the sound's

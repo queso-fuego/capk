@@ -235,6 +235,8 @@ static int glyph_index(const capk_font *f, uint32_t cp)
     return g < (uint32_t)f->nglyphs ? (int)g : 0;
 }
 
+int capk_font_has(const capk_font *f, unsigned cp) { return f && glyph_index(f, cp) != 0; }
+
 /* glyph g's advance, in font units */
 static int advance(const capk_font *f, int g)
 {

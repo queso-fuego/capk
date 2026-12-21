@@ -29,4 +29,9 @@ long long llabs(long long x);
 int rand(void);
 void srand(unsigned seed);
 char *getenv(const char *name);
+char *realpath(const char *path, char *to);      /* to NULL: malloc'd */
+int posix_openpt(int flags);            /* a new terminal's end for the program that shows it */
+int grantpt(int fd);
+int unlockpt(int fd);
+int ptsname_r(int fd, char *buf, size_t n);     /* the path of the other end */
 #endif

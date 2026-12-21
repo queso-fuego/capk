@@ -236,6 +236,7 @@ int  capk_font_cut(capk_canvas *c, capk_font *f, int x, int y, int w, int px, ui
 /* how far one character moves the pen, in 1/64 pixel: capk_font_text draws a string's as their
    sum, rounded to a pixel for each. It touches no cache, so any thread may call it. */
 int  capk_font_advance(const capk_font *f, int px, unsigned cp);
+int  capk_font_has(const capk_font *f, unsigned cp);     /* 1 if it can draw that character */
 int  capk_font_ascent(capk_font *f, int px);     /* top of the line to the baseline */
 int  capk_font_line(capk_font *f, int px);       /* from one line to the next */
 /* as capk_text_wrap, in a TrueType font: lines capk_font_line apart */

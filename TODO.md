@@ -3,7 +3,6 @@
 Ideas for capk, roughly in order of usefulness. Each new feature should get a small example app.
 
 ## Next
-- [ ] **A terminal**: a pty, a VT100 parser and a grid of text that scrolls, running `/system/bin/sh`
 - [ ] **Bluetooth LE**: a scanner that also reads a device's values. Java only, and calls back, so
       it takes classes from `tools/mkdex.c`, as track did. Only on the phone, not in Waydroid.
 - [ ] **NFC**: reads and writes tags. As Bluetooth LE, but much smaller; needs the phone and some tags.
@@ -107,6 +106,10 @@ these apps), and more games or sensor apps, which would mostly repeat what is th
       a full path. The system's file picker would need Java to get its answer back
       (`onActivityResult`), so view draws its own browser.
 
+- [x] **A terminal**: `apps/term` runs `/system/bin/sh` on a pty, with an emulator of xterm's that is a file of
+      its own (`vt.c`). `platform/` has what it takes to start a program: `fork`, `execve`, the pty's functions,
+      `termios.h`, `signal.h`; and `capk_font_has` says if a font has a character.
+      Not done: several shells, going on in the background (a foreground service, as the recorder's).
 - [x] **Video in camera**: `capk_camera_video` and `capk_camera_record`. The camera draws into the window of an
       H.264 encoder (`AMediaCodec`), and `runtime/mp4.c` writes the file: `AMediaMuxer`'s would be lost if the
       app is ended. Android's AAC encoder has 2048 samples before the sound, which the file says to skip.
