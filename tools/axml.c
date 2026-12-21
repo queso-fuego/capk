@@ -55,6 +55,8 @@ static const attrdef attrs[] = {
     {"hasCode", 0x0101000c, T_BOOL, 0},
     {"debuggable", 0x0101000f, T_BOOL, 0},
     {"exported", 0x01010010, T_BOOL, 0},
+    {"authorities", 0x01010018, T_STR, 0},
+    {"grantUriPermissions", 0x0101001b, T_BOOL, 0},
     {"launchMode", 0x0101001d, T_ENUM, launch_syms},
     {"screenOrientation", 0x0101001e, T_ENUM, orient_syms},
     {"configChanges", 0x0101001f, T_FLAGS, config_syms},

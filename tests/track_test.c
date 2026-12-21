@@ -31,6 +31,8 @@ int capk_permission(capk_app *a, const char *name, int ask)
 }
 void capk_toast(capk_app *a, const char *text) { (void)a; (void)text; toasts++; }
 int capk_media_scan(capk_app *a, const char *path) { (void)a; (void)path; scans++; return 0; }
+static char shared[256];
+int capk_share_file(capk_app *a, const char *name) { (void)a; snprintf(shared, sizeof shared, "%s", name); return 0; }
 int capk_open_url(capk_app *a, const char *url) { (void)a; snprintf(opened, sizeof opened, "%s", url); return 0; }
 void capk_redraw(capk_app *a) { (void)a; }
 void capk_animate(capk_app *a, int on) { (void)a; (void)on; }
@@ -234,6 +236,7 @@ static void test_list(void)
     layout L = lay(&fake);
     touch(L.rows.x + 50, L.rows.y + row_h(&fake) * 3 / 2);      /* other.gpx comes first */
     NEED(kept.screen == PAST && kept.name[0] == '2', "a tap opens %s", kept.name);
+    CHECK(press("SHARE") && strstr(shared, kept.name) && !access(shared, R_OK), "SHARE does not share the file");
     CHECK(press("DELETE") && shown("REALLY DELETE?", &b) && press("KM") && shown("DELETE", &b) && press("MILES"), "DELETE does not ask, or is not taken back");
     CHECK(press("DELETE") && press("REALLY DELETE?") && kept.screen == LIST && nlist == 1, "it is not deleted");
     remove(DIR_NAME "/other.gpx");

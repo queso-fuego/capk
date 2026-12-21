@@ -9,7 +9,9 @@
  * or the app is left.
  *
  * The home screen widget shows the note edited last, and a tap on a todo's box there ticks it
- * without the app being opened (capk_widget). */
+ * without the app being opened (capk_widget).
+ *
+ * SHARE sends a note to another app, and text that another app shares becomes a new note. */
 #include "capk.h"
 #include <math.h>
 #include <stdio.h>
@@ -36,7 +38,8 @@ static struct {                         /* survives a restart: see capk_keep */
     int open;                           /* the note being edited, or -1: the list */
     int cur;                            /* the cursor, a byte offset; never inside a mark */
     float list_y, edit_y;               /* pixels scrolled off the top */
-} kept = { -1, 0, 0, 0 };
+    int64_t edited;                     /* the open note's: its number changes when another app adds one */
+} kept = { -1, 0, 0, 0, 0 };
 
 static capk_app *app;
 static capk_font *font;                 /* NULL: no TrueType font, the 5x7 one instead */
@@ -225,6 +228,7 @@ static capk_box button(capk_app *a, int i, int n)
     capk_box row = { s.x + m, b.y + m, s.w - 2 * m, h > 2 * m ? h - 2 * m : 0 };
     return capk_cell(row, i, n, m);
 }
+enum { KEYS = 5 };                              /* the editor's buttons */
 static int list_buttons(void) { return widgets ? 2 : 3; }
 static capk_box theme_box(capk_app *a)
 {
@@ -537,13 +541,44 @@ static void drop_blank(void)            /* notes with nothing in them, but for t
     }
 }
 
+/* text that another app shared, as a new note, open: 0 if there is none */
+static int take_shared(capk_app *a)
+{
+    char title[256];
+    char *text = capk_opened_text(a, title, sizeof title);
+    if (!text) return 0;
+    for (char *p = title; *p; p++) if ((unsigned char)*p < ' ') *p = ' ';
+    size_t len = strlen(text), k = strlen(title);
+    if (len > MAX_TEXT - sizeof title - 2) {
+        len = capk_utf8_start(text, MAX_TEXT - sizeof title - 2);
+        capk_toast(a, "The text is too long: this is its first part");
+    }
+    text[len] = 0;
+    note n = { malloc(k + len + 3), 0, time(NULL) };
+    if (!n.text) { free(text); return 0; }
+    memcpy(n.text, title, k);
+    /* without one, a first line with more after it can be the title */
+    if (k || untitled(text) || !strchr(text, '\n')) n.text[k++] = '\n';
+    for (const char *p = text; *p; p++) if (*p != '\r') n.text[k++] = *p;
+    n.text[k] = 0;
+    if (!strchr(n.text, '\n')) { n.text[k++] = '\n'; n.text[k] = 0; }
+    n.len = (int)k;
+    free(text);
+    if (blank(&n) || add_note(0, n)) { free(n.text); return 0; }
+    LOGI("notes: another app shared %d bytes", n.len);
+    open_note(a, 0);
+    dirty = 1;
+    save(a);
+    return 1;
+}
+
 static void draw_widget(capk_app *a, capk_canvas *c);
 static void tap_widget(capk_app *a, int what);
 
 void app_init(capk_app *a)
 {
     app = a;
-    capk_keep(a, &kept, sizeof kept);
+    int restored = capk_keep(a, &kept, sizeof kept);
     static int loaded;
     if (!loaded) {                              /* once per process: the notes stay in memory */
         loaded = 1;
@@ -555,8 +590,11 @@ void app_init(capk_app *a)
     /* started for the widget alone: the notes stay as they are in the file, since the activity may
        come back with one of them open, kept by its number */
     if (!a->activity) return;
+    for (int i = 0; restored && kept.open >= 0 && i < nnotes; i++)
+        if (notes[i].edited == kept.edited) { kept.open = i; break; }
     drop_blank();
     edit.font = font;
+    if (!restored && take_shared(a)) return;
     edit_note(kept.open < nnotes ? kept.open : -1);
     move_to(a, kept.cur);
     edit.follow = 0;                            /* it stays scrolled as it was */
@@ -713,6 +751,7 @@ static void draw_editor(capk_app *a, capk_canvas *c, const palette *p)
     }
     clamp_scroll(&kept.edit_y, all, v.h);
     kept.cur = edit.cur;
+    kept.edited = n->edited;
 
     int top = edit.y = g.y - (int)lroundf(kept.edit_y), boxes = 0;
     capk_edit_under(a, c, &edit, p->accent);
@@ -750,12 +789,11 @@ static void draw_editor(capk_app *a, capk_canvas *c, const palette *p)
     draw_top(a, c, p, l.x + l.w + capk_dp(a, 12), text);
     capk_button(c, l, s, p->key, p->ink, "LIST");
     capk_rect(c, b.x, b.y, b.w, b.h, p->bar);
-    if (!button(a, 0, 4).h) return;
+    if (!button(a, 0, KEYS).h) return;
     int todo = mark_at(n, line_start(n, edit.cur));
-    capk_button(c, button(a, 0, 4), s, todo ? p->accent : p->key, todo ? p->on_accent : p->ink, "TODO");
-    capk_button(c, button(a, 1, 4), s, p->key, p->ink, "COPY");
-    capk_button(c, button(a, 2, 4), s, p->key, p->ink, "PASTE");
-    capk_button(c, button(a, 3, 4), s, p->key, p->ink, "DELETE");
+    capk_button_fit(c, a, button(a, 0, KEYS), s, todo ? p->accent : p->key, todo ? p->on_accent : p->ink, "TODO");
+    static const char *const names[KEYS] = { NULL, "COPY", "PASTE", "SHARE", "DELETE" };
+    for (int i = 1; i < KEYS; i++) capk_button_fit(c, a, button(a, i, KEYS), s, p->key, p->ink, names[i]);
 }
 
 /* ------------------------------------------------------------------ the home screen widget */
@@ -911,13 +949,15 @@ static void press_editor(capk_app *a, float x, float y)
 {
     const char *copied = notes[kept.open].text;         /* with its title, if it has one */
     if (capk_inside(list_box(a), x, y)) close_note(a);
-    else if (capk_inside(button(a, 0, 4), x, y)) toggle_todo(a);
-    else if (capk_inside(button(a, 1, 4), x, y) && edit.cur != edit.sel)
+    else if (capk_inside(button(a, 0, KEYS), x, y)) toggle_todo(a);
+    else if (capk_inside(button(a, 1, KEYS), x, y) && edit.cur != edit.sel)
         capk_edit_do(a, &edit, CAPK_COPY);              /* what is selected */
-    else if (capk_inside(button(a, 1, 4), x, y))
+    else if (capk_inside(button(a, 1, KEYS), x, y))
         capk_toast(a, capk_clipboard_set(a, copied + (*copied == '\n')) ? "Copying failed" : "Note copied");
-    else if (capk_inside(button(a, 2, 4), x, y)) capk_edit_do(a, &edit, CAPK_PASTE);
-    else if (capk_inside(button(a, 3, 4), x, y)) delete_note(a);
+    else if (capk_inside(button(a, 2, KEYS), x, y)) capk_edit_do(a, &edit, CAPK_PASTE);
+    else if (capk_inside(button(a, 3, KEYS), x, y)) {
+        if (capk_share_text(a, copied + (*copied == '\n'))) capk_toast(a, "Sharing failed");
+    } else if (capk_inside(button(a, 4, KEYS), x, y)) delete_note(a);
 }
 
 /* buttons act when touched; in the view a drag scrolls, and a tap acts when it ends */

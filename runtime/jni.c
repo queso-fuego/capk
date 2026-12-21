@@ -7,12 +7,14 @@
 #include <android/asset_manager_jni.h>
 #include <android/bitmap.h>
 #include <android/choreographer.h>
+#include <fcntl.h>
 #include <jni.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -2132,6 +2134,16 @@ int capk_all_files(capk_app *a, int ask)
     return yes;
 }
 
+/* the other app's intent: *action is what it asks for, malloc'd (NULL: nothing) */
+static jobject opened(jrun *r, jobject act, char **action)
+{
+    jobject intent = jcall(r, act, "getIntent", "()Landroid/content/Intent;").l;
+    jstring s = intent ? jcall(r, intent, "getAction", "()Ljava/lang/String;").l : NULL;
+    *action = s ? cstr(r->env, s) : NULL;
+    return intent;
+}
+#define SEND "android.intent.action.SEND"
+
 int capk_opened_file(capk_app *a, char *name, size_t size)
 {
     JNIEnv *env = begin(a);
@@ -2139,8 +2151,17 @@ int capk_opened_file(capk_app *a, char *name, size_t size)
     snprintf(name, size, "file");
     jrun r = run(env);
     jobject act = a->activity->clazz;
-    jobject intent = jcall(&r, act, "getIntent", "()Landroid/content/Intent;").l;
-    jobject uri = intent ? jcall(&r, intent, "getData", "()Landroid/net/Uri;").l : NULL;
+    char *action;
+    jobject intent = opened(&r, act, &action), uri = NULL;
+    if (action && !strcmp(action, SEND)) {              /* from the share sheet: any object may be there */
+        uri = jcall(&r, intent, "getParcelableExtra", "(Ljava/lang/String;)Landroid/os/Parcelable;",
+                    jtext(&r, "android.intent.extra.STREAM")).l;
+        jclass c = J(FindClass, "android/net/Uri");
+        if (!failed(&r, "Uri") && uri && !J(IsInstanceOf, uri, c)) uri = NULL;
+    } else if (intent) {
+        uri = jcall(&r, intent, "getData", "()Landroid/net/Uri;").l;
+    }
+    free(action);
     if (!r.ok || !uri) { end(env); return -1; }
     jobject cr = jcall(&r, act, "getContentResolver", "()Landroid/content/ContentResolver;").l;
     jobject file = jcall(&r, cr, "openFileDescriptor",
@@ -2165,4 +2186,186 @@ int capk_opened_file(capk_app *a, char *name, size_t size)
     free(text);
     end(env);
     return fd;
+}
+
+/* the CharSequence under that name in the intent, malloc'd, or NULL */
+static char *extra_text(jrun *r, jobject intent, const char *name)
+{
+    jobject cs = jcall(r, intent, "getCharSequenceExtra", "(Ljava/lang/String;)Ljava/lang/CharSequence;", jtext(r, name)).l;
+    jstring s = cs ? jcall(r, cs, "toString", "()Ljava/lang/String;").l : NULL;
+    return s ? cstr(r->env, s) : NULL;
+}
+
+char *capk_opened_text(capk_app *a, char *title, size_t size)
+{
+    enum { LAUNCHED_FROM_HISTORY = 0x00100000 };        /* Intent.FLAG_ACTIVITY_... */
+    JNIEnv *env = begin(a);
+    if (!env) return NULL;
+    if (size) *title = 0;
+    jrun r = run(env);
+    char *action, *text = NULL;
+    jobject intent = opened(&r, a->activity->clazz, &action);
+    if (action && !strcmp(action, SEND) && !(jcall(&r, intent, "getFlags", "()I").i & LAUNCHED_FROM_HISTORY)) {
+        text = extra_text(&r, intent, "android.intent.extra.TEXT");
+        char *subject = text ? extra_text(&r, intent, "android.intent.extra.SUBJECT") : NULL;
+        if (subject && size) {
+            size_t n = strlen(subject);
+            if (n >= size) n = capk_utf8_start(subject, size - 1);
+            memcpy(title, subject, n);
+            title[n] = 0;
+        }
+        free(subject);
+    }
+    free(action);
+    end(env);
+    return text;
+}
+
+/* ------------------------------------------------------------------ the share sheet */
+
+/* the MIME type that the name's ending stands for */
+static jstring type_of(jrun *r, const char *path)
+{
+    const char *dot = strrchr(path, '.');
+    jobject map = jstatic(r, "android/webkit/MimeTypeMap", "getSingleton", "()Landroid/webkit/MimeTypeMap;").l;
+    jstring s = dot && !strchr(dot, '/') ? jcall(r, map, "getMimeTypeFromExtension",
+        "(Ljava/lang/String;)Ljava/lang/String;", jtext(r, dot + 1)).l : NULL;
+    return s ? s : jtext(r, "application/octet-stream");
+}
+
+/* the sheet with the apps that take the intent, but for this one */
+static void share_sheet(jrun *r, jobject act, jobject intent)
+{
+    JNIEnv *env = r->env;
+    jobject sheet = jstatic(r, "android/content/Intent", "createChooser",
+        "(Landroid/content/Intent;Ljava/lang/CharSequence;)Landroid/content/Intent;", intent, (jobject)NULL).l;
+    jobject self = jcall(r, act, "getComponentName", "()Landroid/content/ComponentName;").l;
+    if (!r->ok || !self) return;
+    jobjectArray not = J(NewObjectArray, 1, J(GetObjectClass, self), self);
+    if (failed(r, "NewObjectArray")) return;
+    jcall(r, sheet, "putExtra", "(Ljava/lang/String;[Landroid/os/Parcelable;)Landroid/content/Intent;",
+          jtext(r, "android.intent.extra.EXCLUDE_COMPONENTS"), not);
+    jcall(r, act, "startActivity", "(Landroid/content/Intent;)V", sheet);
+}
+
+/* an intent to send something of that type */
+static jobject sending(jrun *r, jstring type)
+{
+    jobject intent = jnew(r, "android/content/Intent", "(Ljava/lang/String;)V", jtext(r, SEND));
+    jcall(r, intent, "setType", "(Ljava/lang/String;)Landroid/content/Intent;", type);
+    return intent;
+}
+
+int capk_share_text(capk_app *a, const char *text)
+{
+    JNIEnv *env = begin(a);
+    if (!env) return -1;
+    jrun r = run(env);
+    jobject intent = sending(&r, jtext(&r, "text/plain"));
+    jcall(&r, intent, "putExtra", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
+          jtext(&r, "android.intent.extra.TEXT"), jtext(&r, text));
+    share_sheet(&r, a->activity->clazz, intent);
+    end(env);
+    return r.ok ? 0 : -1;
+}
+
+int capk_share_file(capk_app *a, const char *name)
+{
+    char path[1024];
+    int n = name[0] == '/' ? snprintf(path, sizeof path, "%s", name)
+                           : snprintf(path, sizeof path, "%s/%s", capk__data_dir(), name);
+    if (n >= (int)sizeof path || access(path, R_OK)) { LOGE("share: cannot read %s", name); return -1; }
+    JNIEnv *env = begin(a);
+    if (!env) return -1;
+    if (J(EnsureLocalCapacity, 32)) { (*env)->ExceptionClear(env); end(env); return -1; }
+    jrun r = run(env);
+    jobject act = a->activity->clazz;
+    jstring package = jcall(&r, act, "getPackageName", "()Ljava/lang/String;").l;
+    jstring authority = package ? jcall(&r, package, "concat", "(Ljava/lang/String;)Ljava/lang/String;", jtext(&r, ".files")).l : NULL;
+    const char *const set = "(Ljava/lang/String;)Landroid/net/Uri$Builder;";
+    jobject b = jnew(&r, "android/net/Uri$Builder", "()V");
+    jcall(&r, b, "scheme", set, jtext(&r, "content"));
+    jcall(&r, b, "authority", set, authority);
+    jcall(&r, b, "path", set, jtext(&r, path));
+    jobject uri = jcall(&r, b, "build", "()Landroid/net/Uri;").l;
+    jobject intent = sending(&r, type_of(&r, path));
+    jcall(&r, intent, "putExtra", "(Ljava/lang/String;Landroid/os/Parcelable;)Landroid/content/Intent;",
+          jtext(&r, "android.intent.extra.STREAM"), uri);
+    /* the leave to read it goes with the ClipData, which the sheet needs too, for its preview */
+    jobject clip = jstatic(&r, "android/content/ClipData", "newRawUri",
+        "(Ljava/lang/CharSequence;Landroid/net/Uri;)Landroid/content/ClipData;", (jobject)NULL, uri).l;
+    jcall(&r, intent, "setClipData", "(Landroid/content/ClipData;)V", clip);
+    jcall(&r, intent, "addFlags", "(I)Landroid/content/Intent;", (jint)1);      /* FLAG_GRANT_READ_URI_PERMISSION */
+    share_sheet(&r, act, intent);
+    end(env);
+    return r.ok ? 0 : -1;
+}
+
+/* The provider's side (runtime/share.c), on any thread and maybe without an activity: the file whose
+   address uri is. What they return is a local reference of the caller's. */
+static char *shared_path(jrun *r, jobject uri)
+{
+    jstring s = jcall(r, uri, "getPath", "()Ljava/lang/String;").l;
+    char *path = s ? cstr(r->env, s) : NULL;
+    if (!path) r->ok = 0;
+    return path;
+}
+
+void *capk__share_open(void *jnienv, void *uri)
+{
+    JNIEnv *env = jnienv;
+    if (J(PushLocalFrame, 16) < 0) return NULL;         /* and Java throws */
+    jrun r = run(env);
+    r.quiet = 1;
+    char *path = shared_path(&r, uri);
+    jobject file = path ? jnew(&r, "java/io/File", "(Ljava/lang/String;)V", jtext(&r, path)) : NULL;
+    jobject fd = jstatic(&r, "android/os/ParcelFileDescriptor", "open", "(Ljava/io/File;I)Landroid/os/ParcelFileDescriptor;",
+                         file, (jint)0x10000000).l;     /* MODE_READ_ONLY */
+    free(path);
+    if (r.ok) return J(PopLocalFrame, fd);
+    jthrowable t = J(PopLocalFrame, r.thrown);          /* FileNotFoundException, for the other app */
+    if (t) J(Throw, t);
+    return NULL;
+}
+
+void *capk__share_type(void *jnienv, void *uri)
+{
+    JNIEnv *env = jnienv;
+    if (J(PushLocalFrame, 16) < 0) return NULL;
+    jrun r = run(env);
+    char *path = shared_path(&r, uri);
+    jstring type = path ? type_of(&r, path) : NULL;
+    free(path);
+    return J(PopLocalFrame, r.ok ? type : NULL);
+}
+
+/* a table with one row: the file's name and size, in the columns asked for */
+void *capk__share_about(void *jnienv, void *uri, void *columns)
+{
+    JNIEnv *env = jnienv;
+    if (J(PushLocalFrame, 24) < 0) return NULL;
+    jrun r = run(env);
+    char *path = shared_path(&r, uri);
+    if (!columns) columns = jstrings(&r, jtext(&r, "_display_name"), jtext(&r, "_size"));
+    jobject table = jnew(&r, "android/database/MatrixCursor", "([Ljava/lang/String;)V", columns);
+    jsize n = r.ok ? J(GetArrayLength, columns) : 0;
+    jclass c = J(FindClass, "java/lang/Object");
+    jobjectArray row = failed(&r, "Object") ? NULL : J(NewObjectArray, n, c, NULL);
+    if (failed(&r, "NewObjectArray")) row = NULL;
+    for (jsize i = 0; i < n && r.ok; i++) {
+        jstring column = J(GetObjectArrayElement, columns, i);
+        char *name = column ? cstr(env, column) : NULL;
+        struct statx st;
+        jobject value = NULL;
+        if (name && !strcmp(name, "_display_name")) value = jtext(&r, strrchr(path, '/') ? strrchr(path, '/') + 1 : path);
+        else if (name && !strcmp(name, "_size") && !statx(AT_FDCWD, path, 0, STATX_SIZE, &st))
+            value = jstatic(&r, "java/lang/Long", "valueOf", "(J)Ljava/lang/Long;", (jlong)st.stx_size).l;
+        free(name);
+        if (value) J(SetObjectArrayElement, row, i, value);
+        J(DeleteLocalRef, value);
+        J(DeleteLocalRef, column);
+    }
+    jcall(&r, table, "addRow", "([Ljava/lang/Object;)V", row);
+    free(path);
+    return J(PopLocalFrame, r.ok ? table : NULL);
 }

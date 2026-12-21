@@ -299,6 +299,9 @@ int   capk_load_into(capk_app *a, const char *name, void *state, size_t size);
    decode. */
 int  capk_image_decode(const void *data, size_t size, int max_w, int max_h, capk_canvas *img);
 void capk_image_free(capk_canvas *img);               /* and img->px back to NULL */
+/* what is drawn on c, as a PNG file: name as for capk_save. Its top byte is not looked at: the
+   picture is not see-through. 0 or -1 */
+int  capk_image_save(capk_app *a, const char *name, const capk_canvas *c);
 /* gfx.c: img stretched over the box x, y, w, h (bilinear), blended over the canvas by its
    alpha. Only the part on the canvas is drawn, so a zoomed-in image costs what shows. Shrinking
    it to less than half its size skips pixels: decode it smaller instead. */
@@ -747,8 +750,23 @@ int   capk_all_files(capk_app *a, int ask);
 /* "Open with": a file another app asked this one to show, if that started the activity. The
    manifest says which with an <intent-filter> for android.intent.action.VIEW. Returns it open
    for reading and its name, -1 if there is none, or -2 if it does not open. The activity may be
-   a second one in a running process: app_init runs again in either case. */
+   a second one in a running process: app_init runs again in either case. A file shared with this app
+   comes the same way, with an <intent-filter> for android.intent.action.SEND. */
 int   capk_opened_file(capk_app *a, char *name, size_t size);
+/* Text that another app shared with this one, malloc'd, if that started the activity, and its title
+   ("" if it has none), such as a web page's. NULL if there is none, or if it was there before: the
+   activity was closed, and opened again from the list of recent apps. The manifest says that the app
+   takes text with an <intent-filter> for android.intent.action.SEND and text/plain. */
+char *capk_opened_text(capk_app *a, char *title, size_t size);
+/* The share sheet, where the user picks an app to send something to: 0, or -1 if it does not open.
+   capk_share_file sends a file that the app can read: one of its own, by the name it has for
+   capk_save, or one with a whole path, in shared storage. Its name's ending says what it is. The other
+   app may read it later, when this one is gone, so it should stay for a while as it is. It needs
+   SHARE := 1 in the app's Makefile, and in the manifest, hasCode="true" and in <application>
+     <provider android:name="capk.Share" android:authorities="PACKAGE.files"
+               android:exported="false" android:grantUriPermissions="true"/> */
+int   capk_share_text(capk_app *a, const char *text);
+int   capk_share_file(capk_app *a, const char *name);
 
 /* internal */
 const char *capk__data_dir(void);                         /* internalDataPath, kept */
@@ -769,6 +787,9 @@ void capk__location_service(void *env, void *service);    /* from location.c, th
 void capk__location_place(void *env, void *location);
 void capk__location_sky(void *env, void *status);
 void capk__location_on(int on);
+void *capk__share_open(void *env, void *uri);             /* from share.c, these three */
+void *capk__share_type(void *env, void *uri);
+void *capk__share_about(void *env, void *uri, void *columns);
 int  capk__adopt(void *env, void *context, char *dir, size_t size);   /* jni.c: no activity yet */
 void capk__typed(capk_app *a);                /* jni.c: what the on-screen keyboard typed */
 /* edit.c, for jni.c: what the keyboard sees of the text, and what it made of that */

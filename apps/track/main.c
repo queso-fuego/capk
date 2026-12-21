@@ -248,7 +248,7 @@ static void on_place(capk_app *a, const capk_place *p)
 typedef struct {
     capk_box left, units, theme;        /* left: TRACKS, or BACK */
     capk_box status, map, stats;
-    capk_box key, maps;                 /* RECORD or DELETE, and where the phone is in another app */
+    capk_box key, maps, share;          /* RECORD and MAPS (where the phone is, in another app), or DELETE and SHARE */
     capk_box rows;                      /* the list */
 } layout;
 
@@ -281,10 +281,10 @@ static layout lay(const capk_app *a)
         L.stats = (capk_box){ S.x, L.key.y - g - all, S.w, all };
         L.map = (capk_box){ S.x, y + sh + g, S.w, L.stats.y - g - (y + sh + g) };
     }
-    if (kept.screen == HERE) {
+    if (kept.screen != LIST) {
         capk_box keys = L.key;
         L.key = capk_cell(keys, 0, 2, g);
-        L.maps = capk_cell(keys, 1, 2, g);
+        L.maps = L.share = capk_cell(keys, 1, 2, g);
     }
     return L;
 }
@@ -465,6 +465,7 @@ static void draw_past(capk_canvas *c, const capk_app *a, const palette *p, const
     else strcpy(value[3], "-");
     draw_stats(c, a, p, L->stats, names, value);
     capk_button_fit(c, a, L->key, scale(a), sure ? p->rec : p->key, sure ? p->rec_ink : p->ink, sure ? "REALLY DELETE?" : "DELETE");
+    capk_button_fit(c, a, L->share, scale(a), p->key, p->ink, "SHARE");
 }
 
 static void draw_list(capk_canvas *c, capk_app *a, const palette *p, const layout *L)
@@ -532,6 +533,13 @@ static void press_delete(capk_app *a)
     show(a, LIST);
 }
 
+static void press_share(capk_app *a)
+{
+    char path[512];
+    path_of(path, sizeof path, kept.name);
+    if (capk_share_file(a, path)) capk_toast(a, "It could not be shared");
+}
+
 int app_input(capk_app *a, const AInputEvent *e)
 {
     if (AInputEvent_getType(e) == AINPUT_EVENT_TYPE_KEY) {
@@ -557,6 +565,7 @@ int app_input(capk_app *a, const AInputEvent *e)
     } else if (capk_inside(L.left, x, y)) back(a);
     else if (kept.screen == HERE) press_here(a, &L, x, y);
     else if (kept.screen == PAST && capk_inside(L.key, x, y)) press_delete(a);
+    else if (kept.screen == PAST && capk_inside(L.share, x, y)) press_share(a);
     if (was_sure) sure = 0;                             /* anything else takes it back */
     capk_redraw(a);
     return 1;

@@ -5,13 +5,17 @@
  * Images open with capk_anim_open, which plays an animated GIF or WebP, and capk_image_draw
  * draws them over a checkerboard that shows through where they are see-through. An image starts
  * fitted to the screen; two fingers, a double tap, a mouse wheel or + and - zoom it, and a drag
- * moves it. PREV and NEXT, a swipe while it fits, or the arrow keys go to another. */
+ * moves it. PREV and NEXT, a swipe while it fits, or the arrow keys go to another. SHARE sends the
+ * image to another app, and one that another app shares or opens with this one is shown: a copy of
+ * it, in a folder of the app's own that keeps only the last. */
 #include "capk.h"
 #include <dirent.h>
+#include <fcntl.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static const char *const samples[] = { "mandelbrot.jpg", "bubbles.png", "aurora.webp", "tiles.gif" };
@@ -291,6 +295,79 @@ static void open_folder(capk_app *a, const char *folder, const char *name)
     go(a, index);
 }
 
+/* ------------------------------------------------------------------ from and to other apps */
+
+static void share(capk_app *a)
+{
+    char path[sizeof loaded];
+    int ok = 0;
+    if (kept.folder[0]) {
+        snprintf(path, sizeof path, "%s", loaded);
+        ok = 1;
+    } else {                                    /* a sample is in the APK: share a copy */
+        size_t size;
+        snprintf(path, sizeof path, "%s", name_at(kept.index));
+        void *d = capk_asset(a, path, &size);
+        ok = d && !capk_save(a, path, d, size);
+        free(d);
+    }
+    if (!ok || capk_share_file(a, path)) capk_toast(a, "It could not be shared");
+}
+
+/* the ending that the file should have, by its first bytes: the browser and load() go by names */
+static const char *ending(const unsigned char *d, size_t n)
+{
+    static const char *const heif[] = { "ftyphei", "ftyphev", "ftypmif1", "ftypmsf1" };
+    if (n >= 4 && !memcmp(d, "\x89PNG", 4)) return "png";
+    if (n >= 4 && !memcmp(d, "GIF8", 4)) return "gif";
+    if (n >= 2 && !memcmp(d, "BM", 2)) return "bmp";
+    if (n >= 12 && !memcmp(d + 8, "WEBP", 4)) return "webp";
+    if (n >= 12 && !memcmp(d + 4, "ftypavi", 7)) return "avif";
+    for (size_t i = 0; n >= 12 && i < sizeof heif / sizeof *heif; i++)
+        if (!memcmp(d + 4, heif[i], strlen(heif[i]))) return "heic";
+    return "jpg";
+}
+
+/* the image another app shared or opened with this one, copied to the folder "opened" and shown */
+static int take_opened(capk_app *a)
+{
+    char name[200], dir[PATH], path[PATH + 256];
+    int in = capk_opened_file(a, name, sizeof name);
+    if (in == -1) return 0;
+    snprintf(dir, sizeof dir, "%s/opened", a->activity->internalDataPath);
+    mkdir(dir, 0700);
+    if (scan(dir, 0, &pics) > 0)
+        for (int i = 0; i < pics.n; i++) {
+            snprintf(path, sizeof path, "%s/%s", dir, pics.e[i].name);
+            unlink(path);
+        }
+    static unsigned char part[1 << 16];
+    ssize_t got = in < 0 ? -1 : read(in, part, sizeof part);
+    int out = -1;
+    if (got > 0) {
+        for (char *p = name; *p; p++) if (*p == '/' || (p == name && *p == '.')) *p = '_';
+        if (!format_of(name)) {
+            size_t n = capk_utf8_start(name, strlen(name) < 190 ? strlen(name) : 190);
+            snprintf(name + n, sizeof name - n, ".%s", ending(part, (size_t)got));
+        }
+        snprintf(path, sizeof path, "%s/%s", dir, name);
+        out = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    }
+    int ok = out >= 0;
+    for (; ok && got > 0; got = read(in, part, sizeof part))
+        for (ssize_t k = 0, w; ok && k < got; k += w) if ((w = write(out, part + k, (size_t)(got - k))) <= 0) ok = 0;
+    if (got < 0) ok = 0;
+    if (in >= 0) close(in);
+    if (out >= 0) close(out);
+    if (out >= 0 && !ok) unlink(path);
+    if (!ok) { capk_toast(a, "That picture could not be opened"); return 0; }
+    LOGI("view: another app's picture, %s", name);
+    kept.browsing = 0;
+    loaded[0] = 0;                              /* another one may have had the same name */
+    open_folder(a, dir, name);
+    return 1;
+}
+
 /* ------------------------------------------------------------------ the browser */
 
 static int visible_rows(capk_app *a) { return view(a).h / row_h(a); }
@@ -413,14 +490,15 @@ static int fitted(void) { return kept.zoom < 1.001f; }
 void app_init(capk_app *a)
 {
     app = a;
-    capk_keep(a, &kept, sizeof kept);
+    int restored = capk_keep(a, &kept, sizeof kept);
+    capk_on_lifecycle(on_lifecycle);
     kept.folder[sizeof kept.folder - 1] = kept.dir[sizeof kept.dir - 1] = 0;
     kept.file[sizeof kept.file - 1] = 0;
+    if (!restored && take_opened(a)) return;
     float zoom = kept.zoom, cx = kept.cx, cy = kept.cy;
     open_folder(a, kept.folder, kept.file);             /* it may have changed meanwhile */
     kept.zoom = zoom; kept.cx = cx; kept.cy = cy;
     if (kept.browsing) browse(a, kept.dir[0] ? kept.dir : STORAGE);
-    capk_on_lifecycle(on_lifecycle);
 }
 
 /* ------------------------------------------------------------------ draw */
@@ -553,10 +631,11 @@ void app_draw(capk_app *a, capk_canvas *c)
     top(a, c, p, name, info);
     capk_box b = bottom_bar(a);
     capk_rect(c, b.x, b.y, b.w, b.h, p->bar);
-    capk_button(c, button(a, 0, 4), s, p->key, p->ink, "PREV");
-    capk_button(c, button(a, 1, 4), s, p->key, p->ink, "OPEN");
-    capk_button(c, button(a, 2, 4), s, p->key, p->ink, fitted() ? "1:1" : "FIT");
-    capk_button(c, button(a, 3, 4), s, p->key, p->ink, "NEXT");
+    capk_button_fit(c, a, button(a, 0, 5), s, p->key, p->ink, "PREV");
+    capk_button_fit(c, a, button(a, 1, 5), s, p->key, p->ink, "OPEN");
+    capk_button_fit(c, a, button(a, 2, 5), s, p->key, p->ink, "SHARE");
+    capk_button_fit(c, a, button(a, 3, 5), s, p->key, p->ink, fitted() ? "1:1" : "FIT");
+    capk_button_fit(c, a, button(a, 4, 5), s, p->key, p->ink, "NEXT");
 }
 
 /* ------------------------------------------------------------------ input */
@@ -569,7 +648,8 @@ static void toggle_zoom(capk_app *a, float x, float y)     /* FIT, 1:1, double t
 
 static void open_browser(capk_app *a)          /* OPEN: where the image is, or was last */
 {
-    browse(a, kept.folder[0] ? kept.folder : kept.dir[0] ? kept.dir : STORAGE);
+    int shared = !strncmp(kept.folder, STORAGE, strlen(STORAGE));     /* not the samples, or another app's */
+    browse(a, shared ? kept.folder : kept.dir[0] ? kept.dir : STORAGE);
     if (!allowed) capk_permission(a, MAY_READ, 1);
 }
 
@@ -686,10 +766,11 @@ int app_input(capk_app *a, const AInputEvent *e)
         g.on = 0;
         if (capk_inside(theme_box(a), x, y)) { capk_set_theme(a, a->theme + 1); return 1; }
         capk_box v = view(a);
-        if (capk_inside(button(a, 0, 4), x, y)) go(a, kept.index - 1);
-        else if (capk_inside(button(a, 1, 4), x, y)) open_browser(a);
-        else if (capk_inside(button(a, 2, 4), x, y)) toggle_zoom(a, v.x + v.w / 2.0f, v.y + v.h / 2.0f);
-        else if (capk_inside(button(a, 3, 4), x, y)) go(a, kept.index + 1);
+        if (capk_inside(button(a, 0, 5), x, y)) go(a, kept.index - 1);
+        else if (capk_inside(button(a, 1, 5), x, y)) open_browser(a);
+        else if (capk_inside(button(a, 2, 5), x, y)) share(a);
+        else if (capk_inside(button(a, 3, 5), x, y)) toggle_zoom(a, v.x + v.w / 2.0f, v.y + v.h / 2.0f);
+        else if (capk_inside(button(a, 4, 5), x, y)) go(a, kept.index + 1);
         if (!capk_inside(v, x, y)) return 1;
         int64_t now = AMotionEvent_getEventTime(e);
         if (now - g.last_tap < 300000000LL && hypotf(x - g.tap_x, y - g.tap_y) < capk_dp(a, 40)) {

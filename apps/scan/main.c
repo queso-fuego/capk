@@ -1,6 +1,7 @@
 /* scan: reads QR codes and barcodes. SCAN shows the camera's picture with the codes in it outlined,
  * and below it what one says, to OPEN, COPY or, as a QR code, MAKE QR. MAKE draws the QR code of any
- * text. A picture opened with this app is read like the camera's. codes.h finds and reads the codes,
+ * text. SHARE sends another app what a code says, or the code as a picture. A picture opened with this
+ * app, or shared with it, is read like the camera's; text shared with it goes to MAKE. codes.h finds and reads the codes,
  * on a thread of its own: always the newest frame, and the next one when that is done. */
 #include "codes.h"
 #include <stdio.h>
@@ -176,6 +177,8 @@ static void make_qr(void)
 }
 static void typed_changed(capk_app *a) { make_qr(); capk_redraw(a); }
 
+static void use_text(capk_app *a, const char *text);
+
 static void set_mode(capk_app *a, int mode)
 {
     kept.mode = mode;
@@ -232,7 +235,13 @@ void app_init(capk_app *a)
     kept.text[sizeof kept.text - 1] = kept.typed[sizeof kept.typed - 1] = 0;
     if (!font) font = capk_font_system("sans-serif");
     make_qr();
-    if (!restored && open_picture(a)) kept.mode = SCAN;
+    char title[8], *text = restored ? NULL : capk_opened_text(a, title, sizeof title);
+    if (text) {
+        use_text(a, text);
+        kept.mode = MAKE;
+        LOGI("scan: another app shared %zu bytes of text", strlen(kept.typed));
+        free(text);
+    } else if (!restored && open_picture(a)) kept.mode = SCAN;
     set_mode(a, kept.mode);
 }
 
@@ -327,11 +336,11 @@ static capk_box code_side(capk_app *a)
 
 /* ------------------------------------------------------------------ the buttons */
 
-enum { OPEN, COPY, MAKE_QR, PASTE, CLEAR };
-static const char *const labels[] = { "OPEN", "COPY", "MAKE QR", "PASTE", "CLEAR" };
+enum { OPEN, COPY, SHARE, MAKE_QR, PASTE, CLEAR, IN_ROW = 4 };
+static const char *const labels[] = { "OPEN", "COPY", "SHARE", "MAKE QR", "PASTE", "CLEAR" };
 
 /* those there are now, in their row */
-static int buttons(capk_app *a, capk_box *row, int what[3])
+static int buttons(capk_app *a, capk_box *row, int what[IN_ROW])
 {
     char to[CODE_TEXT + 9];
     int n = 0;
@@ -339,20 +348,54 @@ static int buttons(capk_app *a, capk_box *row, int what[3])
         *row = make_row(a);
         what[n++] = PASTE;
         what[n++] = COPY;
+        what[n++] = SHARE;
         what[n++] = CLEAR;
     } else if (kept.kind >= 0) {
         *row = row_of(a, panel_box(a));
         if (address(to, sizeof to)) what[n++] = OPEN;
         what[n++] = COPY;
+        what[n++] = SHARE;
         what[n++] = MAKE_QR;
     }
     return n;
 }
 
+/* what the code says, as the panel shows it: 1 if it is a Wi-Fi network */
+static int words(char *d, size_t size)
+{
+    char name[256], key[256];
+    int wifi = wifi_field('S', name, sizeof name);
+    if (!wifi) snprintf(d, size, "%s", kept.text);
+    else if (wifi_field('P', key, sizeof key) && *key) snprintf(d, size, "Network: %s\nPassword: %s", name, key);
+    else snprintf(d, size, "Network: %s\nNo password", name);
+    return wifi;
+}
+
+/* MAKE's code, as a picture about 1000 pixels wide */
+static int share_code(capk_app *a)
+{
+    int side = (qr.size + 8) * (1000 / (qr.size + 8));      /* with its margin */
+    capk_canvas c = { malloc((size_t)side * (size_t)side * sizeof *c.px), side, side, side };
+    if (!c.px) return -1;
+    capk_qr_draw(&c, &qr, (capk_box){ 0, 0, side, side });
+    int r = capk_image_save(a, "code.png", &c);
+    free(c.px);
+    return r ? r : capk_share_file(a, "code.png");
+}
+
+static void use_text(capk_app *a, const char *text)     /* in MAKE */
+{
+    size_t n = strlen(text);
+    if (n >= sizeof kept.typed) n = capk_utf8_start(text, sizeof kept.typed - 1);
+    memcpy(kept.typed, text, n);
+    kept.typed[n] = 0;
+    capk_edit_select(a, &edit, 0, 0);
+    make_qr();
+}
+
 static void press(capk_app *a, int what)
 {
-    char t[CODE_TEXT + 9];
-    size_t n;
+    char t[CODE_TEXT + 40];
     switch (what) {
     case OPEN:
         if (address(t, sizeof t) && capk_open_url(a, t)) capk_toast(a, "No app opens that");
@@ -364,13 +407,13 @@ static void press(capk_app *a, int what)
             if (!capk_clipboard_set(a, t)) capk_toast(a, "Copied the password");
         } else if (!capk_clipboard_set(a, kept.text)) capk_toast(a, "Copied");
         break;
+    case SHARE:
+        if (kept.mode == MAKE && !qr.size) break;
+        if (kept.mode == SCAN) words(t, sizeof t);
+        if (kept.mode == MAKE ? share_code(a) : capk_share_text(a, t)) capk_toast(a, "Sharing failed");
+        break;
     case MAKE_QR:
-        n = strlen(kept.text);
-        if (n >= sizeof kept.typed) n = capk_utf8_start(kept.text, sizeof kept.typed - 1);
-        memcpy(kept.typed, kept.text, n);
-        kept.typed[n] = 0;
-        capk_edit_select(a, &edit, 0, 0);
-        make_qr();
+        use_text(a, kept.text);
         set_mode(a, MAKE);
         break;
     case PASTE: capk_edit_do(a, &edit, CAPK_PASTE); break;
@@ -465,17 +508,15 @@ static void draw_panel(capk_app *a, capk_canvas *c, const palette *p)
                   : "Point the camera at a QR code or a barcode.");
         return;
     }
-    char name[256], key[256], to[CODE_TEXT + 9];
+    char to[CODE_TEXT + 9];
     static char says[CODE_TEXT + 40];
-    int wifi = wifi_field('S', name, sizeof name);
+    int wifi = words(says, sizeof says);
     snprintf(says, sizeof says, "%s%s", code_name(kept.kind), wifi ? ", WI-FI" : address(to, sizeof to) ? ", A LINK" : "");
     capk_text(c, t.x, t.y, small, p->soft, says);
     int used = 7 * small + capk_dp(a, 8);
     t.y += used;
     t.h = row_of(a, b).y - capk_dp(a, 8) - t.y;
-    if (!wifi) snprintf(says, sizeof says, "%s", kept.text);
-    else if (wifi_field('P', key, sizeof key) && *key) snprintf(says, sizeof says, "Network: %s\nPassword: %s", name, key);
-    else snprintf(says, sizeof says, "Network: %s\nNo password", name);
+    words(says, sizeof says);
     if (!strchr(kept.text, '\n')) capk__ui_note(t, kept.text);      /* for the device test */
     draw_text(c, t, px, p->ink, says);
 }
@@ -499,7 +540,7 @@ static void draw_make(capk_app *a, capk_canvas *c, const palette *p)
 void app_draw(capk_app *a, capk_canvas *c)
 {
     const palette *p = a->dark ? &dark : &light;
-    int s = scale(a), what[3];
+    int s = scale(a), what[IN_ROW];
     capk_clear(c, p->bg);
     capk_rect(c, 0, 0, c->w, a->safe_top + bar_h(a), p->bar);
     for (int i = 0; i < 2; i++)
@@ -515,7 +556,7 @@ void app_draw(capk_app *a, capk_canvas *c)
     for (int i = 0; i < n; i++) {
         capk_box b = capk_cell(row, i, n, capk_dp(a, 8));
         int on = what[i] == OPEN;
-        capk_button(c, b, s, on ? p->key_on : p->key, on ? p->on_ink : p->ink, labels[what[i]]);
+        capk_button_fit(c, a, b, s, on ? p->key_on : p->key, on ? p->on_ink : p->ink, labels[what[i]]);
     }
     if (kept.mode == MAKE) capk_edit_over(a, c, &edit, p->key_on);
 }
@@ -542,7 +583,7 @@ int app_input(capk_app *a, const AInputEvent *e)
     for (int i = 0; i < 2; i++)
         if (capk_inside(tab_box(a, i), x, y)) { if (kept.mode != i) set_mode(a, i); return 1; }
     capk_box row;
-    int what[3], n = buttons(a, &row, what);
+    int what[IN_ROW], n = buttons(a, &row, what);
     for (int i = 0; i < n; i++)
         if (capk_inside(capk_cell(row, i, n, capk_dp(a, 8)), x, y)) { press(a, what[i]); return 1; }
     if (kept.mode == MAKE) return 1;

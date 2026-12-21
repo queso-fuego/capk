@@ -7,7 +7,7 @@ whose code is one C shared library. Every APK step is a small C program:
 |---|---|
 | `tools/axml.c` | aapt2's manifest compilation (text XML -> Android binary XML) |
 | `tools/arsc.c` | aapt2's resource table (`resources.arsc`), for the launcher icon and a home screen widget |
-| `tools/mkdex.c` | javac and d8, for the few classes an app can need (see "Waking the app", "Playing in the background", "A home screen widget" and "Where the phone is" below) |
+| `tools/mkdex.c` | javac and d8, for the few classes an app can need (see "Waking the app", "Playing in the background", "A home screen widget", "Where the phone is" and "The share sheet" below) |
 | `tools/mkicon.c` (+ `png.c`) | an image editor: draws the launcher icon with capk's renderer and saves a PNG |
 | `tools/apkzip.c` | zip + zipalign (stored entries, `.so` 16 KiB-aligned) |
 | `tools/apksign.c` (+ `sha256.c`, `rsa.c`) | apksigner (APK Signature Scheme v2, own SHA-256 and RSA) |
@@ -116,14 +116,15 @@ see-through. An image starts fitted to the screen. Two fingers, a double tap, a 
 + and - zoom it, and a drag moves it. PREV and NEXT, or a swipe while it fits, go to the
 others. OPEN browses the phone's shared storage (DCIM, Pictures, Download ...) for more,
 after asking for the photos permission, with a small preview of each image: an image tapped
-there opens, and PREV and NEXT then go through its folder.
+there opens, and PREV and NEXT then go through its folder. SHARE sends the image to another app, and
+one that another app shares with this one, or opens with it, is shown.
 
 ![view](docs/view.png)
 
 `apps/camera` shows the camera's live picture and takes photos, saved in `DCIM/capk` in shared
 storage, where the gallery finds them. The round shutter, a volume key or a hardware camera key
 takes one; the button beside it goes between the cameras (BACK, FRONT), and the last photo shows
-small on the other side, a tap on it showing it whole. The front camera's picture is mirrored,
+small on the other side, a tap on it showing it whole, to SHARE. The front camera's picture is mirrored,
 as a mirror would show it, and its photos are not. The first start asks for the camera; if
 refused, an ALLOW button. Waydroid passes a desktop webcam through, but its camera HAL cannot
 fill the frames an app reads, so there the app says the camera failed. Here on a Pixel 8:
@@ -152,7 +153,8 @@ cursor's line a box or takes it away, and Enter in a list starts the next todo. 
 notes has the last edited first, with how much of each is done and what comes next. DELETE can
 be undone until another note is opened. The text is in the phone's own font, wrapped, with a
 cursor placed by a tap and text selected by a long press (as in every app here that is typed
-into), and everything is saved as it is typed, in one file:
+into), and everything is saved as it is typed, in one file. SHARE sends a note to another app, and
+text that another app shares, such as a web page's address, becomes a note:
 
 ![notes](docs/notes.png)
 
@@ -201,7 +203,9 @@ there as a QR code, for another phone.
 `apps/scan` reads QR codes and barcodes: the camera's picture, with the codes in it outlined, and
 what one of them says. OPEN hands an address to the browser (or a phone number, a place ...), COPY
 copies the text, or the password of a Wi-Fi code, and a tap on another code reads that one. MAKE
-draws the QR code of any text. A picture opened with the app, such as a screenshot, is read too.
+draws the QR code of any text. SHARE sends what a code says to another app, or in MAKE the code as a
+picture. A picture opened with the app or shared with it, such as a screenshot, is read too, and text
+shared with it becomes a code.
 - It reads QR codes of every size, turned, tilted, mirrored or light on dark, and the barcodes
   EAN-13, EAN-8, UPC-A, UPC-E, Code 128 and Code 39, several at once. It is all C, on a thread of
   its own (`find.c`, `qrread.c`, `bars.c`); a picture with three codes took a Pixel 8 about 30 ms.
@@ -270,9 +274,10 @@ miles. TRACKS lists the earlier ones.
   place that is added, so a phone that runs out of battery loses nothing.
 - A place is added only once you moved by more than the GPS may be off, and by 5 m: a phone that lies
   still would seem to walk about otherwise.
+- SHARE sends a track to another app, from its page.
 - MAPS shows where you are in the phone's map app. `track` has no map of its own, and no network.
 - It lists only its own files: Android hides those of other apps, and its own after it was uninstalled.
-- Not done: a hold in a track, the meters climbed, sharing one.
+- Not done: a hold in a track, the meters climbed.
 
 ![track](docs/gps-track.png)
 
@@ -519,6 +524,7 @@ On a device (Waydroid, or an unlocked phone), with `ANDROID_SERIAL` set:
     make -C tests device                # every app; ONLY="pad fetch" for some
     make -C tests device ONLY="fonts rotation"   # fonts, then rotation turning only fonts
     make -C tests device ONLY=widget    # notes' widget: ticked, if it is on the home screen
+    make -C tests device ONLY=sheet     # the share sheet: from notes to scan, view and back
 
 `tests/device_test.c` installs each app and uses it through adb: taps, swipes and typing; a
 restart after its process is killed in the background (the state must come back); for fetch, a
@@ -533,7 +539,9 @@ next app. To find buttons it sets `debug.capk.test=1`, in which
 the runtime answers F12 by logging the screen size, the insets and each button the last frame
 drew.
 
-Two tests check a feature, not one app. `rotation` turns each app to landscape and back
+Three tests check a feature, not one app. `sheet` shares from app to app through Android's own share
+sheet: text to `notes`, the note to `scan`, its QR code to `view` as a picture, that picture to `scan`,
+which reads it, and what it says to `notes` again. `rotation` turns each app to landscape and back
 (`wm user-rotation`). Each app must redraw at the new size in the same process, with every
 button inside the safe area and none on another, and its theme button must work while turned.
 `sound`, on Waydroid only, holds a key in `apps/keys` and records it from a null sink loaded into
@@ -645,6 +653,18 @@ What the runtime offers, and an app that shows each:
   shared storage (`MANAGE_EXTERNAL_STORAGE` in the manifest), and opens the Settings page for
   it. `capk_opened_file` gives the file of an "Open with" as a descriptor, if the manifest has an
   intent filter for `VIEW`. `apps/read` shows both, and `capk_pdf_*`.
+- **The share sheet**: `capk_share_text(a, text)` and `capk_share_file(a, name)` open it, for the user
+  to pick the app that gets the text or the file. The file is one of the app's own, or one it can read
+  in shared storage. `capk_image_save` writes a canvas as a PNG to share.
+  - Another app cannot read the app's files, so it gets an address, `content://PACKAGE.files/...`, and
+    asks a `ContentProvider` for it, maybe when this app is gone. `SHARE := 1` in the app's Makefile
+    puts that in the APK, a class written by `tools/mkdex.c` whose methods are in C
+    (`runtime/share.c`). It is closed to other apps, but for the one file that Android let them read.
+    The manifest declares it, with `android:hasCode="true"`: see `capk.h` and `apps/view`. Text needs
+    none of this.
+  - What other apps share comes as with "Open with": `capk_opened_file` gives the file and
+    `capk_opened_text` the text and its title, in `app_init`, if the manifest has an intent filter for
+    `SEND`. `apps/view`, `apps/notes` and `apps/scan` have one.
 - **The camera**: `capk_camera_count` and `capk_camera_facing` list the cameras.
   `capk_camera_start(a, i, max_w, max_h)` opens camera `i`, asking for the `CAMERA` permission
   first if the app does not hold it, as `capk_audio_record` does.

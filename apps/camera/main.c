@@ -1,7 +1,7 @@
 /* camera: the camera's live picture, and photos saved to DCIM/capk in shared storage, where
  * the gallery finds them. The shutter, the volume keys or a hardware camera key take one;
  * FRONT / BACK changes camera; the last photo shows small beside the shutter, and a tap on it
- * shows it whole. The first start asks for the camera; if refused, an ALLOW button. */
+ * shows it whole, with a button to SHARE it. The first start asks for the camera; if refused, an ALLOW button. */
 #include "capk.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -196,6 +196,13 @@ static layout lay(capk_app *a)
     return L;
 }
 
+static capk_box share_box(capk_app *a)          /* over the last photo, shown whole */
+{
+    capk_box s = capk_safe(a);
+    int w = capk_dp(a, 140), h = capk_dp(a, 52);
+    return (capk_box){ s.x + (s.w - w) / 2, s.y + s.h - h - capk_dp(a, 16), w, h };
+}
+
 static void say(capk_canvas *c, capk_app *a, capk_box b, uint32_t color, const char *s, int dy)
 {
     capk_box t = { b.x, b.y + b.h / 2 + dy, b.w, 7 * scale(a) };
@@ -211,10 +218,11 @@ void app_draw(capk_app *a, capk_canvas *c)
 {
     const palette *p = a->dark ? &dark : &light;
     int s = scale(a);
-    if (reviewing) {                /* the last photo, whole: a tap goes back */
+    if (reviewing) {                /* the last photo, whole: a tap beside SHARE goes back */
         capk_clear(c, RGB(0, 0, 0));
         capk_box b = capk_fit((capk_box){ 0, 0, c->w, c->h }, whole.w, whole.h, 0);
         capk_image_draw(c, &whole, b.x, b.y, b.w, b.h);
+        capk_button(c, share_box(a), s, p->key, p->ink, "SHARE");
         return;
     }
     layout L = lay(a);
@@ -281,7 +289,11 @@ int app_input(capk_app *a, const AInputEvent *e)
     if ((AMotionEvent_getAction(e) & AMOTION_EVENT_ACTION_MASK) != AMOTION_EVENT_ACTION_DOWN)
         return 1;
     float x = AMotionEvent_getX(e, 0), y = AMotionEvent_getY(e, 0);
-    if (reviewing) { review(a, 0); return 1; }
+    if (reviewing) {
+        if (!capk_inside(share_box(a), x, y)) review(a, 0);
+        else if (capk_share_file(a, last)) capk_toast(a, "The photo could not be shared");
+        return 1;
+    }
     layout L = lay(a);
     int st = capk_camera_state(a);
     if (capk_inside(L.theme, x, y)) capk_set_theme(a, a->theme + 1);

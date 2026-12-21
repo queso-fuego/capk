@@ -31,7 +31,7 @@ keys/debug.key: | $(BIN)/mkkey
 # two at once would write the same files.
 shared: tools keys stubs objs
 stubs: $(foreach a,$(ABIS),$(call stubs,$(a)))
-objs: $(foreach a,$(ABIS),$(call rtobjs,$(a)) $(addprefix $(call objdir,$(a))/,wake.o play.o widget.o)) $(ICONOBJS)
+objs: $(foreach a,$(ABIS),$(call rtobjs,$(a)) $(addprefix $(call objdir,$(a))/,wake.o play.o widget.o share.o)) $(ICONOBJS)
 
 # every app, side by side; `make apps/hello` builds one
 APPS := $(patsubst %/Makefile,%,$(wildcard apps/*/Makefile))

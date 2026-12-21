@@ -2,6 +2,23 @@
 
 Ideas for capk, roughly in order of usefulness. Each new feature should get a small example app.
 
+## Next
+- [ ] **A recorder**: voice memos first, then video in camera. capk decodes compressed media but
+      does not encode it: `AMediaCodec` as an encoder, and `AMediaMuxer`, both in the NDK.
+- [ ] **Accessibility**: the apps are drawn on a canvas, so TalkBack sees none of their buttons or
+      text. `capk_button` knows each button's box and label, so many apps might need few changes.
+      Probably a class from `tools/mkdex.c` (`AccessibilityNodeProvider`).
+- [ ] **A terminal**: a pty, a VT100 parser and a grid of text that scrolls, running `/system/bin/sh`
+- [ ] **Bluetooth LE**: a scanner that also reads a device's values. Java only, and calls back, so
+      it takes classes from `tools/mkdex.c`, as track did. Only on the phone, not in Waydroid.
+- [ ] **NFC**: reads and writes tags. As Bluetooth LE, but much smaller; needs the phone and some tags.
+- [ ] **Weather**, with a widget: https, the location and the widget together. Would add to
+      `capk_http_get` (POST, keep-alive), and fetching in the background at set times.
+- [ ] **More text**: color emoji (notes would gain most), shaping (Arabic, Indic), CFF outlines (CJK)
+
+Perhaps, for fun: a live wallpaper, an on-screen keyboard. Not planned: Vulkan (GLES 3 is enough for
+these apps), and more games or sensor apps, which would mostly repeat what is there.
+
 ## Features
 - [x] **Assets**: pack `apps/NAME/assets/` into the APK; `capk_asset()` reads one.
 - [x] **Saving state**: `capk_save()` / `capk_load()` for files in `internalDataPath`, and
@@ -91,6 +108,12 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
       a full path. The system's file picker would need Java to get its answer back
       (`onActivityResult`), so view draws its own browser.
 
+- [x] **The share sheet**, both ways: `capk_share_text` and `capk_share_file` send, `capk_opened_text`
+      and `capk_opened_file` take what other apps send. A private file goes through `capk.Share`, a
+      `ContentProvider` from `tools/mkdex.c` (`SHARE := 1`), and `capk_image_save` makes a PNG. notes,
+      view, scan, camera and track share; notes, view and scan take. The sheet needs the file in the
+      intent's ClipData too: Android 17 no longer puts it there from the extra.
+      Not done: several files at once (`SEND_MULTIPLE`), pictures in notes.
 - [x] **A home screen widget**: `capk_widget` draws one on a canvas, as many sizes and themes as the
       launcher may show, with places to tap that reach the app while it stays closed; notes has one.
       `WIDGET := 1` adds a receiver from `tools/mkdex.c`, two layouts and the widget's description.

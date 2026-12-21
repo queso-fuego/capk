@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- NativeActivity app in C; its classes.dex holds only the classes that capk_location_start needs,
-     written by tools/mkdex.c -->
+<!-- NativeActivity app in C; its classes.dex holds only the classes that capk_location_start and
+     capk_share_file need, written by tools/mkdex.c -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
           package="org.capk.track"
           android:versionCode="1"
@@ -26,6 +26,9 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- what lets another app read a file that this one shares (capk_share_file) -->
+        <provider android:name="capk.Share" android:authorities="org.capk.track.files"
+                  android:exported="false" android:grantUriPermissions="true"/>
         <service android:name="capk.Follow" android:exported="false" android:foregroundServiceType="location"/>
     </application>
 </manifest>

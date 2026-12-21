@@ -1,6 +1,6 @@
 /* Images: encoded bytes into a canvas with AImageDecoder (libjnigraphics), which decodes
    whatever formats the device does, and animated GIF and WebP frame by frame. An app that
-   never decodes does not link libjnigraphics. */
+   never decodes does not link libjnigraphics. And a canvas into the bytes of a PNG file. */
 #include "capk.h"
 #include <android/imagedecoder.h>
 #include <stdlib.h>
@@ -83,6 +83,37 @@ void capk_image_free(capk_canvas *img)
     free(img->px);
     img->px = NULL;
     img->w = img->h = img->stride = 0;
+}
+
+/* ------------------------------------------------------------------ saving */
+
+typedef struct { char *data; size_t size, room; } bytes;
+
+static bool add_bytes(void *user, const void *data, size_t size)
+{
+    bytes *b = user;
+    if (b->room - b->size < size) {
+        size_t room = 2 * b->room + size + 4096;
+        char *more = realloc(b->data, room);
+        if (!more) return false;
+        b->data = more;
+        b->room = room;
+    }
+    memcpy(b->data + b->size, data, size);
+    b->size += size;
+    return true;
+}
+
+int capk_image_save(capk_app *a, const char *name, const capk_canvas *c)
+{
+    AndroidBitmapInfo info = { (uint32_t)c->w, (uint32_t)c->h, (uint32_t)c->stride * 4,
+                               ANDROID_BITMAP_FORMAT_RGBA_8888, ANDROID_BITMAP_FLAGS_ALPHA_OPAQUE };
+    bytes b = { NULL, 0, 0 };
+    int r = AndroidBitmap_compress(&info, ADATASPACE_SRGB, c->px, ANDROID_BITMAP_COMPRESS_FORMAT_PNG, 100, &b, add_bytes);
+    if (r) LOGE("image: making %s failed (%d)", name, r);
+    else r = capk_save(a, name, b.data, b.size);
+    free(b.data);
+    return r ? -1 : 0;
 }
 
 /* ------------------------------------------------------------------ animations */

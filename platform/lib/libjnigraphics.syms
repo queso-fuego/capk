@@ -1,4 +1,4 @@
-# libjnigraphics.so: AImageDecoder, as capk's platform headers declare it (all present at
+# libjnigraphics.so: AImageDecoder and AndroidBitmap, as capk's platform headers declare it (all present at
 # API 31). One per line; data objects: NAME object SIZE
 AImageDecoderFrameInfo_create
 AImageDecoderFrameInfo_delete
@@ -33,6 +33,7 @@ AImageDecoder_setDataSpace
 AImageDecoder_setInternallyHandleDisposePrevious
 AImageDecoder_setTargetSize
 AImageDecoder_setUnpremultipliedRequired
+AndroidBitmap_compress
 AndroidBitmap_getInfo
 AndroidBitmap_lockPixels
 AndroidBitmap_unlockPixels

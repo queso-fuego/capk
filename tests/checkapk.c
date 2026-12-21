@@ -12,8 +12,9 @@
  *   v2-sig    APK Signing Block parsed, content digest recomputed (chunked SHA-256),
  *             RSA PKCS#1 v1.5 signature over signed-data verified, cert key == signer key
  *   manifest  binary XML decoded: package, NativeActivity, lib_name=main, MAIN; hasCode=false,
- *             or with a classes.dex true, and its receivers capk.Wake and capk.Widget and
- *             services capk.Play and capk.Follow declared
+ *             or with a classes.dex true, and its receivers capk.Wake and capk.Widget,
+ *             services capk.Play and capk.Follow and provider capk.Share declared, the last
+ *             closed to other apps but for the files they are given
  *   dex       classes.dex, if there is one: header, size and checksum, only capk's classes in
  *             it, their native methods exported by each libmain.so
  *   res       resources.arsc (needed if the manifest has android:icon): chunks nest inside
@@ -453,8 +454,8 @@ static int check_dex(P b, size_t n)
     static const struct { const char *type, *tag, *name; } known[] = {
         { "Lcapk/Wake;", "receiver", "capk.Wake" }, { "Lcapk/Play;", "service", "capk.Play" },
         { "Lcapk/Widget;", "receiver", "capk.Widget" }, { "Lcapk/Follow;", "service", "capk.Follow" },
-        { "Lcapk/Keys;", NULL, NULL }, { "Lcapk/Noisy;", NULL, NULL }, { "Lcapk/Place;", NULL, NULL },
-        { "Lcapk/Sky;", NULL, NULL } };
+        { "Lcapk/Share;", "provider", "capk.Share" }, { "Lcapk/Keys;", NULL, NULL }, { "Lcapk/Noisy;", NULL, NULL },
+        { "Lcapk/Place;", NULL, NULL }, { "Lcapk/Sky;", NULL, NULL } };
     enum { KNOWN = sizeof known / sizeof *known };
     int has[KNOWN] = { 0 };
     nnatives = 0;
@@ -500,6 +501,16 @@ static int check_dex(P b, size_t n)
         const attr *type = e ? getattr(e, "foregroundServiceType") : NULL;
         NEED(!e || (type && type->has_int && type->int_ == services[i].value), "%s: foregroundServiceType is not %s",
              services[i].name, services[i].type);
+    }
+    const elem *e = findel("provider", "name", "capk.Share");
+    if (e) {
+        const attr *open = getattr(e, "exported"), *grant = getattr(e, "grantUriPermissions"), *at = getattr(e, "authorities");
+        const attr *pkg = getattr(findel("manifest", NULL, NULL), "package");
+        size_t len = pkg && pkg->s ? strlen(pkg->s) : 0;
+        NEED(open && open->has_bool && !open->bool_, "capk.Share: exported is not false");
+        NEED(grant && grant->has_bool && grant->bool_, "capk.Share: grantUriPermissions is not true");
+        NEED(at && at->s && len && !strncmp(at->s, pkg->s, len) && !strcmp(at->s + len, ".files"),
+             "capk.Share: authorities is not the package and .files");
     }
     return 0;
 }

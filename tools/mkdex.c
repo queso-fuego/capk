@@ -1,12 +1,13 @@
 /*
  * mkdex: write the classes.dex of an app that Android itself must call: one that an alarm can
  * start (WAKE := 1), that plays on in the background (PLAY := 1), that has a home screen widget
- * (WIDGET := 1), or that asks where the phone is (LOCATION := 1).
+ * (WIDGET := 1), that asks where the phone is (LOCATION := 1), or that gives other apps files
+ * (SHARE := 1).
  *
- *   mkdex classes.dex wake|play|widget|location ...
+ *   mkdex classes.dex wake|play|widget|location|share ...
  *
  * Android loads an app's native code by itself only for a NativeActivity, and tells a service,
- * a receiver or a listener things only through a class of the app's own. So this writes the
+ * a receiver, a provider or a listener things only through a class of the app's own. So this writes the
  * bytecode of a few small classes, with no Java compiler. Each is like this one in Java, its
  * other methods all native:
  *
@@ -18,7 +19,7 @@
  *   }
  *
  * onReceive is Java_capk_Wake_onReceive in runtime/wake.c; those of the others are in runtime/play.c,
- * widget.c and location.c.
+ * widget.c, location.c and share.c.
  * Format: https://source.android.com/docs/core/runtime/dex-format (version 035).
  */
 #define TOOL "mkdex"
@@ -28,6 +29,9 @@
 
 #define CONTEXT "Landroid/content/Context;"
 #define INTENT "Landroid/content/Intent;"
+#define URI "Landroid/net/Uri;"
+#define STRING "Ljava/lang/String;"
+#define VALUES "Landroid/content/ContentValues;"
 
 typedef struct { const char *name, *sig; } method;      /* sig as in JNI */
 typedef struct {
@@ -63,6 +67,13 @@ static const class classes[] = {
     /* the service that keeps that going */
     { "location", "Lcapk/Follow;", "Landroid/app/Service;", NULL,
       { { "onBind", "(" INTENT ")Landroid/os/IBinder;" }, { "onStartCommand", "(" INTENT "II)I" } } },
+    /* other apps read a shared file through this one; insert, delete and update have to be there */
+    { "share", "Lcapk/Share;", "Landroid/content/ContentProvider;", NULL,
+      { { "delete", "(" URI STRING "[" STRING ")I" }, { "getType", "(" URI ")" STRING },
+        { "insert", "(" URI VALUES ")" URI }, { "onCreate", "()Z" },
+        { "openFile", "(" URI STRING ")Landroid/os/ParcelFileDescriptor;" },
+        { "query", "(" URI "[" STRING STRING "[" STRING STRING ")Landroid/database/Cursor;" },
+        { "update", "(" URI VALUES STRING "[" STRING ")I" } } },
 };
 #define NCLASSES (sizeof classes / sizeof *classes)
 
@@ -71,9 +82,9 @@ static const class classes[] = {
 /* Every table is sorted, as the format asks: strings by their characters, types by string,
    prototypes by return type and parameters, methods by class, name and prototype. So each is
    filled first, then sorted, and only then are places in it looked up. */
-enum { MAX = 128 };
+enum { MAX = 128, PARTS = 6 };                          /* a signature's: what it returns, 5 parameters */
 static const char *strings[MAX];
-typedef struct { uint32_t shorty, ret, n, param[4]; } proto;
+typedef struct { uint32_t shorty, ret, n, param[PARTS - 1]; } proto;
 typedef struct { uint32_t type, proto, name; } member;
 static uint32_t types[MAX];                             /* places in strings */
 static proto protos[MAX];
@@ -102,25 +113,26 @@ static int by_number(const void *a, const void *b)
 }
 
 /* cut a signature up: the types in it, the returned one first; how many */
-static int cut(const char *sig, char out[5][80])
+static int cut(const char *sig, char out[PARTS][80])
 {
     int n = 1;
     for (const char *s = sig + 1, *e; *s; s = e) {
         if (*s == ')') { e = s + 1; continue; }
-        e = *s == 'L' ? strchr(s, ';') + 1 : s + 1;     /* no arrays here */
+        for (e = s; *e == '['; e++) ;                   /* an array */
+        e = *e == 'L' ? strchr(e, ';') + 1 : e + 1;
         int k = s > sig + 1 && s[-1] == ')' ? 0 : n++;
-        if (n > 5 || e - s >= 80) die("a signature is too long", NULL);
+        if (n > PARTS || e - s >= 80) die("a signature is too long", NULL);
         memcpy(out[k], s, (size_t)(e - s));
         out[k][e - s] = 0;
     }
     return n;
 }
 
-/* "VLI": the returned type and the parameters, a letter each */
-static const char *shorty(char t[5][80], int n)
+/* "VLI": the returned type and the parameters, a letter each, an array's L */
+static const char *shorty(char t[PARTS][80], int n)
 {
-    static char s[6];
-    for (int i = 0; i < n; i++) s[i] = t[i][0];
+    static char s[PARTS + 1];
+    for (int i = 0; i < n; i++) s[i] = t[i][0] == '[' ? 'L' : t[i][0];
     s[n] = 0;
     return s;
 }
@@ -134,7 +146,7 @@ static uint32_t type(const char *s)
 
 static proto proto_of(const char *sig)
 {
-    char t[5][80];
+    char t[PARTS][80];
     int n = cut(sig, t);
     proto p = { .shorty = string(shorty(t, n)), .ret = type(t[0]), .n = (uint32_t)n - 1 };
     for (int i = 1; i < n; i++) p.param[i - 1] = type(t[i]);
@@ -188,7 +200,7 @@ static void each_method(void (*fn)(const char *cls, const char *name, const char
 }
 static void take_strings(const char *cls, const char *name, const char *sig)
 {
-    char t[5][80];
+    char t[PARTS][80];
     int n = cut(sig, t);
     add_string(cls);
     add_string(name);
@@ -203,7 +215,7 @@ static void add_type(const char *s)
 }
 static void take_types(const char *cls, const char *name, const char *sig)
 {
-    char t[5][80];
+    char t[PARTS][80];
     int n = cut(sig, t);
     (void)name;
     add_type(cls);
@@ -241,7 +253,7 @@ static void fill_tables(void)
 
 /* ------------------------------------------------------------------ the file */
 
-static uint8_t dex[8192];              /* with every class it is under 3 KiB */
+static uint8_t dex[8192];              /* with every class it is under 4 KiB */
 static uint32_t pos;
 
 static void p8(uint32_t v) { if (pos == sizeof dex) die("the file is too large", NULL); dex[pos++] = (uint8_t)v; }
@@ -306,7 +318,7 @@ int main(int argc, char **argv)
             if (!strcmp(classes[k].option, argv[i])) chosen[nchosen++] = &classes[k];
         if (nchosen == had) argc = 0;
     }
-    if (argc < 3) { fprintf(stderr, "usage: mkdex classes.dex wake|play|widget|location ...\n"); return 2; }
+    if (argc < 3) { fprintf(stderr, "usage: mkdex classes.dex wake|play|widget|location|share ...\n"); return 2; }
     fill_tables();
 
     /* the header and the tables come first; the data they point to follows them */

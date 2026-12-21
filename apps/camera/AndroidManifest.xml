@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Pure-C NativeActivity app: no Java, no classes.dex -->
+<!-- NativeActivity app in C; its classes.dex holds only capk.Share, written by tools/mkdex.c -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
           package="org.capk.camera"
           android:versionCode="1"
@@ -8,7 +8,7 @@
     <uses-permission android:name="android.permission.CAMERA"/>
     <!-- a camera is needed; android:required="false" would let phones without one install it -->
     <uses-feature android:name="android.hardware.camera.any"/>
-    <application android:label="C Camera" android:icon="@mipmap/icon" android:hasCode="false" android:debuggable="true"
+    <application android:label="C Camera" android:icon="@mipmap/icon" android:hasCode="true" android:debuggable="true"
                  android:extractNativeLibs="false">
         <activity android:name="android.app.NativeActivity"
                   android:exported="true"
@@ -19,5 +19,8 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- what lets another app read a file that this one shares (capk_share_file) -->
+        <provider android:name="capk.Share" android:authorities="org.capk.camera.files"
+                  android:exported="false" android:grantUriPermissions="true"/>
     </application>
 </manifest>

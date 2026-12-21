@@ -1,7 +1,10 @@
 #ifndef _CAPK_ANDROID_BITMAP_H
 #define _CAPK_ANDROID_BITMAP_H
-/* The pixel formats and alpha flags AImageDecoder uses, and reading a Java Bitmap's pixels. */
+/* The pixel formats and alpha flags AImageDecoder uses, reading a Java Bitmap's pixels, and
+   compressing pixels. */
 #include <jni.h>
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 enum AndroidBitmapFormat {
     ANDROID_BITMAP_FORMAT_NONE = 0, ANDROID_BITMAP_FORMAT_RGBA_8888 = 1,
@@ -23,4 +26,12 @@ typedef struct {
 int AndroidBitmap_getInfo(JNIEnv *env, jobject bitmap, AndroidBitmapInfo *info);
 int AndroidBitmap_lockPixels(JNIEnv *env, jobject bitmap, void **pixels);
 int AndroidBitmap_unlockPixels(JNIEnv *env, jobject bitmap);
+enum AndroidBitmapCompressFormat {
+    ANDROID_BITMAP_COMPRESS_FORMAT_JPEG = 0, ANDROID_BITMAP_COMPRESS_FORMAT_PNG = 1,
+    ANDROID_BITMAP_COMPRESS_FORMAT_WEBP_LOSSY = 3, ANDROID_BITMAP_COMPRESS_FORMAT_WEBP_LOSSLESS = 4
+};
+/* fn gets the file piece by piece, and returns false to stop. dataspace: an ADataSpace */
+typedef bool (*AndroidBitmap_CompressWriteFunc)(void *user, const void *data, size_t size);
+int AndroidBitmap_compress(const AndroidBitmapInfo *info, int32_t dataspace, const void *pixels, int32_t format,
+                           int32_t quality, void *user, AndroidBitmap_CompressWriteFunc fn);
 #endif

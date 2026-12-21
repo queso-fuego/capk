@@ -383,6 +383,58 @@ static void check_theme(screen *s, int x, int y)
     free(d.px);
 }
 
+/* the place on the screen of whatever launcher or dialog is up, whose text or description starts
+   with `what` */
+static int on_screen(const char *what, box *b)
+{
+    if (stopped) return 0;
+    char find[64], *d = out(NULL, "shell 'uiautomator dump /data/local/tmp/capk-ui.xml >/dev/null && "
+                                  "cat /data/local/tmp/capk-ui.xml; rm -f /data/local/tmp/capk-ui.xml'");
+    snprintf(find, sizeof find, "=\"%s", what);
+    char *at = strstr(d, find), *where = at ? strstr(at, "bounds=\"") : NULL;
+    int x1, y1;
+    int ok = where && sscanf(where, "bounds=\"[%d,%d][%d,%d]", &b->x, &b->y, &x1, &y1) == 4;
+    if (ok) { b->w = x1 - b->x; b->h = y1 - b->y; }
+    free(d);
+    return ok;
+}
+
+/* SHARE brings the share sheet up, which is Android's; back from it */
+static int sheet_opens(void)
+{
+    int up = 0;
+    if (!press("SHARE")) return 0;
+    for (int t = 0; t < 5000 && !up; t += 500) {
+        msleep(500);
+        char *d = out(NULL, "shell 'dumpsys window | grep mCurrentFocus'");
+        up = strstr(d, "Chooser") != NULL;
+        free(d);
+    }
+    msleep(500);
+    sh("shell input keyevent BACK");
+    msleep(1000);
+    return up;
+}
+
+/* SHARE, and then that app in the sheet; the log starts there */
+static int share_to(const screen *s, const char *label)
+{
+    box b;
+    if (!press("SHARE")) return 0;
+    msleep(1500);
+    for (int i = 0; i < 5; i++) {
+        if (on_screen(label, &b) && b.y + b.h <= s->h - s->bottom) {
+            sh("logcat -c");
+            tap_box(b);
+            return 1;
+        }
+        sh("shell input swipe %d %d %d %d 500", s->w / 2, s->h * 4 / 5, s->w / 2, s->h * 2 / 5);      /* from inside it */
+        msleep(800);
+    }
+    sh("shell input keyevent BACK");
+    return 0;
+}
+
 static void test_hello(void)
 {
     screen s;
@@ -1090,6 +1142,7 @@ static void test_camera(void)
     CHECK(changed(&live, &whole, view) > view.w * view.h / 4, "the photo does not show");
     free(live.px);
     free(whole.px);
+    CHECK(sheet_opens() && !button_now("SHOOT"), "SHARE does not open the share sheet");
     tap(s.w / 2, s.h / 2);
     msleep(500);
     CHECK(button_now("SHOOT"), "a tap does not leave the photo");
@@ -1430,20 +1483,40 @@ static void test_notes(void)
     finish();
 }
 
-/* the place on the screen of whatever launcher or dialog is up, whose text or description starts
-   with `what` */
-static int on_screen(const char *what, box *b)
+/* The share sheet, from app to app: a page's address to notes, the note to scan, the code that scan makes of
+   it to view as a picture, that to scan, which reads it, and what it says to notes again. */
+static void test_sheet(void)
 {
-    if (stopped) return 0;
-    char find[64], *d = out(NULL, "shell 'uiautomator dump /data/local/tmp/capk-ui.xml >/dev/null && "
-                                  "cat /data/local/tmp/capk-ui.xml; rm -f /data/local/tmp/capk-ui.xml'");
-    snprintf(find, sizeof find, "=\"%s", what);
-    char *at = strstr(d, find), *where = at ? strstr(at, "bounds=\"") : NULL;
-    int x1, y1;
-    int ok = where && sscanf(where, "bounds=\"[%d,%d][%d,%d]", &b->x, &b->y, &x1, &y1) == 4;
-    if (ok) { b->w = x1 - b->x; b->h = y1 - b->y; }
-    free(d);
-    return ok;
+#define SHARED "https://example.com/capk-sheet"
+#define SEND_NOTE "shell am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.SUBJECT capk-page " \
+                  "--es android.intent.extra.TEXT " SHARED " -n org.capk.notes/android.app.NativeActivity"
+    static const char whole[] = "\ncapk-page\n" SHARED "\n";
+    screen s;
+    sh("install -r %s/apps/scan/build/scan.apk", top);
+    sh("install -r %s/apps/view/build/view.apk", top);
+    if (start("notes", &s)) return;
+    sh("logcat -c");
+    sh(SEND_NOTE);
+    NEED(noted(whole, 1), "text shared with notes is not a note");
+    NEED(share_to(&s, "C Scan") && wait_log("scan: another app shared 40 bytes of text", 5000), "the note does not get to scan");
+    msleep(500);
+    NEED(share_to(&s, "C View") && wait_log("view: another app's picture, code.png", 5000)
+         && wait_log("view: code.png PNG ", 3000), "the code's picture does not get to view");
+    msleep(500);
+    NEED(share_to(&s, "C Scan") && wait_log("scan: read QR CODE, 40 bytes", 5000), "scan does not read the picture from view");
+    msleep(500);
+    NEED(share_to(&s, "C Notes") && wait_log("notes: another app shared 40 bytes", 5000), "what the code says does not get to notes");
+    msleep(500);
+    for (int i = 0; i < 2; i++) NEED((!i || press("capk-page")) && press("DELETE"), "note %d of 2 cannot be deleted", i + 1);
+    CHECK(noted(SHARED, 0), "there are more notes than were shared");
+    /* opened again from the recent apps, it has the same intent, but nothing new is shared */
+    sh("shell am force-stop org.capk.notes");
+    sh("logcat -c");
+    sh(SEND_NOTE " -f 0x10100000");
+    CHECK(wait_log("onResume", 5000) && !log_has("another app shared"), "opened from the recent apps, the text comes again");
+    finish();
+    sh("shell am force-stop org.capk.scan");
+    sh("shell am force-stop org.capk.view");
 }
 
 /* notes' home screen widget. Without one, only as far as the launcher's dialog: the home screen is the
@@ -2165,8 +2238,9 @@ static double sensed(const char *key, int ms)
 /* the phone's GPS is replaced by one that says what it is told here */
 static void fake_gps(int on)
 {
+    if (!on) sh("shell cmd location providers remove-test-provider gps");       /* while that is allowed */
     sh("shell appops set com.android.shell android:mock_location %s", on ? "allow" : "default");
-    if (!on) { sh("shell cmd location providers remove-test-provider gps"); return; }
+    if (!on) return;
     sh("shell cmd location providers add-test-provider gps --supportsAltitude --supportsSpeed --supportsBearing");
     sh("shell cmd location providers set-test-provider-enabled gps true");
 }
@@ -2192,6 +2266,10 @@ static void test_track(void)
     screen s;
     char name[64], *d;
     sh("shell pm revoke org.capk.track android.permission.ACCESS_FINE_LOCATION");
+    d = out(NULL, "shell cmd location is-location-enabled");
+    int off = !strncmp(d, "false", 5);
+    free(d);
+    if (off) { printf("track   skipped: Location is off in the phone's settings\n"); return; }
     fake_gps(1);
     if (start("track", &s)) { fake_gps(0); return; }
     sh("shell pm grant org.capk.track android.permission.POST_NOTIFICATIONS");
@@ -2248,6 +2326,7 @@ static void test_track(void)
     free(d);
 
     NEED(!restart(&s) && wait_log("track: opened, 5 places, 89 m", 5000), "a restart loses the track");
+    CHECK(sheet_opens(), "SHARE does not open the share sheet");
     NEED(press("DELETE") && press("REALLY DELETE?") && wait_log("track: deleted", 3000) && button_now("BACK"), "DELETE does not");
     CHECK(sh("shell \"ls '" TRACKS "/%s'\"", name), "%s is still there", name);
 
@@ -2887,7 +2966,7 @@ int main(int argc, char **argv)
         { "devinfo", test_devinfo }, { "timer", test_timer }, { "calc", test_calc },
         { "snake", test_snake }, { "tuner", test_tuner }, { "view", test_view },
         { "camera", test_camera }, { "fonts", test_fonts }, { "gltests", test_gltests },
-        { "notes", test_notes }, { "widget", test_widget }, { "read", test_read }, { "share", test_share },
+        { "notes", test_notes }, { "widget", test_widget }, { "sheet", test_sheet }, { "read", test_read }, { "share", test_share },
         { "scan", test_scan }, { "music", test_music }, { "video", test_video },
         { "compass", test_compass }, { "track", test_track }, { "noise", test_noise },
         { "maze", test_maze },
