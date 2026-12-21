@@ -14,6 +14,8 @@ Perhaps, for fun: a live wallpaper, an on-screen keyboard. Not planned: Vulkan (
 these apps), and more games or sensor apps, which would mostly repeat what is there.
 
 ## Features
+- [x] **Playlists in music**: made, named, filled from all songs with a search or from the player, changed while they
+      play, and put in order by dragging.
 - [x] **Finding in music**: FIND shows the songs with each word typed in their title, artist or album; one picked
       there plays, and then the others found. `capk_find` takes letters without their accents, too.
 - [x] **Finding in notes**: FIND over the list shows the notes that hold what is typed, each with the line it is
@@ -206,7 +208,6 @@ these apps), and more games or sensor apps, which would mostly repeat what is th
       Done since: it plays on in the background and with the screen off, with the system's
       player in the notifications and on the lock screen, and makes way for calls and other
       players (`capk_media`, with three classes from `tools/mkdex.c`, `PLAY := 1`).
-      Not done: playlists
 - [x] **video**: plays the phone's videos over the whole screen, with a list that shows a picture of
       each, a seek bar that shows where it goes, and the place where each was left. Shows the codec's
       pictures drawn by the GPU without a copy (`capk_video_open`, on `AImageReader` and

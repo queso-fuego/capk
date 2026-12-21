@@ -14,7 +14,7 @@
 #             many browsers at once, paths that try to leave the root, nonsense
 #   decode    runtime/decode.c under ASan + UBSan, the phone's codec faked: what comes out, sample by sample
 #   music     apps/music's tags, on whole and damaged files, its library, its spectrum, and its player
-#             And its lists: finding, and what plays after a song found (music-app; its screens are left in
+#             And its lists: finding, playlists, and what plays after a song picked there (music-app; its screens are left in
 #             tests/build/music-app/*.png)
 #             on a faked decoder and audio thread: ASan + UBSan, then TSan
 #   video     runtime/video.c, the phone's codec, image reader and GPU faked: which picture is drawn when,
@@ -219,7 +219,7 @@ $(B)/music_test: $(MUSIC_DEPS) | $(B)
 	$(HOSTTEST) -D_GNU_SOURCE -I$(MUSIC) -DHURRY=8 -DSTORAGE='"$(B)/music/storage"' $(ASAN) -o $@ $< $(MUSIC_SRCS) -lm -lpthread
 $(B)/music_threads: $(MUSIC_DEPS) | $(B)
 	$(HOSTTEST) -O2 -D_GNU_SOURCE -I$(MUSIC) -DHURRY=8 -DSTORAGE='"$(B)/music-tsan/storage"' -fsanitize=thread -o $@ $< $(MUSIC_SRCS) -lm -lpthread
-MUSIC_APP_C := $(MUSIC)/controls.c $(MUSIC)/spectrum.c $(addprefix $(TOP)/runtime/,edit.c gfx.c ui.c scroll.c) $(FONT_C) $(TOP)/tools/png.c
+MUSIC_APP_C := $(MUSIC)/controls.c $(MUSIC)/playlists.c $(MUSIC)/spectrum.c $(addprefix $(TOP)/runtime/,edit.c gfx.c ui.c scroll.c) $(FONT_C) $(TOP)/tools/png.c
 $(B)/music_app_test: music_app_test.c check.h phone.h $(wildcard $(MUSIC)/*.[ch]) $(MUSIC_APP_C) $(TOP)/runtime/capk.h $(TOP)/tools/png.h | $(B)
 	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -I$(MUSIC) -o $@ $< $(MUSIC_APP_C) -lz -lm
 music-app: $(B)/music_app_test

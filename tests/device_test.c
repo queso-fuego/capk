@@ -2052,6 +2052,34 @@ static void test_music(void)
     NEED(press("capk-test flac") && wait_log("music: song capk-test flac", 3000), "the song found does not play");
     CHECK(wait_log("music: the end", 9000), "it does not end with the only song found");
     NEED(press("LIST") && press("CLOSE") && button_now("FIND"), "CLOSE does not end the search");
+
+    /* a playlist of two, in an order of its own, which is still there after a restart; then deleted */
+    sh("logcat -c");
+    NEED(press("LISTS") && press("NEW") && wait_log("music: a new playlist", 2000), "no LISTS or NEW");
+    msleep(1000);
+    sh("shell input text capk-list");
+    sh("shell input keyevent ENTER");
+    msleep(1000);
+    NEED(!list(&s) && button(&s, "ADD ALL", &b), "no songs to choose from after the name");
+    sh("shell input tap %d %d", s.w / 3, b.y - dp(&s, 28));         /* the line above, to type in */
+    msleep(1000);
+    sh("shell input text capk-test");
+    sh("shell input keyevent ENTER");
+    msleep(800);
+    NEED(press_row("capk-test mp3") && press_row("capk-test flac") && wait_log("which has 2 now", 2000), "songs are not put in");
+    NEED(press("DONE") && press("EDIT") && !list(&s) && button(&s, "REMOVE 1", &b), "no EDIT");
+    sh("shell input swipe %d %d %d %d 600", s.w - s.right - dp(&s, 28), b.y + b.h / 2, s.w - s.right - dp(&s, 28), b.y + b.h * 7 / 4);
+    CHECK(wait_log("music: a song moved", 2000), "a handle moves nothing");
+    sh("shell cmd media_session dispatch stop");         /* else Android does not kill it */
+    msleep(500);
+    NEED(!restart(&s) && press("DONE"), "a restart leaves the playlist");
+    sh("logcat -c");
+    NEED(press("PLAY ALL") && wait_log("music: song capk-test flac", 3000), "it does not play from the song moved to its start");
+    CHECK(wait_log("music: song capk-test mp3 follows", 9000), "the other one does not follow");
+    CHECK(wait_log("music: the end", 9000), "it goes on after its last song");
+    NEED(press("LIST") && press("EDIT") && press("DELETE PLAYLIST") && press("TAP AGAIN TO DELETE"), "no DELETE");
+    CHECK(!button_now("capk-list") && button_now("NEW"), "it is not deleted");
+    press("TITLE");
     finish();
     sh("shell rm -r " SONGS);
     unmute(volume);

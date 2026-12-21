@@ -66,6 +66,7 @@ static void draw(void)
     memset(screen.px, 0, (size_t)screen.w * (size_t)screen.h * 4);
     app_draw(&fake, &screen);
     for (int i = 0; capk__ui_drawn(i, &b, &label); i++) {
+        if (!strncmp(label, "SELECTION", 9)) continue;      /* the runtime's handles, which may hang over an edge */
         CHECK(b.x >= safe.x && b.y >= safe.y && b.x + b.w <= safe.x + safe.w && b.y + b.h <= safe.y + safe.h,
               "%s is outside the safe area, at %dx%d", label, fake.width, fake.height);
         CHECK(b.w >= capk_dp(&fake, 32) && b.h >= LEAST_H, "%s is %dx%d, at %dx%d", label, b.w, b.h, fake.width, fake.height);

@@ -1,16 +1,19 @@
 /* music: plays the MP3, FLAC, Ogg and other sound files on the phone. A list of them, by title,
- * artist or album, or those that have what is typed in FIND; and the song that plays, with its cover, a spectrum and a bar to move in it.
- * Android's codecs decode (capk_decode_open); player.c keeps the sound going, library.c the list. */
+ * artist or album, or those that have what is typed in FIND; the playlists; and the song that plays, with its cover, a spectrum and a bar to move in it.
+ * Android's codecs decode (capk_decode_open); player.c keeps the sound going, library.c the songs, playlists.c
+ * the playlists. */
 #include "capk.h"
 #include "controls.h"
 #include "library.h"
 #include "player.h"
+#include "playlists.h"
 #include "spectrum.h"
 #include "tags.h"
 #include <android/keycodes.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +21,9 @@
 #include <unistd.h>
 
 enum { LIST, PLAYER };                  /* screens */
+/* what the first screen lists: all songs; the playlists; the songs of one, to play, to change, or to add to
+   among all songs; the playlists, to put the song that plays in */
+enum { SONGS, LISTS, OPEN, EDIT, ADD, CHOOSE };
 enum { OFF, ALL, ONE };                 /* repeat */
 
 static struct {                         /* survives a restart: see capk_keep */
@@ -25,6 +31,7 @@ static struct {                         /* survives a restart: see capk_keep */
     float y;                            /* the list, scrolled, in pixels */
     int finding;                        /* the list shows the songs that have query */
     char query[64];
+    int view, open;                     /* SONGS and so on, and the playlist's id */
 } kept;
 
 #define STATE 1                         /* its layout */
@@ -32,6 +39,7 @@ static struct {                         /* from one time to the next, in a file 
     int version, sort, shuffle, repeat;
     int64_t ms;
     char path[PATH];                    /* the song, and where in it */
+    int from;                           /* the playlist that the queue is of, or 0. Files from before playlists end here */
 } state = { .version = STATE, .sort = BY_TITLE };
 
 static capk_app *app;
@@ -142,14 +150,17 @@ static int has(const song *s, const char *q)
     return 1;
 }
 
-static const char *asked(void) { return kept.finding ? kept.query : ""; }
+static const char *asked(void) { return kept.view == ADD || (kept.view == SONGS && kept.finding) ? kept.query : ""; }
 
 static void relist(void)                /* after a change to the list or to what is looked for */
 {
-    song **more = realloc(shown, (size_t)(nlist + 1) * sizeof *more);
+    playlist *p = kept.view == OPEN || kept.view == EDIT ? playlist_of(kept.open) : NULL;
+    song **more = realloc(shown, (size_t)((p ? p->n : nlist) + 1) * sizeof *more);
     nshown = 0;
     if (!more) return;
     shown = more;
+    for (int i = 0; p && i < p->n; i++) if (p->e[i].s && p->e[i].s->here) shown[nshown++] = p->e[i].s;
+    if (kept.view != SONGS && kept.view != ADD) return;
     for (int i = 0; i < nlist; i++) if (has(list[i], asked())) shown[nshown++] = list[i];
 }
 
@@ -171,14 +182,19 @@ static int place_of(const song *s)
     return -1;
 }
 
-/* the list as it is now, or what only finds in it; shuffled, with now first */
+/* the playlist or the list as it is now, or what only finds in that; shuffled, with now first */
 static void make_queue(void)
 {
-    song **more = realloc(queue, (size_t)(nlist + 1) * sizeof *more);
+    const playlist *p = playlist_of(state.from);
+    int n = p ? p->n : nlist;
+    song **more = realloc(queue, (size_t)(n + 1) * sizeof *more);
     if (!more) return;
     queue = more;
     nqueue = 0;
-    for (int i = 0; i < nlist; i++) if (has(list[i], only)) queue[nqueue++] = list[i];
+    for (int i = 0; i < n; i++) {
+        song *s = p ? p->e[i].s : list[i];
+        if (s && s->here && has(s, only)) queue[nqueue++] = s;
+    }
     if (state.shuffle) shuffle(queue, nqueue);
     at = place_of(now);
     if (state.shuffle && at > 0) { queue[at] = queue[0]; queue[0] = now; at = 0; }
@@ -311,6 +327,7 @@ static void toggle(void)
 {
     if (!now) {                                 /* nothing yet: the first one */
         make_queue();
+        if (!nqueue) { state.from = 0; make_queue(); }
         if (!nqueue) return;
         at = 0;
         start(queue[0], 0, 1);
@@ -350,10 +367,11 @@ static void on_media(capk_app *a, int what, int64_t arg)
     capk_redraw(a);
 }
 
-/* play s, and after it the others that of finds */
-static void pick(song *s, const char *of)
+/* play s, and after it the others that of finds, in the playlist from or in all songs (0) */
+static void pick(song *s, const char *of, int from)
 {
-    int other = strcmp(only, of), decoded = coming >= 0;
+    int other = strcmp(only, of) || state.from != from, decoded = coming >= 0;
+    state.from = from;
     snprintf(only, sizeof only, "%s", of);
     if (s == now && loaded) {
         if (other) make_queue();
@@ -367,6 +385,17 @@ static void pick(song *s, const char *of)
     make_queue();
     start(s, 0, 1);
     save_state();
+}
+
+/* playlist id is not as it was: if it plays, what follows may be another song */
+static void requeue(int id)
+{
+    int was = at, decoded = coming >= 0;
+    if (!now || state.from != id) return;
+    was -= was >= 0 && was < nqueue && queue[was] == now;
+    make_queue();
+    if (at < 0) at = was < nqueue ? was : nqueue - 1;       /* now was taken out: go on with the one after it */
+    if (decoded) seek(now_ms);
 }
 
 static void failed(song *s)
@@ -463,6 +492,7 @@ static void on_library(capk_app *a, int news)   /* they were looked for; news: s
     int n = nlist;
     list = NULL;
     nlist = library_list(&list, state.sort);
+    playlists_resolve();
     if (nlist != n || (n && memcmp(was, list, (size_t)n * sizeof *list))) make_queue();     /* else it stays shuffled as it is */
     free(was);
     relist();
@@ -502,7 +532,8 @@ static int row_h(capk_app *a) { return capk_dp(a, 60); }
 typedef struct {
     capk_box bar, theme, allow;                             /* both screens */
     capk_box tabs, rows, mini, mini_play;                   /* the list; mini.h 0: no room for it */
-    capk_box find, query, close;                            /* over the list; the last two while finding */
+    capk_box find, query, close;                            /* over the list; the last two while something is typed there */
+    capk_box add;                                           /* over the player: the song into a playlist */
     capk_box back, art, name, bars, seek, track, keys;      /* the player; track: the line in seek */
 } layout;
 
@@ -520,6 +551,7 @@ static layout lay_for(capk_app *a, int has_cover)
     L.find = L.theme;
     L.find.w = capk_dp(a, 64);
     L.find.x -= L.find.w + capk_dp(a, 8);
+    L.add = (capk_box){ L.theme.x - capk_dp(a, 92), L.theme.y, capk_dp(a, 84), L.theme.h };
     int floor = capk_bottom(a), mh = capk_dp(a, 68);        /* over the keyboard */
     if (a->keyboard_up && floor - mh - L.tabs.y - L.tabs.h < 2 * row_h(a)) mh = 0;
     L.mini = (capk_box){ 0, floor - mh, a->width, mh ? a->height - floor + mh : 0 };
@@ -557,7 +589,8 @@ static layout lay_for(capk_app *a, int has_cover)
 
 static layout lay(capk_app *a) { return lay_for(a, cover.px != NULL); }
 
-static capk_box tab(const layout *L, capk_app *a, int i) { return capk_cell(L->tabs, i, 3, capk_dp(a, 6)); }
+static int ntabs(void) { return kept.view == OPEN ? 3 : kept.view == EDIT || kept.view == CHOOSE ? 1 : 4; }
+static capk_box tab(const layout *L, capk_app *a, int i) { return capk_cell(L->tabs, i, ntabs(), capk_dp(a, 6)); }
 
 static capk_box query_box(capk_app *a) { return lay(a).query; }
 static void rest(capk_app *a) { scroll = (capk_scroll){ 0 }; capk_animate(a, 0); }       /* the list, if it still moves */
@@ -583,6 +616,132 @@ static void find(capk_app *a, int on)
     if (on || a->keyboard_up) capk_keyboard(a, on, on ? &query : NULL);
     capk_redraw(a);
 }
+
+/* ------------------------------------------------------------------ playlists */
+
+static int sure;                        /* DELETE was pressed once */
+static song *dragged;                   /* in EDIT, by its handle; NULL: none */
+static float drag_y;                    /* where the finger is */
+static char name[sizeof lists->name];   /* the open playlist's, as it is typed */
+
+static int listing(void) { return kept.view == LISTS || kept.view == CHOOSE; }  /* playlists, not songs */
+static int nrows(void) { return listing() ? nlists : nshown; }
+
+static void keep_lists(capk_app *a) { if (playlists_save(a)) capk_toast(a, "The playlists could not be saved"); }
+
+static void go(capk_app *a, int view)
+{
+    kept.view = view;
+    sure = 0;
+    if (dragged) capk_animate(a, 0);
+    dragged = NULL;
+    find(a, 0);                                 /* nothing typed, and from the top */
+    keep_lists(a);
+}
+
+static void on_name(capk_app *a)
+{
+    playlist *p = playlist_of(kept.open);
+    (void)a;
+    if (p) playlist_rename(p, name);
+}
+static void name_enter(capk_app *a)             /* a new one needs songs next */
+{
+    const playlist *p = playlist_of(kept.open);
+    capk_keyboard(a, 0, NULL);
+    keep_lists(a);
+    if (p && !p->n) go(a, ADD);
+}
+static capk_edit naming = { .text = name, .size = sizeof name, .box = query_box, .changed = on_name, .enter = name_enter };
+
+static void edit_list(capk_app *a)
+{
+    const playlist *p = playlist_of(kept.open);
+    if (!p) return;
+    strcpy(name, p->name);
+    naming.sel = naming.menu = 0;
+    naming.cur = (int)strlen(name);
+    naming.follow = 1;
+    go(a, EDIT);
+    naming.sel = naming.cur;
+}
+
+static void new_list(capk_app *a, song *with)   /* its name is typed first */
+{
+    int id = playlist_new();
+    if (!id) return;
+    if (with) playlist_add(playlist_of(id), with);
+    LOGI("music: a new playlist");
+    kept.open = id;
+    edit_list(a);
+    capk_edit_select(a, &naming, 0, (int)strlen(name));
+    capk_keyboard(a, 1, &naming);
+}
+
+static void delete_list(capk_app *a)
+{
+    if (!sure) { sure = 1; return; }
+    playlist_delete(kept.open);
+    if (state.from == kept.open) state.from = 0;        /* what is in the queue still plays */
+    LOGI("music: a playlist deleted");
+    save_state();
+    go(a, LISTS);
+}
+
+static void put_in(capk_app *a, int id, song *s)        /* or take it out */
+{
+    playlist *p = playlist_of(id);
+    if (!p) return;
+    int i = playlist_find(p, s);
+    if (i >= 0) playlist_remove(p, i);
+    else if (playlist_add(p, s)) { capk_toast(a, "That song cannot be in a playlist"); return; }
+    LOGI("music: %s a playlist, which has %d now", i >= 0 ? "out of" : "into", p->n);
+    keep_lists(a);
+    requeue(id);
+}
+
+static void add_shown(capk_app *a)
+{
+    playlist *p = playlist_of(kept.open);
+    char say[64];
+    if (!p) return;
+    int was = p->n;
+    for (int i = 0; i < nshown; i++) playlist_add(p, shown[i]);
+    snprintf(say, sizeof say, "%d song%s added", p->n - was, p->n - was == 1 ? "" : "s");
+    capk_toast(a, say);
+    LOGI("music: %s", say);
+    keep_lists(a);
+    requeue(kept.open);
+}
+
+static void drag_to(const layout *L, int rh)    /* the dragged song goes where the finger is */
+{
+    playlist *p = playlist_of(kept.open);
+    int to = (int)floorf((drag_y - (float)L->rows.y + kept.y) / (float)rh), from = 0;
+    if (!p || !nshown) return;
+    to = to < 0 ? 0 : to >= nshown ? nshown - 1 : to;
+    while (from < nshown && shown[from] != dragged) from++;
+    if (from == nshown || from == to) return;
+    playlist_move(p, playlist_find(p, dragged), playlist_find(p, shown[to]));
+    relist();
+}
+
+static void drop_song(capk_app *a)
+{
+    if (!dragged) return;
+    dragged = NULL;
+    capk_animate(a, 0);
+    LOGI("music: a song moved");
+    keep_lists(a);
+    requeue(kept.open);
+}
+
+static capk_edit *typed(void)                   /* what is typed into on this screen, or NULL */
+{
+    if (kept.screen != LIST) return NULL;
+    return kept.view == EDIT ? &naming : kept.view == ADD || (kept.view == SONGS && kept.finding) ? &query : NULL;
+}
+static int has_theme(void) { return kept.screen == PLAYER || (!typed() && kept.view != CHOOSE); }
 
 /* ------------------------------------------------------------------ drawing */
 
@@ -674,30 +833,94 @@ static void draw_found(capk_canvas *c, const palette *p, int px, int x, int y, i
         }
 }
 
+static void draw_tick(capk_canvas *c, capk_app *a, int x, int y, int on, const palette *p)     /* 20dp wide, middle at y */
+{
+    int d = capk_dp(a, 20), t = capk_dp(a, 2);
+    y -= d / 2;
+    capk_rect(c, x, y, d, d, on ? p->accent : p->dim);
+    if (!on) { capk_rect(c, x + t, y + t, d - 2 * t, d - 2 * t, p->bg); return; }
+    capk_line(c, x + d / 4, y + d / 2, x + d * 2 / 5, y + d * 7 / 10, t, p->on_accent);
+    capk_line(c, x + d * 2 / 5, y + d * 7 / 10, x + d * 3 / 4, y + d * 3 / 10, t, p->on_accent);
+}
+
+static int side(capk_app *a) { return capk_dp(a, 48); }         /* of a row's cross and handle in EDIT */
+
+static void draw_playlists(capk_canvas *c, capk_app *a, const layout *L, const palette *p)
+{
+    capk_box S = capk_safe(a);
+    int rh = row_h(a), m = capk_dp(a, 16), big = px_big(a), small = px_small(a);
+    int bl = capk_font_line(font, big), sl = capk_font_line(font, small), x = S.x + m, w = S.w - 2 * m;
+    for (int i = (int)kept.y / rh; i < nlists; i++) {
+        int y = L->rows.y + i * rh - (int)kept.y, ty = y + (rh - bl - sl) / 2, right = 0;
+        if (y >= L->rows.y + L->rows.h) break;
+        char text[64], len[16];
+        int64_t ms;
+        int n = playlist_count(&lists[i], &ms), in = kept.view == CHOOSE && now && playlist_find(&lists[i], now) >= 0;
+        capk_box seen = capk_cross(capk_cross((capk_box){ x, y, w, rh }, L->rows), S);
+        if (seen.h) capk_button(c, seen, 1, p->bg, p->bg, lists[i].name);
+        if (kept.view == CHOOSE) {
+            if (seen.h) capk_access_is(in ? CAPK_ON : CAPK_OFF, NULL);
+            draw_tick(c, a, x + w - capk_dp(a, 24), y + rh / 2, in, p);
+            right = capk_dp(a, 40);
+        }
+        snprintf(text, sizeof text, "%d song%s%s%s", n, n == 1 ? "" : "s", ms ? "  \302\267  " : "", ms ? clock_text(len, sizeof len, ms) : "");
+        capk_font_cut(c, font, x, ty, w - right, big, state.from == lists[i].id && now ? p->accent : p->ink, lists[i].name);
+        capk_font_cut(c, font, x, ty + bl, w - right, small, p->dim, text);
+        capk_rect(c, x, y + rh - 1, w, 1, p->line);
+    }
+    capk_scroll_bar(c, a, kept.y, nlists * rh, L->rows, p->key);
+}
+
 static void draw_rows(capk_canvas *c, capk_app *a, const layout *L, const palette *p)
 {
     capk_box S = capk_safe(a);
     int rh = row_h(a), m = capk_dp(a, 16), big = px_big(a), small = px_small(a);
     int bl = capk_font_line(font, big), sl = capk_font_line(font, small), x = S.x + m, w = S.w - 2 * m;
+    int cross = kept.view == EDIT ? side(a) - m : 0;
+    const playlist *into = kept.view == ADD ? playlist_of(kept.open) : NULL;
     char text[600], len[16];
     for (int i = (int)kept.y / rh; i < nshown; i++) {
         const song *s = shown[i];
         int y = L->rows.y + i * rh - (int)kept.y, ty = y + (rh - bl - sl) / 2;
         if (y >= L->rows.y + L->rows.h) break;
         capk_box seen = capk_cross(capk_cross((capk_box){ x, y, w, rh }, L->rows), S);  /* a button, to the tests */
+        if (cross) {
+            seen.x += cross;                    /* what is left of it takes the song out, a finger at its right moves it */
+            seen.w -= cross;
+        }
         if (seen.h) capk_button(c, seen, 1, p->bg, p->bg, s->title);
+        if (s == dragged) capk_rect(c, 0, y, a->width, rh, p->bar);
         int lw = 0;
-        if (s->ms) {
+        if (cross) {
+            int cx = S.x + side(a) / 2, cy = y + rh / 2, r = capk_dp(a, 5), t = capk_dp(a, 2), hx = x + w - capk_dp(a, 22);
+            capk_box b = capk_cross((capk_box){ S.x, y, side(a), rh }, L->rows);
+            snprintf(text, sizeof text, "REMOVE %d", i + 1);
+            if (b.h) {
+                uint32_t under = s == dragged ? p->bar : p->bg;
+                capk_button(c, b, 1, under, under, text);
+                snprintf(text, sizeof text, "Take out %.500s", s->title);
+                capk_access_is(0, text);
+            }
+            capk_line(c, cx - r, cy - r, cx + r, cy + r, t, p->accent);
+            capk_line(c, cx - r, cy + r, cx + r, cy - r, t, p->accent);
+            for (int k = -1; k <= 1; k++) capk_rect(c, hx, cy + k * capk_dp(a, 6) - t / 2, capk_dp(a, 20), t, p->dim);
+            lw = side(a) + cross;
+        } else if (into) {
+            int in = playlist_find(into, s) >= 0;
+            if (seen.h) capk_access_is(in ? CAPK_ON : CAPK_OFF, NULL);
+            draw_tick(c, a, x + w - capk_dp(a, 24), y + rh / 2, in, p);
+            lw = capk_dp(a, 40);
+        } else if (s->ms) {
             clock_text(len, sizeof len, s->ms);
             lw = capk_font_width(font, small, len);
             capk_font_text(c, font, x + w - lw, y + (rh - sl) / 2, small, p->dim, len);
             lw += m;
         }
         below_text(text, sizeof text, s, state.sort == BY_ALBUM);
-        draw_found(c, p, big, x, ty, w - lw, s->title);
-        draw_found(c, p, small, x, ty + bl, w - lw, text);
-        capk_font_cut(c, font, x, ty, w - lw, big, s == now ? p->accent : s->bad ? p->dim : p->ink, s->title);
-        capk_font_cut(c, font, x, ty + bl, w - lw, small, *asked() ? p->ink : p->dim, text);
+        draw_found(c, p, big, x + cross, ty, w - lw, s->title);
+        draw_found(c, p, small, x + cross, ty + bl, w - lw, text);
+        capk_font_cut(c, font, x + cross, ty, w - lw, big, s == now ? p->accent : s->bad ? p->dim : p->ink, s->title);
+        capk_font_cut(c, font, x + cross, ty + bl, w - lw, small, *asked() ? p->ink : p->dim, text);
         capk_rect(c, x, y + rh - 1, w, 1, p->line);
     }
     capk_scroll_bar(c, a, kept.y, nshown * rh, L->rows, p->key);
@@ -708,43 +931,62 @@ static void on_count(void *data) { (void)data; capk_redraw(app); }
 
 static void draw_list(capk_canvas *c, capk_app *a, const layout *L, const palette *p)
 {
-    static const char *const tabs[] = { "TITLE", "ARTIST", "ALBUM" };
+    const char *const tabs[][4] = {
+        [SONGS] = { "TITLE", "ARTIST", "ALBUM", "LISTS" }, [LISTS] = { "TITLE", "ARTIST", "ALBUM", "LISTS" },
+        [OPEN] = { "PLAY ALL", "ADD", "EDIT" }, [EDIT] = { sure ? "TAP AGAIN TO DELETE" : "DELETE PLAYLIST" },
+        [ADD] = { "TITLE", "ARTIST", "ALBUM", "ADD ALL" }, [CHOOSE] = { "+ NEW PLAYLIST" },
+    };
+    const playlist *open = playlist_of(kept.open);
     capk_box S = capk_safe(a);
     int m = capk_dp(a, 16), px = capk_dp(a, 18), done, of, scanning = library_scanning(&done, &of);
     char text[600];
-    if (allowed || nlist) draw_rows(c, a, L, p);
+    if (listing()) draw_playlists(c, a, L, p);
+    else if (allowed || nlist) draw_rows(c, a, L, p);
     capk_rect(c, 0, 0, a->width, L->rows.y, p->bg);
     capk_rect(c, L->bar.x, L->bar.y, L->bar.w, L->bar.h, p->bar);
-    if (!allowed) snprintf(text, sizeof text, "Music");
+    if (kept.view == LISTS) snprintf(text, sizeof text, "%d playlist%s", nlists, nlists == 1 ? "" : "s");
+    else if (kept.view == CHOOSE) snprintf(text, sizeof text, "Add to");
+    else if (kept.view == OPEN) snprintf(text, sizeof text, "%s", open ? open->name : "");
+    else if (!allowed) snprintf(text, sizeof text, "Music");
     else if (scanning && !nlist && of) snprintf(text, sizeof text, "Reading %d of %d", done, of);
     else if (scanning && !nlist) snprintf(text, sizeof text, "Looking for music");
     else snprintf(text, sizeof text, "%d song%s", nlist, nlist == 1 ? "" : "s");
     if (scanning && !nlist) capk_timer_start(&count, 200, on_count, NULL);      /* how many were read by then */
-    if (kept.finding) {
+    if (typed()) {
+        capk_edit *e = typed();
         capk_box q = L->query;
         int big = px_big(a), y = q.y + (q.h - capk_font_line(font, big)) / 2;
-        query.font = font;
-        query.px = big;
-        if (!*kept.query) capk_font_cut(c, font, q.x + capk_dp(a, 4), y, q.w, big, p->dim, "Title, artist or album");
-        capk_edit_draw(a, c, &query, p->ink, p->accent, 1);
+        e->font = font;
+        e->px = big;
+        if (!*e->text) capk_font_cut(c, font, q.x + capk_dp(a, 4), y, q.w, big, p->dim, e == &naming ? "Its name" : "Title, artist or album");
+        capk_edit_draw(a, c, e, p->ink, p->accent, kept.view == SONGS || a->keyboard_up);
         capk_rect(c, q.x, y + capk_font_line(font, big) + capk_dp(a, 2), q.w, capk_dp(a, 1), p->dim);
-        capk_button_fit(c, a, L->close, scale(a), p->key, p->ink, "CLOSE");
-        if (nlist && !nshown) capk_text_center(c, L->rows, scale(a), p->dim, "NOTHING FOUND");
+        capk_button_fit(c, a, L->close, scale(a), p->key, p->ink, kept.view == SONGS ? "CLOSE" : "DONE");
+        if (nlist && !nshown && e == &query) capk_text_center(c, L->rows, scale(a), p->dim, "NOTHING FOUND");
     } else {
-        capk_font_cut(c, bold, S.x + m, S.y + (L->bar.h - S.y - capk_font_line(bold, px)) / 2, (nlist ? L->find.x : L->theme.x) - S.x - 2 * m, px, p->ink, text);
-        capk_theme_button(c, a, L->theme, scale(a), p->key, p->ink);
-        if (nlist) capk_button_fit(c, a, L->find, scale(a), p->key, p->ink, "FIND");
+        const char *more = kept.view == LISTS ? "NEW" : kept.view == SONGS && nlist ? "FIND" : NULL;
+        int x = kept.view == OPEN ? L->back.x + L->back.w + m : S.x + m;
+        int right = kept.view == CHOOSE ? L->close.x : more ? L->find.x : L->theme.x;
+        capk_font_cut(c, bold, x, S.y + (L->bar.h - S.y - capk_font_line(bold, px)) / 2, right - x - m, px, p->ink, text);
+        if (has_theme()) capk_theme_button(c, a, L->theme, scale(a), p->key, p->ink);
+        else capk_button_fit(c, a, L->close, scale(a), p->key, p->ink, "DONE");
+        if (more) capk_button_fit(c, a, L->find, scale(a), p->key, p->ink, more);
+        if (kept.view == OPEN) capk_button_fit(c, a, L->back, scale(a), p->key, p->ink, "BACK");
     }
-    if (nlist) for (int i = 0; i < 3; i++) {
-        int on = state.sort == i;
-        capk_button_fit(c, a, capk_inset(tab(L, a, i), capk_dp(a, 4)), scale(a), on ? p->accent : p->key, on ? p->on_accent : p->ink, tabs[i]);
+    if (nlist || kept.view != SONGS || nlists) for (int i = 0; i < ntabs(); i++) {
+        int on = kept.view == SONGS || kept.view == ADD ? state.sort == i : kept.view == LISTS ? i == 3 : sure;
+        capk_button_fit(c, a, capk_inset(tab(L, a, i), capk_dp(a, 4)), scale(a), on ? p->accent : p->key, on ? p->on_accent : p->ink, tabs[kept.view][i]);
         capk_access_is(on ? CAPK_CHOSEN : 0, NULL);
     }
-    if (!allowed) {
+    const char *empty = listing() && !nlists ? "There are no playlists yet." : kept.view == OPEN && !nshown ? "There are no songs in it yet: ADD shows those to choose from." : NULL;
+    if (empty) {
+        capk_box b = { S.x + 2 * m, L->rows.y + capk_dp(a, 40), S.w - 4 * m, capk_dp(a, 90) };
+        capk_font_wrap(c, font, b, px_big(a), p->dim, empty, NULL, NULL);
+    } else if (kept.view == SONGS && !allowed) {
         capk_box b = { S.x + 2 * m, L->allow.y - capk_dp(a, 96), S.w - 4 * m, capk_dp(a, 90) };
         capk_font_wrap(c, font, b, px_big(a), p->dim, "To list the music on this phone, the app needs the permission to read it.", NULL, NULL);
         capk_button_fit(c, a, L->allow, scale(a), p->accent, p->on_accent, "ALLOW");
-    } else if (!nlist && !scanning) {
+    } else if (kept.view == SONGS && !nlist && !scanning) {
         capk_box b = { S.x + 2 * m, S.y + S.h / 3, S.w - 4 * m, S.h / 2 };
         capk_font_wrap(c, font, b, px_big(a), p->dim, "There is no music on this phone yet. MP3, FLAC, Ogg, Opus, M4A and WAV files "
                        "in its shared storage show up here.", NULL, NULL);
@@ -800,6 +1042,7 @@ static void draw_player(capk_canvas *c, capk_app *a, const palette *p)
     }
     capk_rect(c, L.bar.x, L.bar.y, L.bar.w, L.bar.h, p->bar);
     capk_button_fit(c, a, L.back, scale(a), p->key, p->ink, "LIST");
+    if (now && now->path) capk_button_fit(c, a, L.add, scale(a), p->key, p->ink, "+ LIST");
     capk_theme_button(c, a, L.theme, scale(a), p->key, p->ink);
     if (!now) return;
 
@@ -863,9 +1106,15 @@ void app_draw(capk_app *a, capk_canvas *c)
     if (kept.screen == PLAYER) { draw_player(c, a, p); return; }
     layout L = lay(a);
     int foot = now || a->keyboard_up ? 0 : a->height - capk_bottom(a);        /* the last row can come out from under the system's bar */
-    capk_scroll_move(a, &scroll, &kept.y, nshown * row_h(a) + foot - L.rows.h);
+    if (dragged) {                              /* at an edge the list goes on under it */
+        float edge = (float)row_h(a) * 0.8f, low = (float)(L.rows.y + L.rows.h);
+        if (drag_y < (float)L.rows.y + edge) kept.y -= a->dt * edge * 8;
+        else if (drag_y > low - edge) kept.y += a->dt * edge * 8;
+    }
+    capk_scroll_move(a, &scroll, &kept.y, nrows() * row_h(a) + foot - L.rows.h);
+    if (dragged) drag_to(&L, row_h(a));
     draw_list(c, a, &L, p);
-    if (kept.finding) capk_edit_over(a, c, &query, p->accent);
+    if (typed()) capk_edit_over(a, c, typed(), p->accent);
 }
 
 /* ------------------------------------------------------------------ input */
@@ -883,6 +1132,7 @@ static void show(capk_app *a, int screen)
 static void press_player(capk_app *a, const layout *L, float x, float y)
 {
     if (capk_inside(L->back, x, y)) { show(a, LIST); return; }
+    if (now && now->path && capk_inside(L->add, x, y)) { show(a, LIST); go(a, CHOOSE); return; }
     for (int i = 0; i < KEYS; i++) {
         if (!capk_inside(capk_cell(L->keys, i, KEYS, 0), x, y)) continue;
         if (i == SHUFFLE) set_shuffle(!state.shuffle);
@@ -894,17 +1144,63 @@ static void press_player(capk_app *a, const layout *L, float x, float y)
     }
 }
 
+static void press_tab(capk_app *a, int i)
+{
+    int was = sure;
+    sure = 0;
+    if (kept.view == OPEN && i == 0 && nshown) {
+        pick(shown[state.shuffle ? (int)((uint64_t)capk_now_ns() / 1000 % (uint64_t)nshown) : 0], "", kept.open);
+        show(a, PLAYER);
+    } else if (kept.view == OPEN && i) {
+        if (i == 1) go(a, ADD);
+        else edit_list(a);
+    } else if (kept.view == EDIT) {
+        sure = was;
+        delete_list(a);
+    } else if (kept.view == CHOOSE) {
+        new_list(a, now);
+    } else if (kept.view != OPEN && i == 3) {
+        if (kept.view == ADD) add_shown(a);
+        else go(a, LISTS);
+    } else if (kept.view != OPEN) {
+        if (kept.view == LISTS) go(a, SONGS);
+        sort(i);
+    }
+}
+
+static void tap_row(capk_app *a, int i, float x)
+{
+    if (kept.view == LISTS) { kept.open = lists[i].id; go(a, OPEN); }
+    else if (kept.view == CHOOSE) { if (now) put_in(a, lists[i].id, now); }
+    else if (kept.view == ADD) put_in(a, kept.open, shown[i]);
+    else if (kept.view == EDIT) { if (x < (float)(capk_safe(a).x + side(a))) { put_in(a, kept.open, shown[i]); relist(); } }
+    else { pick(shown[i], asked(), kept.view == OPEN ? kept.open : 0); show(a, PLAYER); }
+}
+
+/* DONE, BACK and the system's back: out of what the list shows. 0: there is nothing to leave */
+static int leave(capk_app *a)
+{
+    if (kept.view == OPEN) go(a, LISTS);
+    else if (kept.view == EDIT || kept.view == ADD) go(a, OPEN);
+    else if (kept.view == CHOOSE) { go(a, SONGS); show(a, PLAYER); }
+    else if (kept.view == SONGS && kept.finding) find(a, 0);
+    else return 0;
+    return 1;
+}
+
 static void press_list(capk_app *a, const layout *L, float x, float y)
 {
     if (now && capk_inside(L->mini, x, y)) {
         if (capk_inside(L->mini_play, x, y)) toggle();
         else show(a, PLAYER);
-    } else if (!allowed && capk_inside(L->allow, x, y)) {
+    } else if (kept.view == SONGS && !allowed && capk_inside(L->allow, x, y)) {
         capk_permission(a, MAY_READ, 1);
     }
-    if (kept.finding && capk_inside(L->close, x, y)) find(a, 0);
-    else if (!kept.finding && nlist && capk_inside(L->find, x, y)) find(a, 1);
-    for (int i = 0; i < 3 && nlist; i++) if (capk_inside(tab(L, a, i), x, y)) sort(i);
+    if (capk_inside(kept.view == OPEN ? L->back : L->close, x, y) && (kept.view == OPEN || !has_theme())) leave(a);
+    else if (kept.view == LISTS && capk_inside(L->find, x, y)) new_list(a, NULL);
+    else if (kept.view == SONGS && !kept.finding && nlist && capk_inside(L->find, x, y)) find(a, 1);
+    else if (nlist || kept.view != SONGS || nlists)
+        for (int i = 0; i < ntabs(); i++) if (capk_inside(tab(L, a, i), x, y)) { press_tab(a, i); break; }
     capk_redraw(a);
 }
 
@@ -913,17 +1209,27 @@ static int touch(capk_app *a, const AInputEvent *e)
     float x = AMotionEvent_getX(e, 0), y = AMotionEvent_getY(e, 0);
     int what = AMotionEvent_getAction(e) & AMOTION_EVENT_ACTION_MASK;
     layout L = lay(a);
-    if (kept.screen == LIST && capk_scroll_input(a, &scroll, &kept.y, e, allowed || nlist ? L.rows : (capk_box){ 0, 0, 0, 0 }, row_h(a))) {
+    if (kept.screen == LIST && kept.view == EDIT && what == AMOTION_EVENT_ACTION_DOWN && capk_inside(L.rows, x, y)
+        && x > (float)(capk_safe(a).x + capk_safe(a).w - side(a) - capk_dp(a, 8))) {
         int i = (int)((y - (float)L.rows.y + kept.y) / (float)row_h(a));
-        if (i >= 0 && i < nshown) {
-            pick(shown[i], asked());
-            show(a, PLAYER);
-        }
+        if (i < nshown) { rest(a); dragged = shown[i]; drag_y = y; capk_animate(a, 1); return 1; }
+    }
+    if (dragged) {
+        drag_y = y;
+        if (what == AMOTION_EVENT_ACTION_UP || what == AMOTION_EVENT_ACTION_CANCEL) drop_song(a);
+        capk_redraw(a);
+        return 1;
+    }
+    if (kept.screen == LIST && capk_scroll_input(a, &scroll, &kept.y, e, allowed || nlist || listing() ? L.rows : (capk_box){ 0, 0, 0, 0 }, row_h(a))) {
+        int i = (int)((y - (float)L.rows.y + kept.y) / (float)row_h(a));
+        if (i >= 0 && i < nrows()) tap_row(a, i, x);
+        sure = 0;
+        capk_redraw(a);
         return 1;
     }
     if (what == AMOTION_EVENT_ACTION_DOWN) {
         moving = -1;
-        if ((kept.screen == PLAYER || !kept.finding) && capk_inside(L.theme, x, y)) capk_set_theme(a, a->theme + 1);
+        if (has_theme() && capk_inside(L.theme, x, y)) capk_set_theme(a, a->theme + 1);
         else if (kept.screen == LIST) { if (!scroll.on) press_list(a, &L, x, y); }
         else if (now && length && capk_inside(L.seek, x, y)) moving = 0;        /* set below */
         else press_player(a, &L, x, y);
@@ -940,11 +1246,11 @@ static int key(capk_app *a, const AInputEvent *e)
 {
     int code = AKeyEvent_getKeyCode(e), down = AKeyEvent_getAction(e) == AKEY_EVENT_ACTION_DOWN, player = kept.screen == PLAYER;
     if (code == AKEYCODE_BACK) {
-        if (!player && !kept.finding) return 0;
+        if (!player && !a->keyboard_up && (kept.view == LISTS || (kept.view == SONGS && !kept.finding))) return 0;
         if (down) return 1;
         if (player) show(a, LIST);
         else if (a->keyboard_up) { capk_keyboard(a, 0, NULL); capk_redraw(a); }
-        else find(a, 0);
+        else leave(a);
         return 1;
     }
     /* a keyboard's keys, and those of a headset */
@@ -962,7 +1268,7 @@ static int key(capk_app *a, const AInputEvent *e)
 
 int app_input(capk_app *a, const AInputEvent *e)
 {
-    if (kept.screen == LIST && kept.finding && capk_edit_input(a, &query, e)) return 1;
+    if (typed() && capk_edit_input(a, typed(), e)) return 1;
     if (AInputEvent_getType(e) == AINPUT_EVENT_TYPE_KEY) return key(a, e);
     if (AInputEvent_getType(e) != AINPUT_EVENT_TYPE_MOTION) return 0;
     return touch(a, e);
@@ -975,6 +1281,8 @@ static void on_life(int resumed)
     if (!resumed) {                             /* it plays on, and the spectrum rests */
         follow();
         save_state();
+        drop_song(app);
+        keep_lists(app);
         return;
     }
     allowed = capk_permission(app, MAY_READ, 0);
@@ -986,33 +1294,42 @@ static void on_life(int resumed)
 void app_init(capk_app *a)
 {
     static int once;
-    char name[256];
+    char file[256];
     app = a;
     if (!once) {                                /* once per process; activities come and go */
         once = 1;
         font = capk_font_system("sans-serif");
         bold = capk_font_system_style("sans-serif", 1, 0);
         if (!bold) bold = font;
-        if (capk_load_into(a, "music.state", &state, sizeof state) && state.version != STATE) memset(&state, 0, sizeof state);
+        size_t size;
+        void *was = capk_load(a, "music.state", &size);
+        if (was && (size == sizeof state || size == offsetof(__typeof__(state), from))) memcpy(&state, was, size);
+        free(was);
+        if (state.version != STATE) memset(&state, 0, sizeof state);
         state.version = STATE;
         state.path[sizeof state.path - 1] = 0;
         if (state.sort < 0 || state.sort > BY_ALBUM) state.sort = BY_TITLE;
         if (state.repeat < 0 || state.repeat > ONE) state.repeat = OFF;
         library_load(a);
+        playlists_load(a);
         on_library(a, 1);
     }
     int restored = capk_keep(a, &kept, sizeof kept);
     query.cur = query.sel = (int)strlen(kept.query);
+    if ((kept.view == OPEN || kept.view == EDIT || kept.view == ADD) && !playlist_of(kept.open)) kept.view = LISTS;
+    if (kept.view == CHOOSE && !now) kept.view = SONGS;
+    if (kept.view == EDIT) strcpy(name, playlist_of(kept.open)->name);
+    naming.cur = naming.sel = (int)strlen(name);
     relist();
     capk_on_lifecycle(on_life);
-    int fd = restored ? -1 : capk_opened_file(a, name, sizeof name);
+    int fd = restored ? -1 : capk_opened_file(a, file, sizeof file);
     if (fd == -2) capk_toast(a, "That file could not be opened");
     if (fd < 0) return;
     if (given >= 0) close(given);
     given = fd;
-    song *s = library_given(fd, name);
+    song *s = library_given(fd, file);
     if (!s) return;
-    LOGI("music: given %s", name);
-    pick(s, "");
+    LOGI("music: given %s", file);
+    pick(s, "", 0);
     kept.screen = PLAYER;
 }

@@ -232,7 +232,9 @@ shared with it becomes a code.
 
 `apps/music` plays the MP3, FLAC, Ogg Vorbis, Opus, M4A and WAV files on the phone. The list is by
 title, artist or album, and FIND shows the songs that have each word typed in one of these; one
-picked there plays, and then the others found. The song that plays has its cover, a spectrum, a bar to move in it, and
+picked there plays, and then the others found. LISTS has the playlists: ADD shows all songs to tick,
+with the same search, and EDIT renames one, takes songs out and moves them by their handles; + LIST
+puts the song that plays in one. The song that plays has its cover, a spectrum, a bar to move in it, and
 SHUFFLE and REPEAT. The next song follows without a gap. A song opened from another app, such as
 Files, plays too, and a headset's or a keyboard's keys work. It plays on when you leave the app,
 close it or turn the screen off, with the system's own player (cover, buttons and a seek bar) in
@@ -246,7 +248,9 @@ the notifications and on the lock screen.
   pause, and it pauses for them, for a call (and goes on after it) and when headphones are
   unplugged; it gets quieter while directions are spoken (`capk_media`).
 - Held for ten minutes, or swiped off the recents while held, it lets go of the notification.
-- Not done: playlists; starting from a headset's key when the app is not running.
+- A playlist (`playlists.c`) keeps songs by their files' paths. One whose file is gone is out of sight,
+  and back when the file is; one renamed or moved has to be added again.
+- Not done: starting from a headset's key when the app is not running.
 
 ![music](docs/music.png)
 
@@ -561,7 +565,8 @@ it, and delete the two overlay files.
   test writes itself: the same shapes drawn by each operator, with subroutines, hints and blends;
   the fonts damaged; then text that needs a second font, and where its lines end
 - `tests/music_app_test.c` runs the screens of `apps/music` on the host under ASan/UBSan, with the
-  library, the player and the keyboard faked: what FIND finds, and what plays after a song found
+  library, the player and the keyboard faked: what FIND finds, the playlists,
+  whole and damaged, and what plays after a song picked in either
 - `tests/notes_test.c` runs all of `apps/notes/main.c` on the host under ASan/UBSan, with the files and
   the keyboard faked: what FIND finds and shows, and where a note opened from it is
 - `tests/net_test.c` runs `runtime/net.c` on the host against a server in the test, on
