@@ -1,8 +1,9 @@
 /* TrueType text: capk reads the font file itself (cmap, hmtx, loca, glyf) and fills each
  * glyph's outline into an anti-aliased mask, kept in a cache, then blends the mask onto the
  * canvas in the text's color. No hinting, no kerning, and a variable font draws its default
- * instance. Every read of the file is bounds-checked: a font is data from outside. */
-#include "capk.h"
+ * instance. Emoji come from the phone's own color font (emoji.c). Every read of the file is
+ * bounds-checked: a font is data from outside. */
+#include "font.h"
 #include <android/font_matcher.h>
 #include <fcntl.h>
 #include <math.h>
@@ -21,35 +22,7 @@
 #define CACHE 1024                    /* hash slots; the cache empties at half full */
 #define CACHE_BYTES (4 << 20)         /* or when its masks pass 4 MiB */
 
-typedef struct {
-    uint16_t id, px;
-    int16_t left, top;                /* the mask's top left, from the pen on the baseline */
-    uint16_t w, h;
-    uint8_t *mask;                    /* NULL for a glyph with nothing to draw */
-} glyph;
-
-struct capk_font {
-    const uint8_t *d;
-    size_t n;
-    void *map;                        /* capk_font_file's mapping, to unmap */
-    uint32_t glyf, glyf_n, loca, loca_n, hmtx, hmtx_n, cmap;
-    int cmap_fmt;                     /* 4 or 12 */
-    int upem, loca_long, nglyphs, nhm, ascender, descender, gap;
-    int bold, slant;                  /* styles made from the outlines, for want of a file */
-    glyph *cache;                     /* CACHE slots, id 0xffff empty */
-    int cached;
-    size_t bytes;                     /* in the cache's masks */
-};
-
 /* ------------------------------------------------------------------ reading */
-
-static uint32_t u8(const capk_font *f, uint64_t at) { return at < f->n ? f->d[at] : 0; }
-static uint32_t u16(const capk_font *f, uint64_t at)
-{
-    return at + 2 <= f->n ? (uint32_t)f->d[at] << 8 | f->d[at + 1] : 0;
-}
-static int s16(const capk_font *f, uint64_t at) { return (int16_t)u16(f, at); }
-static uint32_t u32(const capk_font *f, uint64_t at) { return u16(f, at) << 16 | u16(f, at + 2); }
 
 /* the table with this tag in the font starting at base: its offset and length, 0 if missing
    or past the end of the file */
@@ -86,7 +59,7 @@ static int pick_cmap(capk_font *f, uint32_t cmap, uint32_t cmap_n)
     return best;
 }
 
-static capk_font *parse(const uint8_t *d, size_t n, int index)
+static capk_font *parse(const uint8_t *d, size_t n, int index, int color)
 {
     capk_font *f = calloc(1, sizeof *f);
     if (!f) return NULL;
@@ -105,8 +78,17 @@ static capk_font *parse(const uint8_t *d, size_t n, int index)
     f->loca = table(f, base, "loca", &f->loca_n);
     f->glyf = table(f, base, "glyf", &f->glyf_n);
     if (!head || head_n < 54 || !hhea || hhea_n < 36 || !maxp || maxp_n < 6 || !cmap ||
-        !f->hmtx || !f->loca || !f->glyf)
+        !f->hmtx || ((!f->loca || !f->glyf) && !color))
         goto bad;
+    if (color) {
+        uint32_t some;
+        f->gsub = table(f, base, "GSUB", &some);
+        f->colr = table(f, base, "COLR", &some);
+        f->cpal = table(f, base, "CPAL", &some);
+        f->sbix = table(f, base, "sbix", &some);
+        f->cblc = table(f, base, "CBLC", &some);
+        f->cbdt = table(f, base, "CBDT", &f->cbdt_n);
+    }
     f->upem = (int)u16(f, head + 18);
     f->loca_long = s16(f, head + 50) != 0;
     f->nglyphs = (int)u16(f, maxp + 4);
@@ -116,7 +98,7 @@ static capk_font *parse(const uint8_t *d, size_t n, int index)
     f->nhm = (int)u16(f, hhea + 34);
     if (f->upem < 16 || f->upem > 16384 || f->nglyphs < 1 || f->nhm < 1 ||
         (uint64_t)f->nhm * 4 > f->hmtx_n ||
-        (uint64_t)(f->nglyphs + 1) * (f->loca_long ? 4 : 2) > f->loca_n ||
+        (f->loca && (uint64_t)(f->nglyphs + 1) * (f->loca_long ? 4 : 2) > f->loca_n) ||
         !pick_cmap(f, cmap, cmap_n))
         goto bad;
     f->cache = malloc(CACHE * sizeof *f->cache);
@@ -130,10 +112,10 @@ bad:
 
 capk_font *capk_font_open(const void *ttf, size_t size)
 {
-    return ttf ? parse(ttf, size, 0) : NULL;
+    return ttf ? parse(ttf, size, 0, 0) : NULL;
 }
 
-capk_font *capk_font_file(const char *path, int index)
+capk_font *capk__font_file(const char *path, int index, int color)
 {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return NULL;
@@ -141,11 +123,13 @@ capk_font *capk_font_file(const char *path, int index)
     void *m = n > 0 ? mmap(NULL, (size_t)n, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
     close(fd);
     if (m == MAP_FAILED) return NULL;
-    capk_font *f = parse(m, (size_t)n, index);
+    capk_font *f = parse(m, (size_t)n, index, color);
     if (!f) { munmap(m, (size_t)n); return NULL; }
     f->map = m;
     return f;
 }
+
+capk_font *capk_font_file(const char *path, int index) { return capk__font_file(path, index, 0); }
 
 capk_font *capk_font_system(const char *family) { return capk_font_system_style(family, 0, 0); }
 
@@ -195,7 +179,7 @@ void capk_font_free(capk_font *f)
 }
 
 /* the glyph for code point cp, 0 (.notdef) if the font has none */
-static int glyph_index(const capk_font *f, uint32_t cp)
+int capk__font_glyph(const capk_font *f, uint32_t cp)
 {
     uint64_t t = f->cmap;
     uint32_t g = 0;
@@ -235,10 +219,9 @@ static int glyph_index(const capk_font *f, uint32_t cp)
     return g < (uint32_t)f->nglyphs ? (int)g : 0;
 }
 
-int capk_font_has(const capk_font *f, unsigned cp) { return f && glyph_index(f, cp) != 0; }
+int capk_font_has(const capk_font *f, unsigned cp) { return f && capk__font_glyph(f, cp) != 0; }
 
-/* glyph g's advance, in font units */
-static int advance(const capk_font *f, int g)
+int capk__font_units(const capk_font *f, int g)
 {
     int i = g < f->nhm ? g : f->nhm - 1;
     int w = (int)u16(f, f->hmtx + 4 * (uint64_t)i);
@@ -249,6 +232,7 @@ static int advance(const capk_font *f, int g)
 static uint32_t glyph_data(const capk_font *f, int g, uint32_t *len)
 {
     uint64_t a, b;
+    if (!f->glyf || !f->loca) return 0;
     if (f->loca_long) {
         a = u32(f, f->loca + 4 * (uint64_t)g);
         b = u32(f, f->loca + 4 * (uint64_t)g + 4);
@@ -262,15 +246,6 @@ static uint32_t glyph_data(const capk_font *f, int g, uint32_t *len)
 }
 
 /* ------------------------------------------------------------------ outlines */
-
-typedef struct { float x0, y0, x1, y1; } seg;
-typedef struct {
-    seg *s;
-    int n, cap, parts;
-    float px_per_unit;
-} outline;
-
-typedef struct { float a, b, c, d, e, f; } xform;  /* x' = ax + cy + e, y' = bx + dy + f */
 
 static void add_line(outline *o, float x0, float y0, float x1, float y1)
 {
@@ -391,8 +366,6 @@ out:
     free(ys);
 }
 
-static float f2dot14(const capk_font *f, uint64_t at) { return s16(f, at) / 16384.0f; }
-
 static void glyph_outline(const capk_font *f, int g, const xform *m, int depth, outline *o)
 {
     uint32_t len;
@@ -438,6 +411,11 @@ static void glyph_outline(const capk_font *f, int g, const xform *m, int depth, 
     }
 }
 
+void capk__font_outline(const capk_font *f, int g, const xform *m, outline *o)
+{
+    glyph_outline(f, g, m, 0, o);
+}
+
 /* ------------------------------------------------------------------ filling */
 
 /* Signed area coverage (the font-rs method): each line adds, to the cells of each row it
@@ -460,6 +438,7 @@ static void fill_line(float *acc, int w, int h, seg l)
         float a = x < xnext ? x : xnext, b = x < xnext ? xnext : x;
         if (!(a >= 0)) a = 0;                          /* also catches NaN */
         if (!(b <= w)) b = (float)w;
+        if (!(b >= 0)) b = 0;
         if (!(a <= b)) a = b;
         float af = floorf(a), bc = ceilf(b);
         int ai = (int)af, bi = (int)bc;
@@ -485,6 +464,24 @@ static void fill_line(float *acc, int w, int h, seg l)
     }
 }
 
+/* The same for a line that may leave the box: what is left of it covers all of a row and what is
+   right of it nothing, so those parts go straight up and down its sides. */
+static void fill_inside(float *acc, int w, int h, seg l)
+{
+    const float side[2] = { 0, (float)w };
+    for (int i = 0; i < 2; i++) {
+        float x = side[i], out0 = i ? l.x0 - x : x - l.x0, out1 = i ? l.x1 - x : x - l.x1;
+        if (out0 > 0 && out1 > 0) { l.x0 = l.x1 = x; break; }
+        if (!(out0 > 0) && !(out1 > 0)) continue;
+        float y = l.y0 + (l.y1 - l.y0) * (x - l.x0) / (l.x1 - l.x0);
+        seg part = out0 > 0 ? (seg){ x, l.y0, x, y } : (seg){ x, y, x, l.y1 };
+        fill_line(acc, w, h, part);
+        if (out0 > 0) { l.x0 = x; l.y0 = y; }
+        else { l.x1 = x; l.y1 = y; }
+    }
+    fill_line(acc, w, h, l);
+}
+
 /* each pixel of the row m becomes the darkest of itself and those up to by pixels left of it,
    the last of them in part */
 static void thicken(uint8_t *m, int w, float by)
@@ -499,6 +496,41 @@ static void thicken(uint8_t *m, int w, float by)
         }
         m[x] = (uint8_t)v;
     }
+}
+
+int capk__font_bounds(const outline *o, float limit, int *left, int *top, int *right, int *bottom)
+{
+    if (o->n <= 0) return 0;
+    float x0 = o->s[0].x0, x1 = x0, y0 = o->s[0].y0, y1 = y0;
+    for (int i = 0; i < o->n; i++) {
+        seg s = o->s[i];
+        x0 = fminf(x0, fminf(s.x0, s.x1)); x1 = fmaxf(x1, fmaxf(s.x0, s.x1));
+        y0 = fminf(y0, fminf(s.y0, s.y1)); y1 = fmaxf(y1, fmaxf(s.y0, s.y1));
+    }
+    if (!(x0 > -limit && x1 < limit && y0 > -limit && y1 < limit)) return 0;
+    *left = (int)floorf(x0); *right = (int)ceilf(x1);
+    *top = (int)floorf(y0); *bottom = (int)ceilf(y1);
+    return 1;
+}
+
+uint8_t *capk__font_fill(const outline *o, int left, int top, int w, int h)
+{
+    float *acc = w > 0 && h > 0 ? calloc((size_t)(w + 2) * h, sizeof *acc) : NULL;
+    uint8_t *mask = acc ? malloc((size_t)w * h) : NULL;
+    for (int i = 0; mask && i < o->n; i++) {
+        seg s = o->s[i];
+        fill_inside(acc, w, h, (seg){ s.x0 - left, s.y0 - top, s.x1 - left, s.y1 - top });
+    }
+    for (int y = 0; mask && y < h; y++) {
+        float sum = 0, *row = acc + (size_t)y * (w + 2);
+        for (int x = 0; x < w; x++) {
+            sum += row[x];
+            float v = fabsf(sum);
+            mask[(size_t)y * w + x] = (uint8_t)(v >= 1 ? 255 : v * 255 + 0.5f);
+        }
+    }
+    free(acc);
+    return mask;
 }
 
 /* glyph g at px, from the cache or rasterized into it; NULL if out of memory */
@@ -518,39 +550,15 @@ static const glyph *get_glyph(capk_font *f, int g, int px)
     xform id = { 1, 0, f->slant ? SLANT : 0, 1, 0, 0 };
     glyph_outline(f, g, &id, 0, &o);
     float more = f->bold ? (float)px / THICKER : 0;    /* each pixel also covers this far right */
-    if (o.n > 0) {
-        float x0 = o.s[0].x0, x1 = x0, y0 = o.s[0].y0, y1 = y0;
-        for (int i = 0; i < o.n; i++) {
-            seg s = o.s[i];
-            x0 = fminf(x0, fminf(s.x0, s.x1)); x1 = fmaxf(x1, fmaxf(s.x0, s.x1));
-            y0 = fminf(y0, fminf(s.y0, s.y1)); y1 = fmaxf(y1, fmaxf(s.y0, s.y1));
-        }
-        float lim = 4.0f * px + 64;                    /* a glyph far past its em: not drawn */
-        if (x0 > -lim && x1 < lim && y0 > -lim && y1 < lim) {
-            int l = (int)floorf(x0), t = (int)floorf(y0);
-            int w = (int)ceilf(x1 + more) - l, hh = (int)ceilf(y1) - t;
-            float *acc = w > 0 && hh > 0 ? calloc((size_t)(w + 2) * hh, sizeof *acc) : NULL;
-            uint8_t *mask = acc ? malloc((size_t)w * hh) : NULL;
-            if (mask) {
-                for (int i = 0; i < o.n; i++) {
-                    seg s = o.s[i];
-                    fill_line(acc, w, hh, (seg){ s.x0 - l, s.y0 - t, s.x1 - l, s.y1 - t });
-                }
-                for (int y = 0; y < hh; y++) {
-                    float sum = 0, *row = acc + (size_t)y * (w + 2);
-                    for (int x = 0; x < w; x++) {
-                        sum += row[x];
-                        float v = fabsf(sum);
-                        mask[(size_t)y * w + x] = (uint8_t)(v >= 1 ? 255 : v * 255 + 0.5f);
-                    }
-                    if (f->bold) thicken(mask + (size_t)y * w, w, more);
-                }
-                gl.left = (int16_t)l; gl.top = (int16_t)t;
-                gl.w = (uint16_t)w; gl.h = (uint16_t)hh;
-                gl.mask = mask;
-                f->bytes += (size_t)w * hh;
-            }
-            free(acc);
+    int l, t, r, b;                                    /* a glyph far past its em is not drawn */
+    if (capk__font_bounds(&o, 4.0f * px + 64, &l, &t, &r, &b)) {
+        int w = r + (int)ceilf(more) - l, hh = b - t;
+        gl.mask = capk__font_fill(&o, l, t, w, hh);
+        if (gl.mask) {
+            for (int y = 0; f->bold && y < hh; y++) thicken(gl.mask + (size_t)y * w, w, more);
+            gl.left = (int16_t)l; gl.top = (int16_t)t;
+            gl.w = (uint16_t)w; gl.h = (uint16_t)hh;
+            f->bytes += (size_t)w * hh;
         }
     }
     free(o.s);
@@ -584,12 +592,59 @@ int capk_font_line(capk_font *f, int px)
     return units(f, f->ascender, px) + units(f, -f->descender, px) + units(f, gap, px);
 }
 
+static int blank(unsigned cp) { return cp < 0x20 || cp == 0x7f || capk__unseen(cp); }       /* it draws nothing */
+
+/* the code point alone, in the font f itself */
+static int glyph_step(const capk_font *f, int px, unsigned cp)
+{
+    if (blank(cp)) return 0;
+    if (!f) return 6 * 64 * old_scale(px);
+    return (int)(((int64_t)capk__font_units(f, capk__font_glyph(f, cp)) * px * 64 + f->upem / 2) / f->upem);
+}
+
+/* The character at *s, its bytes ending by e, drawn if c with the pen at x, base; *s moves past
+   it. Returns how far it moves the pen, in 1/64 pixel. */
+static int step(capk_canvas *c, capk_font *f, int x, int base, int px, uint32_t color,
+                const char **s, const char *e)
+{
+    const unsigned char *u = (const unsigned char *)*s;
+    const char *end = *s + 1;                          /* ASCII alone needs no looking around */
+    if (u[0] >= 0x80 || (e > end && u[1] >= 0x80)) {
+        end = *s + capk_char_next(*s, 0);
+        if (end > e) end = e;
+        int adv = capk__emoji(c, f, x, base, px, color, *s, (size_t)(end - *s));
+        if (adv >= 0) { *s = end; return adv; }
+    }
+    int pen = 0, old = old_scale(px);
+    while (*s < end) {                                 /* a letter, and any marks over it */
+        unsigned cp = capk_utf8_next(s);
+        int adv = glyph_step(f, px, cp), at = x + ((pen + 32) >> 6);
+        if (c && adv && !f) {
+            char one[5] = { 0 };
+            capk_utf8_put(one, cp);
+            capk__text(c, at, base - 7 * old, old, color, one);
+        } else if (c && f && !blank(cp)) {
+            const glyph *gl = get_glyph(f, capk__font_glyph(f, cp), px);
+            if (gl && gl->mask)
+                capk__alpha_draw(c, gl->mask, gl->w, gl->h, at + gl->left, base + gl->top, color);
+        }
+        pen += adv;
+    }
+    return pen;
+}
+
+int capk_font_step(const capk_font *f, int px, const char **s, const char *end)
+{
+    if (f) px = clamp_px(px);
+    /* nothing is drawn, so nothing of the font changes */
+    return *s < end ? step(NULL, (capk_font *)(uintptr_t)f, 0, 0, px, 0, s, end) : 0;
+}
+
 int capk_font_advance(const capk_font *f, int px, unsigned cp)
 {
-    if (cp < 0x20 || cp == 0x7f) return 0;             /* controls draw nothing */
-    if (!f) return 6 * 64 * old_scale(px);
-    px = clamp_px(px);
-    return (int)(((int64_t)advance(f, glyph_index(f, cp)) * px * 64 + f->upem / 2) / f->upem);
+    char one[5] = { 0 };
+    const char *s = one;
+    return cp ? capk_font_step(f, px, &s, one + capk_utf8_put(one, cp)) : 0;
 }
 
 /* the bytes from s to e (e NULL: to the end) at x, y; the advance in pixels */
@@ -597,22 +652,10 @@ static int run(capk_canvas *c, capk_font *f, int x, int y, int px, uint32_t colo
                const char *s, const char *e)
 {
     if (f && !(px = clamp_px(px))) return 0;
-    int base = y + capk_font_ascent(f, px), old = old_scale(px);
+    int base = y + capk_font_ascent(f, px);
     int64_t pen = 0;                                   /* in 1/64 pixel */
-    while (*s && (!e || s < e)) {
-        unsigned cp = capk_utf8_next(&s);
-        int adv = capk_font_advance(f, px, cp), at = x + (int)((pen + 32) >> 6);
-        if (c && adv && !f) {
-            char one[5] = { 0 };
-            capk_utf8_put(one, cp);
-            capk__text(c, at, base - 7 * old, old, color, one);
-        } else if (c && f && cp >= 0x20 && cp != 0x7f) {
-            const glyph *gl = get_glyph(f, glyph_index(f, cp), px);
-            if (gl && gl->mask)
-                capk__alpha_draw(c, gl->mask, gl->w, gl->h, at + gl->left, base + gl->top, color);
-        }
-        pen += adv;
-    }
+    if (!e) e = s + strlen(s);
+    while (s < e) pen += step(c, f, x + (int)((pen + 32) >> 6), base, px, color, &s, e);
     return (int)((pen + 32) >> 6);
 }
 
@@ -641,8 +684,9 @@ int capk_font_cut(capk_canvas *c, capk_font *f, int x, int y, int w, int px, uin
     int dots = capk_font_width(f, px, "...");
     const char *end = s, *fits = s;                    /* fits: so much does, with the dots */
     if (capk__access && c) tell(c, (capk_box){ x, y, w, capk_font_line(f, px) }, s, strchr(s, '\n'));
-    for (int64_t pen = 0; *end && *end != '\n'; ) {
-        pen += capk_font_advance(f, px, capk_utf8_next(&end));
+    const char *all = s + strcspn(s, "\n");
+    for (int64_t pen = 0; end < all; ) {
+        pen += capk_font_step(f, px, &end, all);
         int so_far = (int)((pen + 32) >> 6);
         if (so_far > w) {
             int k = run(c, f, x, y, px, color, s, fits);
@@ -659,11 +703,11 @@ int capk_font_break(capk_font *f, int px, int w, const char *s, int from, int en
     int64_t pen = 0;
     for (int at = from; at < end; ) {
         const char *p = s + at;
-        unsigned cp = capk_utf8_next(&p);
+        int space = *p == ' ';
+        pen += capk_font_step(f, px, &p, s + end);
         int next = (int)(p - s);
-        pen += capk_font_advance(f, px, cp);
-        if (cp != ' ' && (pen + 32) >> 6 > w) return fit > from ? fit : at > from ? at : next;
-        if (cp == ' ') fit = next;
+        if (!space && (pen + 32) >> 6 > w) return fit > from ? fit : at > from ? at : next;
+        if (space) fit = next;
         at = next;
     }
     return end;
@@ -695,8 +739,8 @@ const char *capk_font_wrap(capk_canvas *c, capk_font *f, capk_box b, int px, uin
             continue;
         }
         while (s < e && FITS_LINE) {         /* a word wider than the box breaks anywhere */
-            const char *q = s;
-            capk_utf8_next(&q);
+            const char *q = s + capk_char_next(s, 0);
+            if (q > e) q = e;
             int cw = run(NULL, f, 0, 0, px, 0, s, q);
             if (x > b.x && x + cw > right) { NEWLINE; continue; }
             x += run(c, f, x, y, px, color, s, q);

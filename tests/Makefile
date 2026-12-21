@@ -3,6 +3,8 @@
 #
 #   kat       known-answer tests for the SHA-256 / RSA code (checkapk -k)
 #   gfx       runtime/gfx.c on the host under ASan + UBSan
+#   emoji     runtime/emoji.c under ASan + UBSan, on color fonts made here, whole and damaged; and where the
+#             host has Noto Color Emoji, a page of it, left in tests/build/emoji/page.png
 #   edit      runtime/edit.c on the host under ASan + UBSan: touches, keys and the menu
 #   access    runtime/access.c under ASan + UBSan: what a screen reader finds of what was drawn
 #   net       runtime/net.c on the host against a server on 127.0.0.1
@@ -65,7 +67,7 @@ CHECK := $(B)/checkapk
 HAVE_CLANG := $(shell command -v clang)
 HAVE_GCC   := $(shell command -v gcc)
 
-check: kat gfx font edit access files net share decode mp4 music video scan png tuner compass track noise recorder term blue weather maze epub read platform runtime $(APPS:%=app-%) tamper keygen
+check: kat gfx font emoji edit access files net share decode mp4 music video scan png tuner compass track noise recorder term blue weather maze epub read platform runtime $(APPS:%=app-%) tamper keygen
 	@echo "all tests passed"
 
 keygen: $(CHECK) | shared
@@ -82,6 +84,7 @@ include $(TOP)/mk/toolchain.mk
 HOSTTEST := $(HOSTCC) -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -I$(TOP)/runtime \
             -idirafter $(PLATFORM)/include
 ASAN     := -fsanitize=address,undefined -fno-sanitize-recover=all
+FONT_C   := $(TOP)/runtime/font.c $(TOP)/runtime/emoji.c picture.c     # which needs -lz -lm
 
 # the toolchain app.mk picks by default, and the other one if it is installed too
 DEFAULT_TC := $(if $(HAVE_CLANG),clang,gcc)
@@ -115,13 +118,20 @@ $(B)/gfx_test: gfx_test.c check.h $(TOP)/runtime/gfx.c $(TOP)/runtime/ui.c $(TOP
 gfx: $(B)/gfx_test
 	@$<
 
-$(B)/font_test: font_test.c check.h $(TOP)/runtime/font.c $(TOP)/runtime/gfx.c $(TOP)/runtime/capk.h | $(B)
-	$(HOSTTEST) $(ASAN) -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -o $@ $(filter %.c,$^) -lm
+$(B)/font_test: font_test.c check.h $(FONT_C) $(TOP)/runtime/gfx.c $(TOP)/runtime/capk.h | $(B)
+	$(HOSTTEST) $(ASAN) -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -o $@ $(filter %.c,$^) -lz -lm
 font: $(B)/font_test
 	@$<
 
-$(B)/edit_test: edit_test.c check.h $(addprefix $(TOP)/runtime/,edit.c ui.c font.c gfx.c capk.h) | $(B)
-	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -o $@ $(filter %.c,$^) -lm
+$(B)/emoji_test: emoji_test.c check.h $(FONT_C) $(TOP)/runtime/font.h $(TOP)/runtime/gfx.c $(TOP)/runtime/capk.h $(TOP)/tools/png.c | $(B)
+	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -I$(TOP)/tools -o $@ $(filter-out %/emoji.c,$(filter %.c,$^)) -lz -lm
+emoji: $(B)/emoji_test
+	@rm -rf $(B)/emoji && mkdir -p $(B)/emoji && $< $(B)/emoji
+	@$(if $(wildcard $(EMOJI)),$< $(B)/emoji $(EMOJI) >/dev/null,echo "skip a page of emoji: no $(EMOJI)")
+EMOJI ?= /usr/share/fonts/noto/NotoColorEmoji.ttf
+
+$(B)/edit_test: edit_test.c check.h $(addprefix $(TOP)/runtime/,edit.c ui.c gfx.c capk.h) $(FONT_C) | $(B)
+	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -o $@ $(filter %.c,$^) -lz -lm
 edit: $(B)/edit_test
 	@$<
 
@@ -139,8 +149,8 @@ HAVE_FACES := $(filter $(words $(FACES)),$(words $(wildcard $(FACES))))
 READ  := $(TOP)/apps/read
 READTEST := $(HOSTTEST) -D_GNU_SOURCE -I$(READ)
 READ_DEPS  := books.h $(wildcard $(READ)/*.[ch]) $(wildcard $(TOP)/runtime/*.[ch]) $(TOP)/tools/png.c $(TOP)/tools/png.h
-EPUB_SRCS  := $(addprefix $(READ)/,layout.c epub.c html.c zip.c) $(addprefix $(TOP)/runtime/,font.c gfx.c) $(TOP)/tools/png.c
-READ_SRCS  := $(EPUB_SRCS) $(addprefix $(READ)/,library.c pdfview.c paragraphs.c epubview.c) $(addprefix $(TOP)/runtime/,pdf.c access.c ui.c edit.c loop.c walk.c)
+EPUB_SRCS  := $(addprefix $(READ)/,layout.c epub.c html.c zip.c) $(addprefix $(TOP)/runtime/,gfx.c) $(FONT_C) $(TOP)/tools/png.c
+READ_SRCS  := $(filter-out picture.c,$(EPUB_SRCS)) $(addprefix $(READ)/,library.c pdfview.c paragraphs.c epubview.c) $(addprefix $(TOP)/runtime/,pdf.c access.c ui.c edit.c loop.c walk.c)
 
 $(B)/epub_test: epub_test.c check.h $(READ_DEPS) | $(B)
 	$(READTEST) $(ASAN) -o $@ $< $(EPUB_SRCS) -lz -lm -lpthread
@@ -234,30 +244,30 @@ tuner: $(B)/tuner_test
 
 # the compass: its main.c with the sensors faked, and its screens in build/compass/*.png
 COMPASS := $(TOP)/apps/compass
-$(B)/compass_test: compass_test.c check.h phone.h $(wildcard $(COMPASS)/*.[ch]) $(addprefix $(TOP)/runtime/,gfx.c ui.c font.c capk.h) \
+$(B)/compass_test: compass_test.c check.h phone.h $(wildcard $(COMPASS)/*.[ch]) $(addprefix $(TOP)/runtime/,gfx.c ui.c capk.h) $(FONT_C) \
                    $(TOP)/tools/png.c $(TOP)/tools/png.h | $(B)
 	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -o $@ $< $(addprefix $(COMPASS)/,sense.c shapes.c) \
-	    $(addprefix $(TOP)/runtime/,gfx.c ui.c font.c) $(TOP)/tools/png.c -lm
+	    $(addprefix $(TOP)/runtime/,gfx.c ui.c) $(FONT_C) $(TOP)/tools/png.c -lz -lm
 compass: $(B)/compass_test
 	@rm -rf $(B)/compass && mkdir -p $(B)/compass
 	@$< $(B)/compass $(FONTS)/DejaVuSans.ttf $(FONTS)/DejaVuSans-Bold.ttf
 
 # the track recorder: its main.c with the GPS faked, and its screens in build/track/*.png
 TRACK := $(TOP)/apps/track
-TRACK_C := $(TRACK)/track.c $(COMPASS)/shapes.c $(addprefix $(TOP)/runtime/,gfx.c ui.c font.c scroll.c) $(TOP)/tools/png.c
+TRACK_C := $(TRACK)/track.c $(COMPASS)/shapes.c $(addprefix $(TOP)/runtime/,gfx.c ui.c scroll.c) $(FONT_C) $(TOP)/tools/png.c
 $(B)/track_test: track_test.c check.h phone.h $(wildcard $(TRACK)/*.[ch]) $(TRACK_C) $(TOP)/runtime/capk.h $(TOP)/tools/png.h | $(B)
-	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -o $@ $< $(TRACK_C) -lm
+	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -o $@ $< $(TRACK_C) -lz -lm
 track: $(B)/track_test
 	@rm -rf $(B)/track && mkdir -p $(B)/track
 	@$< $(B)/track $(FONTS)/DejaVuSans.ttf $(FONTS)/DejaVuSans-Bold.ttf
 
 # the recorder: its main.c, its threads and the M4A files, with the encoder faked, and its screens in build/recorder/*.png
 RECORDER := $(TOP)/apps/recorder
-RECORDER_C := $(RECORDER)/sound.c $(addprefix $(TOP)/runtime/,mp4.c gfx.c ui.c font.c scroll.c) $(TOP)/tools/png.c
+RECORDER_C := $(RECORDER)/sound.c $(addprefix $(TOP)/runtime/,mp4.c gfx.c ui.c scroll.c) $(FONT_C) $(TOP)/tools/png.c
 $(B)/recorder_test: recorder_test.c check.h phone.h $(wildcard $(RECORDER)/*.[ch]) $(RECORDER_C) $(TOP)/runtime/capk.h $(TOP)/tools/png.h | $(B)
-	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -D_LARGEFILE64_SOURCE -I$(TOP)/runtime -o $@ $< $(RECORDER_C) -lm -lpthread
+	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -D_LARGEFILE64_SOURCE -I$(TOP)/runtime -o $@ $< $(RECORDER_C) -lz -lm -lpthread
 $(B)/recorder_tsan: $(B)/recorder_test
-	$(HOSTTEST) -D_GNU_SOURCE -D_LARGEFILE64_SOURCE -I$(TOP)/runtime -fsanitize=thread -o $@ recorder_test.c $(RECORDER_C) -lm -lpthread
+	$(HOSTTEST) -D_GNU_SOURCE -D_LARGEFILE64_SOURCE -I$(TOP)/runtime -fsanitize=thread -o $@ recorder_test.c $(RECORDER_C) -lz -lm -lpthread
 recorder: $(B)/recorder_test $(B)/recorder_tsan
 	@rm -rf $(B)/recorder $(B)/recorder-tsan && mkdir -p $(B)/recorder $(B)/recorder-tsan
 	@$< $(B)/recorder $(FONTS)/DejaVuSans.ttf $(FONTS)/DejaVuSans-Bold.ttf
@@ -265,9 +275,9 @@ recorder: $(B)/recorder_test $(B)/recorder_tsan
 
 # the noise machine: its sounds measured, its main.c through whole nights, and its screens in build/noise/*.png
 NOISE := $(TOP)/apps/noise
-NOISE_C := $(NOISE)/sounds.c $(TOP)/apps/music/controls.c $(addprefix $(TOP)/runtime/,gfx.c ui.c font.c) $(TOP)/tools/png.c
+NOISE_C := $(NOISE)/sounds.c $(TOP)/apps/music/controls.c $(addprefix $(TOP)/runtime/,gfx.c ui.c) $(FONT_C) $(TOP)/tools/png.c
 $(B)/noise_test: noise_test.c check.h phone.h $(wildcard $(NOISE)/*.[ch]) $(NOISE_C) $(TOP)/runtime/capk.h $(TOP)/tools/png.h | $(B)
-	$(HOSTTEST) $(ASAN) -O2 -D_GNU_SOURCE -o $@ $< $(NOISE_C) -lm
+	$(HOSTTEST) $(ASAN) -O2 -D_GNU_SOURCE -o $@ $< $(NOISE_C) -lz -lm
 noise: $(B)/noise_test
 	@rm -rf $(B)/noise && mkdir -p $(B)/noise
 	@$< $(B)/noise $(FONTS)/DejaVuSans.ttf $(FONTS)/DejaVuSans-Bold.ttf
@@ -275,9 +285,9 @@ noise: $(B)/noise_test
 # the Bluetooth app: what it makes of advertisements and values, whole and damaged, and its main.c with
 # Bluetooth faked, and its screens in build/blue/*.png
 BLUE   := $(TOP)/apps/blue
-BLUE_C := $(BLUE)/ble.c $(BLUE)/names.c $(addprefix $(TOP)/runtime/,gfx.c ui.c font.c scroll.c) $(TOP)/tools/png.c
+BLUE_C := $(BLUE)/ble.c $(BLUE)/names.c $(addprefix $(TOP)/runtime/,gfx.c ui.c scroll.c) $(FONT_C) $(TOP)/tools/png.c
 $(B)/blue_test: blue_test.c check.h phone.h $(wildcard $(BLUE)/*.[ch]) $(BLUE_C) $(TOP)/runtime/capk.h $(TOP)/tools/png.h | $(B)
-	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -o $@ $< $(BLUE_C) -lm
+	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -o $@ $< $(BLUE_C) -lz -lm
 blue: $(B)/blue_test
 	@rm -rf $(B)/blue && mkdir -p $(B)/blue
 	@$< $(B)/blue $(FONTS)/DejaVuSans.ttf $(FONTS)/DejaVuSans-Bold.ttf
@@ -286,27 +296,27 @@ blue: $(B)/blue_test
 # faked, and its screens in build/weather/*.png
 WEATHER   := $(TOP)/apps/weather
 WEATHER_C := $(addprefix $(WEATHER)/,forecast.c json.c sky.c) $(COMPASS)/shapes.c \
-             $(addprefix $(TOP)/runtime/,gfx.c ui.c font.c scroll.c) $(TOP)/tools/png.c
+             $(addprefix $(TOP)/runtime/,gfx.c ui.c scroll.c) $(FONT_C) $(TOP)/tools/png.c
 $(B)/weather_test: weather_test.c check.h phone.h $(wildcard $(WEATHER)/*.[ch]) $(WEATHER_C) $(TOP)/runtime/capk.h $(TOP)/tools/png.h | $(B)
-	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -o $@ $< $(WEATHER_C) -lm
+	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -o $@ $< $(WEATHER_C) -lz -lm
 weather: $(B)/weather_test
 	@rm -rf $(B)/weather && mkdir -p $(B)/weather
 	@$< $(B)/weather $(FONTS)/DejaVuSans.ttf $(FONTS)/DejaVuSans-Bold.ttf
 
 # the terminal: what it makes of bytes, whole and damaged, and its main.c with a real shell, and its screens in build/term/*.png
 TERMINAL := $(TOP)/apps/term
-TERMINAL_C := $(TERMINAL)/vt.c $(TERMINAL)/shell.c $(TERMINAL)/glyphs.c $(addprefix $(TOP)/runtime/,gfx.c ui.c font.c scroll.c edit.c) $(TOP)/tools/png.c
+TERMINAL_C := $(TERMINAL)/vt.c $(TERMINAL)/shell.c $(TERMINAL)/glyphs.c $(addprefix $(TOP)/runtime/,gfx.c ui.c scroll.c edit.c) $(FONT_C) $(TOP)/tools/png.c
 $(B)/term_test: term_test.c check.h phone.h $(wildcard $(TERMINAL)/*.[ch]) $(TERMINAL_C) $(TOP)/runtime/capk.h $(TOP)/tools/png.h | $(B)
-	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE '-DSHELL="/bin/sh"' -o $@ $< $(TERMINAL_C) -lm -lpthread
+	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE '-DSHELL="/bin/sh"' -o $@ $< $(TERMINAL_C) -lz -lm -lpthread
 term: $(B)/term_test
 	@rm -rf $(B)/term && mkdir -p $(B)/term
 	@$< $(B)/term $(FONTS)/DejaVuSansMono.ttf $(FONTS)/DejaVuSansMono-Bold.ttf
 
 # the marble maze: its levels, marble and sounds, its main.c, and what that lays over the scene in build/maze/*.png
 MAZE := $(TOP)/apps/maze
-MAZE_C := $(MAZE)/world.c $(MAZE)/sounds.c $(addprefix $(TOP)/runtime/,gfx.c ui.c font.c) $(TOP)/tools/png.c
+MAZE_C := $(MAZE)/world.c $(MAZE)/sounds.c $(addprefix $(TOP)/runtime/,gfx.c ui.c) $(FONT_C) $(TOP)/tools/png.c
 $(B)/maze_test: maze_test.c check.h phone.h $(wildcard $(MAZE)/*.[ch]) $(MAZE_C) $(TOP)/runtime/capk.h $(TOP)/tools/png.h | $(B)
-	$(HOSTTEST) $(ASAN) -O2 -D_GNU_SOURCE -o $@ $< $(MAZE_C) -lm
+	$(HOSTTEST) $(ASAN) -O2 -D_GNU_SOURCE -o $@ $< $(MAZE_C) -lz -lm
 maze: $(B)/maze_test
 	@rm -rf $(B)/maze && mkdir -p $(B)/maze
 	@$< $(B)/maze $(FONTS)/DejaVuSans.ttf $(FONTS)/DejaVuSans-Bold.ttf
@@ -398,4 +408,4 @@ tamper: app-hello
 clean:
 	rm -rf $(B)
 
-.PHONY: check shared runtime kat gfx font edit access files net share decode music music-asan music-tsan video scan png tuner track noise term blue weather maze epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean
+.PHONY: check shared runtime kat gfx font emoji edit access files net share decode music music-asan music-tsan video scan png tuner track noise term blue weather maze epub read read-asan read-tsan platform platform-tc platform-abi khronos device-syms device tamper keygen clean

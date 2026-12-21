@@ -316,6 +316,40 @@ static void test_scroll(void)
             }
 }
 
+/* what is one character to a person is one to the cursor: a thumb with a skin tone (8 bytes), an e
+   and its accent (3). Without an emoji font here, the thumb and the tone are a box each. */
+static void test_characters(void)
+{
+#define THUMB "\U0001F44D\U0001F3FD"
+    begin("a" THUMB "e\u0301b", NULL);
+    int stops[] = { 1, 9, 12, 13 };
+    ed.cur = ed.sel = 0;
+    for (int i = 0; i < 4; i++) { key(AKEYCODE_DPAD_RIGHT, 0); CHECK(is(stops[i], stops[i]), "right: " STATE); }
+    for (int i = 2; i >= 0; i--) { key(AKEYCODE_DPAD_LEFT, 0); CHECK(is(stops[i], stops[i]), "left: " STATE); }
+    key(AKEYCODE_FORWARD_DEL, 0);
+    CHECK(!strcmp(text, "ae\u0301b") && is(1, 1), "deleted whole: " STATE);
+    begin("a" THUMB "e\u0301b", NULL);
+    ed.cur = ed.sel = 12;
+    key(AKEYCODE_DEL, 0);
+    key(AKEYCODE_DEL, 0);
+    CHECK(!strcmp(text, "ab") && is(1, 1), "backspace, twice: " STATE);
+    begin("see" THUMB THUMB "it", NULL);
+    long_press(4, 0);
+    CHECK(is(3, 11), "a long press takes one of them: " STATE);
+    long_press(5, 0);
+    CHECK(is(11, 19), "and the next: " STATE);
+    long_press(2, 0);
+    CHECK(is(0, 3), "and the word by them: " STATE);
+    begin("a" THUMB "b", NULL);
+    for (int x = 0; x < 6; x++) {                       /* a tap never lands inside it */
+        down(cx(x), cy(0)); up(cx(x), cy(0));
+        CHECK(ed.cur == 0 || ed.cur == 1 || ed.cur == 9 || ed.cur == 10, "a tap: " STATE);
+    }
+    ed.cur = ed.sel = 5;                                /* as a keyboard that counts code points could put it */
+    capk__edit_typed(&app, &ed, 5, 5, "x", 6, 6);
+    CHECK(!strcmp(text, "a\U0001F44Dx\U0001F3FD" "b") && is(6, 6), "typed in the middle of it: " STATE);
+}
+
 int main(void)
 {
     app.width = 600; app.height = 800; app.dpi = 160;
@@ -323,6 +357,7 @@ int main(void)
     test_menu();
     test_keys();
     test_typed();
+    test_characters();
     test_marks();
     test_scroll();
     free(ed.rows);

@@ -284,13 +284,8 @@ static void text_cut(capk_canvas *c, int px, int x, int y, int w, uint32_t color
 }
 static int line_h(int px) { return capk_font_line(font, px); }
 
-static int next_char(const char *s, int at)
-{
-    const char *p = s + at;
-    capk_utf8_next(&p);
-    return (int)(p - s);
-}
-static int prev_char(const char *s, int at) { return (int)capk_utf8_start(s, (size_t)at - 1); }
+static int next_char(const char *s, int at) { return (int)capk_char_next(s, (size_t)at); }
+static int prev_char(const char *s, int at) { return (int)capk_char_start(s, (size_t)at - 1); }
 
 /* The open note's lines as they show, wrapped at spaces: capk_edit's rows, and here of each the
    mark of the line it is in, and whether it is the first of that */
@@ -642,7 +637,7 @@ static int summary(const note *n, char *title, char *under, size_t size)
         int m = mark_at(n, i), from = i + (m ? MARK : 0), end = line_end(n, i);
         if (end > from) {
             int k = end - from < (int)sizeof next - 1 ? end - from : (int)sizeof next - 1;
-            k = (int)capk_utf8_start(n->text + from, (size_t)k);
+            k = (int)capk_char_start(n->text + from, (size_t)k);
             if (!i) named = snprintf(title, size, "%.*s", k, n->text) > 0;
             else if (!open && (m == 1 || !*next)) {
                 snprintf(next, sizeof next, "%.*s", k, n->text + from);
@@ -882,7 +877,7 @@ static void draw_widget(capk_app *a, capk_canvas *c)
         if (k) {
             draw_box(c, p, m, y + (row - side) / 2, side, thin, k == 2);
             char label[64];
-            int said = end - from < 40 ? end - from : (int)capk_utf8_start(s, 40);
+            int said = end - from < 40 ? end - from : (int)capk_char_start(s, 40);
             snprintf(label, sizeof label, "%s %.*s", k == 2 ? "Untick" : "Tick", said, s);
             capk_box b = { 0, y, m + indent(a), row };
             if (i <= 0xffff) capk_widget_tap(b, todo_name(n, i), label);

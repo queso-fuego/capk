@@ -2573,6 +2573,14 @@ static void test_fonts(void)
     box text = { 0, plus.y + plus.h + dp(&s, 40), s.w, dp(&s, 160) };
     shot a = take();
     CHECK(colors(&a, text) > 20, "the text has %d colors: not anti-aliased", colors(&a, text));
+    box all = { 0, text.y, s.w, dp(&s, 260) };          /* the last line of the sample is emoji: yellow faces */
+    int yellow = 0;
+    for (int y = all.y; y < all.y + all.h; y++)
+        for (int x = 0; x < all.w; x++) {
+            uint32_t v = at(&a, x, y);
+            yellow += (v >> 16) > 230 && (v >> 8 & 255) > 150 && (v & 255) < 110;
+        }
+    CHECK(wait_log("font: emoji are /", 1000) && yellow > 200, "%d pixels of the emoji are yellow", yellow);
     static const char *const fam[3][2] = { { "SERIF", "serif" }, { "MONO", "monospace" },
                                            { "SANS", "sans-serif" } };
     for (int i = 0; i < 3; i++) {

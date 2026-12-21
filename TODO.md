@@ -4,12 +4,15 @@ Ideas for capk, roughly in order of usefulness. Each new feature should get a sm
 
 ## Next
 - [ ] **NFC**: reads and writes tags. As Bluetooth LE, but much smaller; needs the phone and some tags.
-- [ ] **More text**: color emoji (notes would gain most), shaping (Arabic, Indic), CFF outlines (CJK)
+- [ ] **More text**: shaping (Arabic, Indic), CFF outlines (CJK)
 
 Perhaps, for fun: a live wallpaper, an on-screen keyboard. Not planned: Vulkan (GLES 3 is enough for
 these apps), and more games or sensor apps, which would mostly repeat what is there.
 
 ## Features
+- [x] **Color emoji** in all TrueType text (notes, read, term and the rest), from the phone's own font:
+      `runtime/emoji.c`, with sequences as one picture (skin tones, families, flags), which the cursor and
+      backspace take as one character. Not done: emoji in the 5x7 font's texts, labels and buttons.
 - [x] **PDFs read out**: a screen reader finds a PDF's paragraphs in `read`, column by column (Android 15 and
       later): `capk_pdf_read`, and `apps/read/paragraphs.c`. Not done: headings, tables and links as such,
       which PdfRenderer does not tell of; text in a scan.
@@ -91,7 +94,7 @@ these apps), and more games or sensor apps, which would mostly repeat what is th
       reads TrueType outlines itself and fills them anti-aliased, from the phone's fonts
       (libandroid's font matcher) or the app's own. `apps/fonts` shows it.
       Could come later: kerning (GPOS), a variable font's other weights (gvar), CFF outlines
-      (CJK), shaping (Arabic, Indic) and color emoji.
+      (CJK) and shaping (Arabic, Indic).
 - [x] **Image decoding** with `AImageDecoder` (API 30): `capk_image_decode` from bytes (an
       asset, a file or an http body) into a canvas, and `capk_image_draw`, scaled (bilinear)
       and blended. `apps/view` shows four samples; fetch shows image responses.
@@ -173,7 +176,7 @@ these apps), and more games or sensor apps, which would mostly repeat what is th
 - [x] **notes**: notes and todo lists in plain text, with boxes to tick, a cursor placed by a
       tap, undo for a deleted note, all in one file saved as it is typed.
       Done since: a home screen widget with the note edited last, whose todos can be ticked there.
-      Not done: a search, a widget for a chosen note, emoji (the TrueType font has no color glyphs)
+      Not done: a search, a widget for a chosen note
 - [x] **read**: a reader for PDF (Android's PdfRenderer) and EPUB (zip, XHTML, CSS and page layout
       in C), with a library, contents, bookmarks, search, and "Open with".
       Not done: a PDF's outline and passwords, selecting a book's text, covers, an EPUB's own fonts, SVG

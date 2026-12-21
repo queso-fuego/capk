@@ -49,8 +49,8 @@ away from the middle of the screen tilts the board.
 
 ![tilt](docs/tilt.png)
 
-`apps/pad` is a scratch pad for text: tap it to type on the on-screen keyboard (accents and
-emoji arrive too, though the 5x7 font shows them as hollow boxes), copy and paste, open the
+`apps/pad` is a scratch pad for text: tap it to type on the on-screen keyboard (emoji are
+drawn in color; accents arrive too, though the 5x7 font shows them as hollow boxes), copy and paste, open the
 text as a web address, or buzz. Each of those is a Java API, called from C through JNI.
 
 ![pad](docs/pad.png)
@@ -551,6 +551,10 @@ it, and delete the two overlay files.
   font the test writes itself: the area each glyph covers (squares, a hole, circles of curves,
   composites), both cmap formats, metrics and wrapping; then the font cut short at every length
   and changed at random, which must be refused or drawn without a bad read
+- `tests/emoji_test.c` runs `runtime/emoji.c` on the host under ASan/UBSan: what is one character,
+  then color fonts the test writes itself, with each kind of paint, a PNG, ligatures and a skin
+  tone, whole and damaged. If the host has Noto Color Emoji, a page of it is left in
+  `tests/build/emoji/page.png`
 - `tests/net_test.c` runs `runtime/net.c` on the host against a server in the test, on
   127.0.0.1: headers, bodies with 0 bytes, 1 MiB in pieces, bad addresses, failures; and
   https through a fake TLS layer, including a connection cut instead of closed (the end only
@@ -702,11 +706,20 @@ What the runtime offers, and an app that shows each:
     included.
   - `capk_font_system_style(family, bold, italic)` opens the family's bold or italic file, or
     thickens and slants the outlines where the phone has only one variable font.
-    `capk_font_advance` is a character's width in 1/64 pixel, for laying out lines yourself, on
-    any thread.
+    `capk_font_step` is a character's width in 1/64 pixel, for laying out lines yourself, on any
+    thread.
   - Not done: hinting, kerning, the other weights of a variable font (its default instance
-    draws), CFF outlines (so no CJK, whose system fonts are CFF), shaping (Arabic, the Indic
-    scripts) and color emoji. A character the font lacks draws its `.notdef` glyph.
+    draws), CFF outlines (so no CJK, whose system fonts are CFF) and shaping (Arabic, the Indic
+    scripts). A character the font lacks draws its `.notdef` glyph.
+  - **Emoji** (`runtime/emoji.c`) draw in color in any of these texts, with nothing for the app to
+    do. They come from the phone's own emoji font, whichever the font matcher names: Android can
+    have got a newer one than it came with. The font's ligatures make one picture of a sequence,
+    such as a skin tone, a family or a flag. The picture is either a tree of shapes filled with
+    colors and gradients (COLR version 1), or a PNG (sbix, CBDT); each is made once for each size.
+    Drawn from the Pixel's COLR font at 64 pixels, its 3870 emoji look as Chromium draws them.
+  - `capk_char_next` and `capk_char_start` go through a text by what a person sees as one character:
+    an emoji of seven code points, or a letter and its accents. The cursor, backspace, a long press
+    and the end of a line all do.
   - `apps/fonts` shows it.
 - **Threads and timers** (`runtime/loop.c`): `capk_thread(work, done, data)` runs `work` on a
   thread of its own, then `done` on the main thread, where drawing and input are, so nothing needs

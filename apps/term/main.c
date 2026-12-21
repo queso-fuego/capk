@@ -433,16 +433,15 @@ static void draw_char(const capk_app *a, capk_canvas *c, capk_box b, const vt_ce
             int size = capk_dp(a, kept.dp), y = b.y, x = b.x;
             capk_font *f = styled[(cell->ch & VT_BOLD ? 1 : 0) | (cell->ch & VT_ITALIC ? 2 : 0)];
             if (!f) f = mono;
-            if (cp > 126 && !capk_font_has(f, cp))      /* from another font, in the middle, and no wider than it may be */
-                for (int i = 0; i < 2; i++)
-                    if (capk_font_has(others[i], cp)) {
-                        int w = capk_font_width(others[i], size, s), own = size;
-                        f = others[i];
-                        if (w > b.w) { size = size * b.w / w; w = b.w; }
-                        y += capk_font_ascent(mono, own) - capk_font_ascent(f, size);
-                        x += (b.w - w) / 2;
-                        break;
-                    }
+            if (cp > 126 && !capk_font_has(f, cp)) {    /* from another font, in the middle, and no wider than it may be */
+                int i = 0, own = size;
+                while (i < 2 && !capk_font_has(others[i], cp)) i++;
+                if (i < 2) f = others[i];               /* else it is an emoji, or no font has it */
+                int w = capk_font_width(f, size, s);
+                if (w > b.w) { size = size * b.w / w; w = b.w; }
+                y += capk_font_ascent(mono, own) - capk_font_ascent(f, size);
+                x += (b.w - w) / 2;
+            }
             capk_font_text(c, f, x, y, size, px(l.ink), s);
         }
     }

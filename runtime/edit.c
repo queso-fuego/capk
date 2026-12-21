@@ -16,15 +16,10 @@ static int high(const capk_edit *e) { return e->cur > e->sel ? e->cur : e->sel; 
 
 /* ------------------------------------------------------------------ places in the text */
 
-static int next_char(const capk_edit *e, int at)
-{
-    const char *p = e->text + at;
-    if (*p) capk_utf8_next(&p);
-    return (int)(p - e->text);
-}
+static int next_char(const capk_edit *e, int at) { return (int)capk_char_next(e->text, (size_t)at); }
 static int prev_char(const capk_edit *e, int at)
 {
-    return at > 0 ? (int)capk_utf8_start(e->text, (size_t)at - 1) : 0;
+    return at > 0 ? (int)capk_char_start(e->text, (size_t)at - 1) : 0;
 }
 static int line_end(const capk_edit *e, int at) { return at + (int)strcspn(e->text + at, "\n"); }
 static int line_start(const capk_edit *e, int at)       /* past the line's mark, if it has one */
@@ -37,7 +32,7 @@ static int line_start(const capk_edit *e, int at)       /* past the line's mark,
 static int snap(const capk_edit *e, int at)
 {
     int len = (int)strlen(e->text);
-    at = at < 0 ? 0 : at > len ? len : (int)capk_utf8_start(e->text, (size_t)at);
+    at = at < 0 ? 0 : at > len ? len : (int)capk_char_start(e->text, (size_t)at);
     int start = line_start(e, at);
     return at < start ? start : at;
 }
@@ -49,24 +44,32 @@ static int left_of(const capk_edit *e, int at)
 }
 static int right_of(const capk_edit *e, int at) { return snap(e, next_char(e, at)); }
 
-/* what a character is to a long press: 0 space, 1 punctuation, 2 a part of a word */
+/* what a character is to a long press: 0 space, 1 punctuation, 2 a part of a word, 3 an emoji */
 static int kind(const capk_edit *e, int at)
 {
     const char *p = e->text + at;
     if (!*p) return 0;
     unsigned cp = capk_utf8_next(&p);
     if (cp <= ' ' || cp == 0xa0) return 0;
+    if (cp >= 0x1f000) return 3;
     if (cp >= 0x80) return cp >= 0x2010 && cp <= 0x205e && cp != 0x2019 ? 1 : 2;
     return (cp >= '0' && cp <= '9') || ((cp | 32) >= 'a' && (cp | 32) <= 'z') || cp == '_' || cp == '\'' ? 2 : 1;
 }
 
-/* the word at at, or that ends there, or else the punctuation; from == to: there is neither */
-static void word_at(const capk_edit *e, int at, int *from, int *to)
+/* the word at at, or that ends there, or one emoji, or else the punctuation; from == to: none of them.
+   x is where the finger is: with an emoji on either side of at, it is on the one or the other */
+static void word_at(const capk_edit *e, int at, float x, int *from, int *to)
 {
     int start = line_start(e, at), before = at > start ? kind(e, prev_char(e, at)) : 0, here = kind(e, at);
-    int k = before > here ? before : here;
+    int k = before > here ? before : here, left = before && (!here || x < (float)capk_edit_place(e, at).x);
+    if (k == 3) k = left ? before : here;
     *from = *to = at;
     if (!k) return;
+    if (k == 3) {
+        *from = left ? prev_char(e, at) : at;
+        *to = next_char(e, *from);
+        return;
+    }
     while (*from > start && kind(e, prev_char(e, *from)) == k) *from = prev_char(e, *from);
     while (kind(e, *to) == k) *to = next_char(e, *to);
 }
@@ -127,7 +130,7 @@ static int row_x(const capk_edit *e, const capk_row *r, int at)
 {
     int64_t pen = 0;
     for (const char *s = e->text + r->from; s < e->text + at; )
-        pen += capk_font_advance(e->font, r->px, capk_utf8_next(&s));
+        pen += capk_font_step(e->font, r->px, &s, e->text + at);
     return (int)((pen + 32) >> 6);
 }
 capk_box capk_edit_place(const capk_edit *e, int at)
@@ -150,7 +153,7 @@ static int at_x(const capk_edit *e, int i, float x)
     x -= (float)(e->x + r->x);
     float near = fabsf(x);
     for (const char *s = e->text + r->from; s < e->text + r->to; ) {
-        pen += capk_font_advance(e->font, r->px, capk_utf8_next(&s));
+        pen += capk_font_step(e->font, r->px, &s, e->text + r->to);
         int at = (int)(s - e->text);
         float d = fabsf(x - (float)pen / 64);
         if (d >= near || (wraps && at >= r->to)) break;
@@ -433,7 +436,7 @@ static void drag_on(void)               /* the selection goes to where the finge
         if (at != sel) cur = at;        /* never down to nothing */
     } else {
         int from, to;
-        word_at(e, capk_edit_at(touch.a, e, touch.x, touch.y), &from, &to);
+        word_at(e, capk_edit_at(touch.a, e, touch.x, touch.y), touch.x, &from, &to);
         if (from < touch.from) { sel = touch.to; cur = from; }
         else { sel = touch.from; cur = to > touch.to ? to : touch.to; }
     }
@@ -455,7 +458,7 @@ static void on_long(void *data)
     if (touch.what != PRESS) return;
     int at = capk_edit_at(touch.a, e, touch.x0, touch.y0);
     if (!e->nrows) return;
-    word_at(e, at, &touch.from, &touch.to);
+    word_at(e, at, touch.x0, &touch.from, &touch.to);
     capk_edit_select(touch.a, e, touch.from, touch.to);
     touch.what = touch.from == touch.to ? DONE : WORDS;
     if (touch.what == DONE) e->menu = 1;                /* nothing there to select: to paste */

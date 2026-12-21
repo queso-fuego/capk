@@ -86,7 +86,7 @@ static int text_width(const look *l, const char *s, int n, int style, int px)
 {
     const capk_font *f = font_of(l, style);
     int64_t w = 0;
-    for (const char *end = s + n; s < end; ) w += capk_font_advance(f, px, capk_utf8_next(&s));
+    for (const char *end = s + n; s < end; ) w += capk_font_step(f, px, &s, end);
     return (int)((w + 32) >> 6);
 }
 
@@ -184,9 +184,13 @@ static void lay_para(layout *y, const para *p)
             const char *s = d->text + pos;
             int pic = *s == *OBJECT ? pic_at(d, pos) : -1;
             unsigned c = capk_utf8_next(&s);
+            int64_t cw = pic >= 0 ? (int64_t)y->pics[pic][0] * 64 : 0;
+            if (pic < 0) {                              /* and what makes one character with it */
+                int end = r + 1 < d->r + d->nr && r[1].at < p->to ? r[1].at : p->to;
+                s = d->text + pos;
+                cw = capk_font_step(font_of(l, r->style), size_of(l, p->heading, r->style), &s, d->text + end);
+            }
             int next = (int)(s - d->text);
-            int64_t cw = pic >= 0 ? (int64_t)y->pics[pic][0] * 64
-                                  : capk_font_advance(font_of(l, r->style), size_of(l, p->heading, r->style), c);
             if (c != ' ' && w + cw > most && pos > at) break;
             if (pic >= 0 && pos > at) stop = pos;       /* a line may also end before a picture */
             w += cw;

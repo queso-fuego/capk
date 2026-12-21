@@ -120,6 +120,12 @@ int      capk_utf8_put(char *d, unsigned cp);
 /* where the character starts that byte at of s is in. To cut s at n bytes at most:
    s[capk_utf8_start(s, n)] = 0. The character before at: capk_utf8_start(s, at - 1). */
 size_t   capk_utf8_start(const char *s, size_t at);
+/* The same for what a person sees as one character (runtime/emoji.c), which can be several code
+   points: a letter and the accents after it, a flag, an emoji of several with joiners between them.
+   A cursor goes from one to the next, and a string is best cut between two. capk_char_next is where
+   the one at at ends, and capk_char_start where the one that byte at is in starts. */
+size_t   capk_char_next(const char *s, size_t at);
+size_t   capk_char_start(const char *s, size_t at);
 
 /* UI helpers (runtime/ui.c): work out boxes from the screen size when drawing, and again to
    hit-test a touch with capk_inside; nothing is kept between calls. */
@@ -210,8 +216,9 @@ void     capk_scroll_bar(capk_canvas *c, const capk_app *a, float y, int all, ca
    labels: for text to read, in lower case and with accents. capk reads TrueType outlines
    (glyf) itself and draws them anti-aliased, with no hinting and no kerning; a variable font
    draws its default instance. A character the font lacks draws its .notdef glyph, often a box.
-   No shaping: scripts that need it (Arabic, the Indic scripts) and color emoji do not draw
-   right. A font keeps a cache of the glyphs it drew, at each size.
+   Emoji are drawn in color, from the phone's own emoji font, in text of any of these fonts (and
+   of NULL), each sequence of them as the one picture it stands for. No shaping otherwise: scripts
+   that need it (Arabic, the Indic scripts) do not draw right. A font keeps a cache of the glyphs it drew, at each size.
    capk_font_system: the phone's font for a family ("sans-serif", "serif", "monospace"), as
    libandroid's font matcher picks it; NULL if that is not TrueType (CFF, as for CJK) or
    cannot be read. capk_font_file: a font file, mapped into memory (index: the font in a
@@ -238,9 +245,12 @@ int  capk_font_width(capk_font *f, int px, const char *s);
 int  capk_font_cut(capk_canvas *c, capk_font *f, int x, int y, int w, int px, uint32_t color,
                    const char *s);
 /* how far one character moves the pen, in 1/64 pixel: capk_font_text draws a string's as their
-   sum, rounded to a pixel for each. It touches no cache, so any thread may call it. */
+   sum, rounded to a pixel for each. capk_font_step is for text: it takes the character at *s
+   (capk_char_next), which ends by end, and moves *s past it. capk_font_advance is for a code point
+   alone. They touch no cache, so any thread may call them. */
+int  capk_font_step(const capk_font *f, int px, const char **s, const char *end);
 int  capk_font_advance(const capk_font *f, int px, unsigned cp);
-int  capk_font_has(const capk_font *f, unsigned cp);     /* 1 if it can draw that character */
+int  capk_font_has(const capk_font *f, unsigned cp);     /* 1 if it has that character itself */
 int  capk_font_ascent(capk_font *f, int px);     /* top of the line to the baseline */
 int  capk_font_line(capk_font *f, int px);       /* from one line to the next */
 /* as capk_text_wrap, in a TrueType font: lines capk_font_line apart */
