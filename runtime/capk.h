@@ -781,8 +781,8 @@ int   capk_rotation(capk_app *a);
 /* HTTP (runtime/net.c): capk_http_get fetches an http:// or https:// URL on a worker thread,
    and calls fn on the main thread with the response, which is valid until fn returns. https
    goes through Android's own TLS (Java's SSLSocket, by JNI): the certificate must chain to a
-   CA the system trusts and be for the host, or the request fails with an error. Returns 0, or -1 if it could not start (fn is then not called); a bad URL or a
-   failed request still calls fn, with status 0 and an error. The app needs
+   CA the system trusts and be for the host, or the request fails with an error. Returns 0, or -1 if it
+   could not start (fn is then not called); a bad URL or a failed request still calls fn, with status 0 and an error. The app needs
    <uses-permission android:name="android.permission.INTERNET"/>. Redirects are not followed:
    look at the Location header. */
 typedef struct {
@@ -797,6 +797,31 @@ typedef struct {
 } capk_http_response;
 typedef void capk_http_fn(capk_app *a, void *user, const capk_http_response *r);
 int capk_http_get(capk_app *a, const char *url, capk_http_fn *fn, void *user);
+/* The same with something sent: POST, PUT, DELETE and so on. All that q points to is copied before it returns.
+       capk_http_send(a, url, &(capk_http_request){ .type = "application/json", .body = s, .size = strlen(s) }, fn, NULL);
+       capk_http_field f[] = { { .name = "title", .value = "Lake" }, { .name = "photo", .value = "lake.jpg", .file = d, .size = n } };
+       capk_http_send(a, url, &(capk_http_request){ .fields = f, .nfields = 2 }, fn, NULL);
+   Send passwords and tokens to https only, and in the headers or the body, not in the URL. When a status of
+   301, 302 or 303 answers a POST, it was done, and Location is the page to get next (with capk_http_get). If the
+   connection fails, the server may have done it all the same: sending again can do it twice. */
+typedef struct {
+    const char *name, *value;    /* a file's value is its name */
+    const void *file;            /* its bytes (size of them); NULL: a text, all of it in value */
+    size_t size;
+    const char *type;            /* the file's; NULL: application/octet-stream */
+} capk_http_field;
+typedef struct {
+    const char *method;          /* NULL: POST with a body or fields, or else GET */
+    const char *headers;         /* more of them, "Authorization: Bearer ...\nX-Name: value", or NULL. Host and
+                                    Content-Length are not to be among them; one that capk sends too replaces it */
+    const char *type;            /* the body's Content-Type, or NULL */
+    const void *body;
+    size_t size;
+    const capk_http_field *fields;   /* or, instead of a body, a web form's fields, encoded as browsers do: */
+    int nfields;                     /* as multipart/form-data if one of them is a file */
+    int timeout_ms;              /* to connect, and to wait for the server at any point; 0: 15 seconds */
+} capk_http_request;
+int capk_http_send(capk_app *a, const char *url, const capk_http_request *q, capk_http_fn *fn, void *user);
 /* header NAME's value (any case) copied into buf (n bytes), or NULL if there is none */
 const char *capk_http_header(const capk_http_response *r, const char *name, char *buf, size_t n);
 

@@ -2,6 +2,7 @@
 #define _CAPK_STRING_H
 #include <stddef.h>
 void *memcpy(void *d, const void *s, size_t n);
+void *memmem(const void *, size_t, const void *, size_t);
 void *memmove(void *d, const void *s, size_t n);
 void *memset(void *d, int c, size_t n);
 int memcmp(const void *a, const void *b, size_t n);

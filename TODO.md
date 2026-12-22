@@ -14,6 +14,8 @@ Perhaps, for fun: a live wallpaper, an on-screen keyboard. Not planned: Vulkan (
 these apps), and more games or sensor apps, which would mostly repeat what is there.
 
 ## Features
+- [x] **Sending over HTTP**: `capk_http_send`, with any method, headers of the app's own, a body or a form's fields
+      and files. `apps/fetch` has POST.
 - [x] **Going on in the background**, for any app: `capk_background` (`STAY := 1`). term's programs run on when it
       is left, until the last one has ended.
 - [x] **Several shells in term**, with a row of tabs that names what runs in each.
@@ -84,7 +86,7 @@ these apps), and more games or sensor apps, which would mostly repeat what is th
 - [x] **TLS for https** in `capk_http_get`, through Android's own TLS: Java's SSLSocket by
       JNI, from net.c's worker thread, with the system's CAs and the default hostname check.
       capk's C still makes the request and reads the response; fetch follows redirects to
-      https and shows the TLS version. Later, if wanted: HTTP/1.1 keep-alive, POST
+      https and shows the TLS version. Later, if wanted: HTTP/1.1 keep-alive
 - [x] **Device tests for rotation**: each app turned to landscape and back, redrawn in the
       same process with its buttons in the safe area and the theme button working. It found
       that `activity->assetManager` keeps the configuration of the start (devinfo said
@@ -125,7 +127,7 @@ these apps), and more games or sensor apps, which would mostly repeat what is th
 
 - [x] **Weather**: `apps/weather`, with a widget that `capk_job` keeps up to date (`JOB := 1`, Android's
       `JobScheduler`), and `capk_location_once` for about where the phone is (`LOCATION := once`). Later, if
-      wanted: POST and keep-alive in `capk_http_get`, which it did without.
+      wanted: keep-alive in `capk_http_get`, which it did without.
 - [x] **Bluetooth LE**: `capk_ble_scan`, `capk_ble_connect`, `capk_ble_read` and `capk_ble_listen`, by three
       classes from `tools/mkdex.c` (`BLE := 1`), and `apps/blue`, which shows what is near and reads its values.
       Not done: writing values, and more than one device at once.

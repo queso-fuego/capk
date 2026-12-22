@@ -58,7 +58,8 @@ text as a web address, or buzz. Each of those is a Java API, called from C throu
 `apps/fetch` fetches an `http://` or `https://` address on a worker thread and shows the body
 or the headers, scrolled by dragging, with the TLS version for https; an image body shows as
 the picture, played if animated. It follows redirects, and OPEN hands the address to the
-browser.
+browser. GET at the top switches to POST, which sends what is typed in a second field, as a form
+(`name=value&other=value`) or as JSON.
 
 ![fetch](docs/fetch.png)
 
@@ -1063,7 +1064,12 @@ What the runtime offers, and an app that shows each:
   one header. https goes through Android's own TLS, Java's `SSLSocket` called by JNI: TLS 1.2
   and 1.3, the certificate checked against the CAs the system trusts and the host's name, and
   fixes that come with the OS. capk's C code still writes the request and reads the response
-  (HTTP/1.0, GET); `r->tls` says what was spoken, such as "TLSv1.3 TLS_AES_128_GCM_SHA256".
+  (HTTP/1.0); `r->tls` says what was spoken, such as "TLSv1.3 TLS_AES_128_GCM_SHA256".
+  - `capk_http_send(a, "https://...", &request, fn, user)` sends something: a body, such as JSON, or a
+    form's fields, with files among them (`multipart/form-data`), by POST or another method, with headers of
+    the app's own, such as `Authorization`. What a user typed cannot add a header.
+  - Not done: HTTP/1.1, which a few servers insist on; one connection for several requests; cookies, which the
+    app can take from `Set-Cookie` and send itself; a file sent in pieces: all of it is in memory.
   The BSD socket API (`<sys/socket.h>`,
   `<netdb.h>`, `<poll.h>`, `<pthread.h>`) is there too, for anything else.
 

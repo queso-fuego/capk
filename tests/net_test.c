@@ -79,12 +79,14 @@ void capk__tls_close(capk__tls *t) { close(t->fd); free(t); }
 /* ------------------------------------------------------------------ the server */
 
 static int port;
-static char last_request[2048];
+static char last_request[4096];
+static char sent[1 << 20];                      /* the body of the last request */
+static size_t nsent;
 
 /* what to answer, by the path asked for */
 static void respond(int fd, const char *path)
 {
-    char buf[4096];
+    char buf[8192];
     if (!strcmp(path, "/hello")) {
         static const char r[] = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-Test:  spaced \r\n"
                                 "\r\nhello\0world";
@@ -103,6 +105,11 @@ static void respond(int fd, const char *path)
         snprintf(buf, sizeof buf, "HTTP/1.0 200 OK\r\nContent-length: %d\r\n\r\nhello",
                  path[2] == 'i' ? 5 : 10);
         send(fd, buf, strlen(buf), MSG_NOSIGNAL);
+    } else if (!strcmp(path, "/none")) {          /* a status without a body, said to be long */
+        snprintf(buf, sizeof buf, "HTTP/1.0 204 No Content\r\nContent-Length: 9\r\n\r\n");
+        send(fd, buf, strlen(buf), MSG_NOSIGNAL);
+    } else if (!strcmp(path, "/slow")) {
+        usleep(600000);
     } else if (!strcmp(path, "/junk")) {
         send(fd, "hello there", 11, MSG_NOSIGNAL);
     } else if (!strcmp(path, "/nothing")) {
@@ -128,7 +135,24 @@ static void *server(void *arg)
         }
         last_request[n] = 0;
         char path[256] = "";
-        sscanf(last_request, "GET %255s", path);
+        sscanf(last_request, "%*s %255s", path);
+        if (!strcmp(path, "/refused")) {          /* an answer before the body has come, and no more reading */
+            static const char r[] = "HTTP/1.0 413 Too Large\r\nContent-Length: 3\r\n\r\nno!";
+            send(fd, r, sizeof r - 1, MSG_NOSIGNAL);
+            shutdown(fd, SHUT_RD);
+            usleep(200000);
+            close(fd);
+            continue;
+        }
+        char *body = strstr(last_request, "\r\n\r\n"), *length = strstr(last_request, "\r\nContent-Length: ");
+        size_t want = body && length && length < body ? strtoul(length + 18, NULL, 10) : 0;
+        nsent = 0;
+        if (body) {
+            nsent = n - (size_t)(body + 4 - last_request);
+            memcpy(sent, body + 4, nsent);
+            body[4] = 0;
+            while (nsent < want && nsent < sizeof sent && (k = recv(fd, sent + nsent, sizeof sent - nsent, 0)) > 0) nsent += (size_t)k;
+        }
         respond(fd, path);
         close(fd);
     }
@@ -162,11 +186,11 @@ static void on_response(capk_app *a, void *user, const capk_http_response *r)
         CHECK(!strcmp(small, "spa"), "a value cut to the buffer: [%s]", small);
 }
 
-/* get url and run the "looper" until the answer comes */
-static int get(const char *url)
+/* ask for url and run the "looper" until the answer comes */
+static int ask(const char *url, const capk_http_request *q)
 {
     answered = 0;
-    if (capk_http_get(&app, url, on_response, &app)) return -1;
+    if (q ? capk_http_send(&app, url, q, on_response, &app) : capk_http_get(&app, url, on_response, &app)) return -1;
     while (!answered) {
         struct pollfd p = { loop_fd, POLLIN, 0 };
         if (poll(&p, 1, 20000) != 1) { printf("FAIL: no answer for %s\n", url); fails++; return -1; }
@@ -174,6 +198,112 @@ static int get(const char *url)
     }
     CHECK(answered == 1, "one answer for %s, got %d", url, answered);
     return 0;
+}
+
+static int get(const char *url) { return ask(url, NULL); }
+
+/* the request's line in the last request, whole and only once */
+static int line_sent(const char *line)
+{
+    char all[256];
+    snprintf(all, sizeof all, "\r\n%s\r\n", line);
+    const char *at = strstr(last_request, all);
+    return at && !strstr(at + 2, all);
+}
+
+static void test_send(void)
+{
+    char url[128], none[128];
+    snprintf(url, sizeof url, "http://127.0.0.1:%d/hello", port);
+
+    /* a body, with a type, headers of the app's and one in place of capk's */
+    char json[] = "{\"a\": \"\xc3\xa9\"}", more[] = "Authorization: Bearer x.y\naccept: text/plain\r\n";
+    capk_http_request q = { .headers = more, .type = "application/json", .body = json, .size = strlen(json) };
+    ask(url, &q);
+    CHECK(got.status == 200 && got.size == 11, "status %d, error %s", got.status, got_error);
+    CHECK(!strncmp(last_request, "POST /hello HTTP/1.0\r\nHost: ", 28), "[%.60s]", last_request);
+    CHECK(line_sent("Content-Length: 11") && line_sent("Content-Type: application/json") && line_sent("Authorization: Bearer x.y")
+          && line_sent("accept: text/plain") && !strstr(last_request, "Accept: ") && line_sent("User-Agent: capk"), "[%s]", last_request);
+    CHECK(nsent == 11 && !memcmp(sent, json, 11), "%zu bytes of a body", nsent);
+
+    /* all of it is copied before it returns */
+    answered = 0;
+    CHECK(!capk_http_send(&app, url, &q, on_response, &app), "it does not start");
+    memset(json, 'x', sizeof json - 1);
+    memset(more, 'x', sizeof more - 1);
+    while (!answered) {
+        struct pollfd p = { loop_fd, POLLIN, 0 };
+        if (poll(&p, 1, 20000) != 1) break;
+        loop_cb(loop_fd, ALOOPER_EVENT_INPUT, loop_data);
+    }
+    CHECK(sent[0] == '{' && line_sent("Authorization: Bearer x.y"), "it was not copied");
+
+    /* methods: with no body the length is said to be 0, but not for GET */
+    ask(url, &(capk_http_request){ .method = "DELETE" });
+    CHECK(!strncmp(last_request, "DELETE /hello ", 14) && line_sent("Content-Length: 0") && !strstr(last_request, "Content-Type"), "[%s]", last_request);
+    ask(url, &(capk_http_request){ .body = "", .size = 0 });
+    CHECK(!strncmp(last_request, "POST ", 5) && line_sent("Content-Length: 0"), "an empty body [%s]", last_request);
+    ask(url, &(capk_http_request){ 0 });
+    CHECK(!strncmp(last_request, "GET ", 4) && !strstr(last_request, "Content-"), "[%s]", last_request);
+
+    /* a form */
+    capk_http_field f[3] = { { .name = "a b", .value = "1&2=3+4%\r\n" }, { .name = "\xc3\xa9", .value = "~*-._Zz9" }, { .name = "none" } };
+    ask(url, &(capk_http_request){ .fields = f, .nfields = 3 });
+    static const char form[] = "a+b=1%262%3D3%2B4%25%0D%0A&%C3%A9=%7E*-._Zz9&none=";
+    CHECK(nsent == sizeof form - 1 && !memcmp(sent, form, nsent), "form [%.*s]", (int)nsent, sent);
+    CHECK(line_sent("Content-Type: application/x-www-form-urlencoded"), "[%s]", last_request);
+
+    /* with a file: a name cannot end its quotes, and the bytes come as they are */
+    f[1] = (capk_http_field){ .name = "up", .value = "a\"b\r\n.jpg", .file = "\0\r\n--x", .size = 6, .type = "image/jpeg" };
+    ask(url, &(capk_http_request){ .fields = f, .nfields = 2 });
+    char edge[64] = "", want[600];
+    const char *at = strstr(last_request, "Content-Type: multipart/form-data; boundary=");
+    if (at) sscanf(at + 44, "%63s", edge);
+    int n = snprintf(want, sizeof want, "--%s\r\nContent-Disposition: form-data; name=\"a b\"\r\n\r\n1&2=3+4%%\r\n\r\n--%s\r\nContent-Disposition: form-data; "
+                     "name=\"up\"; filename=\"a%%22b%%0D%%0A.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n", edge, edge);
+    memcpy(want + n, "\0\r\n--x", 6);
+    n += 6;
+    n += snprintf(want + n, sizeof want - (size_t)n, "\r\n--%s--\r\n", edge);
+    CHECK(*edge && nsent == (size_t)n && !memcmp(sent, want, nsent), "multipart, %zu bytes, not %d: [%.*s]", nsent, n, (int)nsent, sent);
+
+    /* a large one, and one that the server does not want all of */
+    char *big = malloc(12 << 20);
+    for (int i = 0; i < 12 << 20; i++) big[i] = (char)(i * 7 + i / 251);
+    ask(url, &(capk_http_request){ .method = "PUT", .body = big, .size = 1000000 });
+    CHECK(got.status == 200 && nsent == 1000000 && !memcmp(sent, big, nsent), "PUT: %d, %zu bytes", got.status, nsent);
+    snprintf(none, sizeof none, "http://127.0.0.1:%d/refused", port);
+    ask(none, &(capk_http_request){ .body = big, .size = 12 << 20 });
+    CHECK(got.status == 413 || strstr(got_error, "cannot send") , "refused: %d %s", got.status, got_error);
+    free(big);
+
+    /* what is wrong is not sent, and says so */
+    static const struct { capk_http_request q; const char *error; } bad[] = {
+        { { .method = "GET /x HTTP/1.0\r\n" }, "bad method" }, { { .method = "" }, "bad method" }, { { .method = "ABCDEFGHIJKLMNOPQ" }, "bad method" },
+        { { .headers = "no colon" }, "bad header: no" }, { { .headers = "A b: c" }, "bad header: A" }, { { .headers = "A: b\x01" }, "bad header: A" },
+        { { .headers = ": x" }, "bad header" }, { { .headers = "A: b\ncontent-length: 3" }, "Content-Length is not" }, { { .headers = "Host: x" }, "Host is not" },
+        { { .type = "a\r\nB: c", .body = "x", .size = 1 }, "bad Content-Type" } };
+    last_request[0] = 0;
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+        ask(url, &bad[i].q);
+        CHECK(got.status == 0 && strstr(got_error, bad[i].error), "bad %zu: %d [%s]", i, got.status, got_error);
+    }
+    f[1].type = "a\nb";
+    ask(url, &(capk_http_request){ .fields = f, .nfields = 2 });
+    CHECK(strstr(got_error, "bad type"), "a file's type [%s]", got_error);
+    CHECK(!last_request[0], "something was sent: [%s]", last_request);
+
+    /* the app's time to wait; and answers that have no body, on a connection that is cut */
+    snprintf(none, sizeof none, "http://127.0.0.1:%d/slow", port);
+    ask(none, &(capk_http_request){ .timeout_ms = 150 });
+    CHECK(got.status == 0 && got.ms >= 140 && got.ms < 550, "timeout: %d after %d ms", got.status, got.ms);
+    tls_cut = 1;
+    snprintf(none, sizeof none, "https://127.0.0.1:%d/none", port);
+    ask(none, &(capk_http_request){ .method = "DELETE" });
+    CHECK(got.status == 204 && got.size == 0, "204: %d [%s]", got.status, got_error);
+    snprintf(none, sizeof none, "https://127.0.0.1:%d/short", port);
+    ask(none, &(capk_http_request){ .method = "HEAD" });
+    CHECK(got.status == 200, "HEAD: %d [%s]", got.status, got_error);
+    tls_cut = 0;
 }
 
 int main(void)
@@ -298,6 +428,8 @@ int main(void)
                   "%s cut: status %d error [%s]", cut[i].path, got.status, got_error);
     }
     tls_cut = 0;
+
+    test_send();
 
     /* several at once: each answers once */
     answered = 0;

@@ -2,7 +2,8 @@
  * response, the body or the headers, scrolled by dragging, with the TLS protocol for https.
  * A body whose Content-Type is an image is decoded (capk_anim_open) and shown as the
  * picture, played if it is animated. Redirects are followed; OPEN hands the address to the
- * browser. */
+ * browser. GET at the top switches to POST, which sends what is typed in a second field: JSON if
+ * it starts as that does, or else a form, as name=value&other=value. */
 #include "capk.h"
 #include <ctype.h>
 #include <stdint.h>
@@ -13,6 +14,7 @@
 #define MAX_URL 1024
 #define MAX_SHOWN (256 << 10)           /* bytes of a body to show */
 #define MAX_REDIRECTS 5
+#define MAX_FIELDS 32
 #define MAX_PICTURE 2048                /* a bigger image is decoded smaller */
 
 static struct {                        /* survives a restart: see capk_keep */
@@ -20,9 +22,12 @@ static struct {                        /* survives a restart: see capk_keep */
     int fetched;                        /* GO was tapped: fetch the page again on a restart */
     int show_headers;
     int scroll;                         /* lines scrolled past */
-} kept = { "https://example.com/", 0, 0, 0 };
+    int post;                           /* send data, and not only get */
+    char data[4096];
+} kept = { .url = "https://example.com/" };
 static size_t url_len;
-static capk_edit edit;                  /* the address, as it is typed */
+static capk_edit edit, data_edit;       /* the address and the data, as they are typed */
+static capk_edit *typing = &edit;       /* the one that the keyboard is for */
 static unsigned gen;                    /* the request whose response is wanted */
 static int loading, redirects;
 static char status[200] = "TAP GO TO FETCH THE ADDRESS";
@@ -45,9 +50,15 @@ static capk_box url_box(capk_app *a)
     capk_box b = { s.x, s.y + bar_h(a), s.w, capk_dp(a, 44) };
     return b;
 }
+static capk_box field_box(capk_app *a)          /* the data's, only for POST */
+{
+    capk_box u = url_box(a);
+    if (kept.post) { u.y += u.h + margin(a); u.h = capk_dp(a, 80); }
+    return u;
+}
 static capk_box button(capk_app *a, int i)      /* 0 go, 1 headers/body, 2 open */
 {
-    capk_box u = url_box(a), row = { u.x, u.y + u.h + margin(a), u.w, capk_dp(a, 44) };
+    capk_box u = field_box(a), row = { u.x, u.y + u.h + margin(a), u.w, capk_dp(a, 44) };
     return capk_cell(row, i, 3, margin(a));
 }
 static capk_box status_box(capk_app *a)
@@ -81,7 +92,8 @@ static char *clean(const char *s, size_t n)
     return d;
 }
 
-static void fetch(capk_app *a, const char *address);
+static void fetch(capk_app *a, const char *address, int post);
+static int posting;                     /* the request is a POST */
 
 static void on_response(capk_app *a, void *user, const capk_http_response *r)
 {
@@ -96,11 +108,13 @@ static void on_response(capk_app *a, void *user, const capk_http_response *r)
             snprintf(where, sizeof where, "%s", full);
         }
         if ((!strncmp(where, "http://", 7) || !strncmp(where, "https://", 8))
-            && redirects++ < MAX_REDIRECTS) {
+            && !(posting && r->status >= 307) && redirects++ < MAX_REDIRECTS) {
+            /* the page after a POST is a GET's; 307 and 308 ask for the data once more, at another address,
+               which is left to the user */
             snprintf(kept.url, sizeof kept.url, "%s", where);
             url_len = strlen(kept.url);
             edit.cur = edit.sel = (int)url_len;
-            fetch(a, kept.url);
+            fetch(a, kept.url, 0);
             return;
         }
     }
@@ -138,11 +152,35 @@ static void on_response(capk_app *a, void *user, const capk_http_response *r)
     capk_redraw(a);
 }
 
-static void fetch(capk_app *a, const char *address)
+/* the data as it is to be sent: JSON as it is, or name=value&... cut into fields, in d */
+static int ask(capk_app *a, const char *address, char *d, void *user)
+{
+    capk_http_request q = { .body = d, .size = strlen(d), .type = "application/json" };
+    capk_http_field f[MAX_FIELDS];
+    if (d[strspn(d, " \n")] != '{' && d[strspn(d, " \n")] != '[') {
+        int n = 0;
+        for (char *p = d, *next; p && *p; p = next) {
+            if ((next = strchr(p, '&'))) *next++ = 0;
+            if (!*p) continue;
+            if (n == MAX_FIELDS) return -1;
+            char *value = strchr(p, '=');
+            if (value) *value++ = 0;
+            f[n++] = (capk_http_field){ .name = p, .value = value };
+        }
+        q = (capk_http_request){ .method = "POST", .fields = f, .nfields = n };
+    }
+    return capk_http_send(a, address, &q, on_response, user);
+}
+
+static void fetch(capk_app *a, const char *address, int post)
 {
     loading = 1;
-    snprintf(status, sizeof status, "LOADING %s", address);
-    if (capk_http_get(a, address, on_response, (void *)(uintptr_t)++gen)) {
+    posting = post;
+    char data[sizeof kept.data];
+    memcpy(data, kept.data, sizeof data);
+    snprintf(status, sizeof status, "%s %s", post ? "SENDING TO" : "LOADING", address);
+    void *user = (void *)(uintptr_t)++gen;
+    if (post ? ask(a, address, data, user) : capk_http_get(a, address, on_response, user)) {
         loading = 0;
         snprintf(status, sizeof status, "COULD NOT START THE REQUEST");
     }
@@ -161,8 +199,8 @@ static void go(capk_app *a)
     }
     if (a->keyboard_up) capk_keyboard(a, 0, NULL);
     redirects = 0;
-    kept.fetched = 1;
-    fetch(a, kept.url);
+    kept.fetched = !kept.post;                      /* what was sent is not sent again by a restart */
+    fetch(a, kept.url, kept.post);
 }
 
 /* ------------------------------------------------------------------ editing the address */
@@ -171,6 +209,17 @@ static capk_box address_box(capk_app *a) { return capk_inset(url_box(a), margin(
 static void changed(capk_app *a) { (void)a; url_len = strlen(kept.url); }
 static capk_edit edit = { .text = kept.url, .size = sizeof kept.url, .box = address_box, .changed = changed,
                           .enter = go, .address = 1 };
+static capk_box typed_box(capk_app *a) { return capk_inset(field_box(a), margin(a)); }
+static capk_edit data_edit = { .text = kept.data, .size = sizeof kept.data, .box = typed_box, .address = 1 };
+
+/* the keyboard is for the other field now */
+static void type_in(capk_app *a, capk_edit *e)
+{
+    if (typing == e) return;
+    capk_edit_select(a, typing, typing->cur, typing->cur);
+    typing = e;
+    if (a->keyboard_up) capk_keyboard(a, 1, e);
+}
 
 /* ------------------------------------------------------------------ draw */
 
@@ -178,15 +227,17 @@ void app_init(capk_app *a)
 {
     if (capk_keep(a, &kept, sizeof kept)) {
         kept.url[MAX_URL - 1] = 0;
+        kept.data[sizeof kept.data - 1] = 0;
         if (kept.fetched) {                     /* the page was not kept: fetch it again */
             restored_scroll = kept.scroll;
             redirects = 0;
-            fetch(a, kept.url);
+            fetch(a, kept.url, 0);
         }
     }
     url_len = strlen(kept.url);
     edit.cur = edit.sel = (int)url_len;
-    edit.follow = 1;
+    data_edit.cur = data_edit.sel = (int)strlen(kept.data);
+    edit.follow = data_edit.follow = 1;
 }
 
 /* the text after n wrapped lines */
@@ -202,6 +253,14 @@ static int visible_lines(capk_app *a) { return (text_box(a).h - 7 * scale(a)) / 
 static capk_box theme_box(capk_app *a)
 {
     return capk_theme_box(a, scale(a), bar_h(a), margin(a), capk_dp(a, 6));
+}
+
+static capk_box method_box(capk_app *a)
+{
+    capk_box b = theme_box(a);
+    b.w = capk_text_width(scale(a), "POST") + 2 * capk_dp(a, 8);
+    b.x -= b.w + margin(a);
+    return b;
 }
 
 /* the colors, light and dark */
@@ -230,12 +289,18 @@ static void draw(capk_app *a, capk_canvas *c)
               loading ? "FETCH ..." : "FETCH");
     capk_theme_button(c, a, theme_box(a), s, p->bar_key, RGB(255, 255, 255));
 
-    capk_box u = url_box(a);
-    capk_rect(c, u.x, u.y, u.w, u.h, a->keyboard_up ? p->field_on : p->field);
-    capk_rect(c, u.x, u.y + u.h - capk_dp(a, 2), u.w, capk_dp(a, 2),
-              a->keyboard_up ? light.bar : p->line);
-    edit.px = 9 * s;                            /* the 5x7 font at scale s */
-    capk_edit_draw(a, c, &edit, p->ink, RGB(220, 60, 60), a->keyboard_up);
+    capk_button(c, method_box(a), s, p->bar_key, RGB(255, 255, 255), kept.post ? "POST" : "GET");
+
+    for (int i = 0; i <= kept.post; i++) {
+        capk_edit *e = i ? &data_edit : &edit;
+        capk_box u = i ? field_box(a) : url_box(a), in = e->box(a);
+        int on = a->keyboard_up && typing == e;
+        capk_rect(c, u.x, u.y, u.w, u.h, on ? p->field_on : p->field);
+        capk_rect(c, u.x, u.y + u.h - capk_dp(a, 2), u.w, capk_dp(a, 2), on ? light.bar : p->line);
+        e->px = 9 * s;                          /* the 5x7 font at scale s */
+        capk_edit_draw(a, c, e, p->ink, RGB(220, 60, 60), on);
+        if (i && !*kept.data && !on) capk_text_wrap(c, in, s, p->empty, "name=value&... or JSON", NULL, NULL);
+    }
 
     capk_button(c, button(a, 0), s, light.bar, RGB(255, 255, 255), "GO");
     capk_button(c, button(a, 1), s, p->key, p->ink, kept.show_headers ? "BODY" : "HEADERS");
@@ -281,7 +346,7 @@ static void draw(capk_app *a, capk_canvas *c)
 void app_draw(capk_app *a, capk_canvas *c)
 {
     draw(a, c);
-    capk_edit_over(a, c, &edit, RGB(220, 60, 60));
+    capk_edit_over(a, c, typing, RGB(220, 60, 60));
 }
 
 /* ------------------------------------------------------------------ input */
@@ -296,7 +361,15 @@ static void press(capk_app *a, int i)
 
 int app_input(capk_app *a, const AInputEvent *e)
 {
-    if (capk_edit_input(a, &edit, e)) return 1;
+    if (capk_edit_input(a, typing, e)) return 1;
+    if (kept.post && AInputEvent_getType(e) == AINPUT_EVENT_TYPE_MOTION
+        && (AMotionEvent_getAction(e) & AMOTION_EVENT_ACTION_MASK) == AMOTION_EVENT_ACTION_DOWN) {
+        capk_edit *other = typing == &edit ? &data_edit : &edit;
+        if (capk_inside(other->box(a), AMotionEvent_getX(e, 0), AMotionEvent_getY(e, 0))) {
+            type_in(a, other);
+            return capk_edit_input(a, typing, e);
+        }
+    }
     if (AInputEvent_getType(e) == AINPUT_EVENT_TYPE_KEY) {
         int code = AKeyEvent_getKeyCode(e), action = AKeyEvent_getAction(e);
         if (code == AKEYCODE_BACK) {               /* back hides the keyboard first */
@@ -312,6 +385,12 @@ int app_input(capk_app *a, const AInputEvent *e)
     if (action == AMOTION_EVENT_ACTION_DOWN) {
         dragging = 0;
         if (capk_inside(theme_box(a), x, y)) { capk_set_theme(a, a->theme + 1); return 1; }
+        if (capk_inside(method_box(a), x, y)) {
+            kept.post = !kept.post;
+            type_in(a, kept.post ? &data_edit : &edit);
+            capk_redraw(a);
+            return 1;
+        }
         for (int i = 0; i < 3; i++)
             if (capk_inside(button(a, i), x, y)) { press(a, i); return 1; }
         if (capk_inside(text_box(a), x, y) && (kept.show_headers || !picture.px)) { dragging = 1; drag_y = y; drag_lines = kept.scroll; }

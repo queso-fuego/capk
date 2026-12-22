@@ -2797,7 +2797,9 @@ static void *server(void *arg)
         while (n < sizeof buf - 1 && (k = recv(fd, buf + n, sizeof buf - 1 - n, 0)) > 0) {
             n += (size_t)k;
             buf[n] = 0;
-            if (strstr(buf, "\r\n\r\n") || (n >= 5 && buf[0] == 0x16)) break;   /* or TLS */
+            char *end = strstr(buf, "\r\n\r\n"), *length = strstr(buf, "\r\nContent-Length: ");
+            if (end && length && n < (size_t)(end + 4 - buf) + (size_t)atoi(length + 18)) continue;
+            if (end || (n >= 5 && buf[0] == 0x16)) break;   /* or TLS */
         }
         buf[n] = 0;
         memcpy(request, buf, n + 1);
@@ -2992,6 +2994,26 @@ static void test_fetch(void)
     CHECK(wait_log("image: animation of 2 frames", 3000), "the animation does not loop");
     free(a.px); free(b.px); free(c.px); free(d.px);
     fetch_https(&s, keys, port);
+    /* sent: a form typed in the second field, which is not sent again by a restart */
+    NEED(press("GET") && !list(&s) && button(&s, "POST", &(box){0}), "no POST");
+    sh("shell input keyevent %s", keys);
+    sh("shell input tap %d %d", s.w / 2, go.y - go.h / 2 - dp(&s, 8));
+    msleep(500);
+    sh("shell input keyevent 123 %s", keys);            /* from its end */
+    sh("shell input text http://127.0.0.1:%d/capk-post", port);
+    NEED(list(&s) == 0 && button(&s, "GO", &go), "no GO");
+    sh("shell input tap %d %d", s.w / 2, go.y - dp(&s, 40));
+    msleep(500);
+    sh("shell \"input text 'name=a%%sb&n=1'\"");
+    int before = __atomic_load_n(&requests, __ATOMIC_SEQ_CST);
+    NEED(press("GO"), "no GO");
+    CHECK(wait_requests(before + 1), "nothing was sent");
+    CHECK(!strncmp(request, "POST /capk-post HTTP/1.0\r\n", 26) && strstr(request, "\r\nContent-Length: 12\r\n")
+          && strstr(request, "\r\n\r\nname=a+b&n=1"), "sent [%.400s]", request);
+    restart(&s);
+    msleep(1500);
+    CHECK(__atomic_load_n(&requests, __ATOMIC_SEQ_CST) == before + 1, "a restart sends it again");
+    CHECK(list(&s) == 0 && button(&s, "POST", &(box){0}), "POST is not kept");
     finish();
 done:
     sh("reverse --remove tcp:%d", port);
