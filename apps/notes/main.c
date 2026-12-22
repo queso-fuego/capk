@@ -877,9 +877,10 @@ static void draw_found(capk_canvas *c, const palette *p, capk_box v, int top)
     for (int i = 0; i < edit.nrows && at >= 0; i++) {
         const capk_row *r = &edit.rows[i];
         int y = top + r->y;
+        if (y >= v.y + v.h) break;
         while (at >= 0 && at < r->to) {
             int from = at > r->from ? at : r->from, to = at + len < r->to ? at + len : r->to;
-            if (to > from && y < v.y + v.h && y + line_h(r->px) > v.y)
+            if (to > from && y + line_h(r->px) > v.y)
                 draw_mark(c, p, r->px, edit.x + r->x, y, v.w, n->text + r->from, from - r->from, to - from);
             if (at + len > r->to) break;        /* it goes on in the next row */
             at = find_in(n, at + len, &len);

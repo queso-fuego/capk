@@ -191,8 +191,7 @@ static void leave(capk_app *a)                  /* back to the list */
     conn.why[0] = 0;
     one = NULL;
     one_y = 0;
-    scroll = (capk_scroll){ 0 };
-    capk_animate(a, 0);
+    capk_scroll_stop(a, &scroll);
     capk_redraw(a);
 }
 
@@ -553,7 +552,7 @@ int app_input(capk_app *a, const AInputEvent *e)
             press_value(a, g.hit, g.listen);
         } else {
             device *d = row_at((int)((y - (float)L.rows.y + list_y) / (float)row_h(a)));
-            if (d) { one = d; one_y = 0; conn.why[0] = 0; scroll = (capk_scroll){ 0 }; capk_animate(a, 0); }
+            if (d) { one = d; one_y = 0; conn.why[0] = 0; capk_scroll_stop(a, &scroll); }
         }
         capk_redraw(a);
         return 1;

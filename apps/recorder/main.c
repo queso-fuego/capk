@@ -6,6 +6,7 @@
  * Recordings/capk, for other apps too. If the app is ended in between, by the phone or an empty battery,
  * the next start finishes that. sound.c has the threads that record and play. */
 #include "sound.h"
+#include "../music/controls.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -90,6 +91,7 @@ static void read_lengths(void *data)
     lengths *l = data;
     char path[PATH];
     for (int i = 0; i < l->n; i++) {
+        if (l->e[i].ms != -1) continue;
         path_of(path, l->e[i].name);
         l->e[i].ms = length_of(path);
         if (l->e[i].ms < 0) l->e[i].ms = -2;
@@ -106,6 +108,9 @@ static void got_lengths(void *data)
 
 static void list_files(void)
 {
+    entry *old = list;
+    int nold = nlist, unknown = 0;
+    list = NULL;
     nlist = 0;
     list_age++;
     DIR *d = opendir(DIR_NAME);
@@ -122,11 +127,15 @@ static void list_files(void)
         path_of(path, f->name);
         f->changed = changed_at(path);
         f->ms = -1;
+        for (int i = 0; i < nold; i++)          /* its length is known from the last time */
+            if (old[i].changed == f->changed && !strcmp(old[i].name, f->name)) { f->ms = old[i].ms; break; }
+        unknown += f->ms == -1;
     }
     if (d) closedir(d);
+    free(old);
     if (nlist) qsort(list, (size_t)nlist, sizeof *list, by_age);
     LOGI("recorder: %d memos", nlist);
-    lengths *l = nlist ? malloc(sizeof *l) : NULL;
+    lengths *l = unknown ? malloc(sizeof *l) : NULL;
     if (!l) return;
     *l = (lengths){ list_age, nlist, malloc((size_t)nlist * sizeof *list) };
     if (l->e) memcpy(l->e, list, (size_t)nlist * sizeof *list);
@@ -142,9 +151,8 @@ static void show(capk_app *a, int screen)
     if (renaming) capk_keyboard(a, 0, NULL);
     if (screen != MEMO) { play_close(a); peaks_of(NULL); }
     kept.screen = screen;
-    scroll = (capk_scroll){ 0 };
+    capk_scroll_stop(a, &scroll);
     sure = renaming = sliding = 0;
-    capk_animate(a, 0);
     if (screen == LIST) list_files();
     on_tick(NULL);
     capk_redraw(a);
@@ -298,6 +306,7 @@ static void rec_pause(capk_app *a)
     rec_hold(rec.held);
     tell(a);
     LOGI("recorder: %s, %lld ms", rec.held ? "on hold" : "goes on", (long long)rec_ms());
+    on_tick(NULL);
 }
 static void rec_finish(capk_app *a)
 {
@@ -448,13 +457,6 @@ static const palette dark = {
     .rec = RGB(196, 50, 46), .on_rec = RGB(255, 255, 255),
 };
 
-static void say_time(char *s, size_t n, int64_t ms)     /* 1:05, or 1:02:05 */
-{
-    int secs = (int)(ms / 1000);
-    if (secs >= 3600) snprintf(s, n, "%d:%02d:%02d", secs / 3600, secs / 60 % 60, secs % 60);
-    else snprintf(s, n, "%d:%02d", secs / 60, secs % 60);
-}
-
 static void middle(capk_canvas *c, capk_font *f, capk_box b, int px, uint32_t color, const char *s)
 {
     while (px > 8 && capk_font_width(f, px, s) > b.w) px = px * 9 / 10;
@@ -490,7 +492,7 @@ static void draw_list(capk_canvas *c, capk_app *a, const palette *p, const layou
         struct tm tm;
         localtime_r(&t, &tm);
         strftime(when, sizeof when, "%a, %e %b %Y, %H:%M", &tm);
-        if (e->ms >= 0) say_time(len, sizeof len, e->ms);
+        if (e->ms >= 0) clock_text(len, sizeof len, e->ms);
         else snprintf(len, sizeof len, "%s", e->ms == -1 ? "" : "?");
         int lw = capk_font_width(sans, big, len), y = r.y + (rh - capk_font_line(bold, big) - capk_font_line(sans, small)) / 2;
         capk_font_cut(c, bold, r.x + pad, y, r.w - lw - 3 * pad, big, p->ink, name);
@@ -524,7 +526,7 @@ static void draw_rec(capk_canvas *c, const capk_app *a, const palette *p, const 
     bare(name, rec.name);
     middle(c, bold, L->name, capk_dp(a, 20), p->ink, name);
     draw_wave(c, a, p, L->wave, level, n, n, rec.held ? 0 : n);
-    say_time(s, sizeof s, rec_ms());
+    clock_text(s, sizeof s, rec_ms());
     middle(c, bold, L->time, capk_dp(a, 48), p->ink, s);
     if (rec.ending) return;
     capk_button_fit(c, a, capk_cell(L->keys, 0, 2, gap(a)), scale(a) * 3 / 2, p->key, p->ink, rec.held ? "GO ON" : "HOLD");
@@ -543,8 +545,8 @@ static void draw_memo(capk_canvas *c, capk_app *a, const palette *p, const layou
         int x = L->wave.x + g + (length ? (int)((L->wave.w - 2 * g) * (ms > length ? length : ms) / length) : 0);
         capk_rect(c, x - capk_dp(a, 1), L->wave.y, capk_dp(a, 2), L->wave.h, p->ink);
     }
-    say_time(at, sizeof at, ms);
-    say_time(all, sizeof all, length);
+    clock_text(at, sizeof at, ms);
+    clock_text(all, sizeof all, length);
     snprintf(s, sizeof s, "%s / %s", at, all);
     middle(c, bold, L->time, capk_dp(a, 32), p->ink, s);
     if (length && L->wave.h > 0)
@@ -588,7 +590,7 @@ static void on_tick(void *data)
     if (!app->resumed) return;
     if (kept.screen == REC && rec_failed() && !rec.ending) { capk_toast(app, "The phone is full: it ends here"); rec_finish(app); }
     if (kept.screen == REC || (kept.screen == MEMO && (play_on(app) || peaks_done() < PEAKS)))
-        capk_timer_start(&tick, kept.screen == REC ? 50 : 33, on_tick, NULL);
+        capk_timer_start(&tick, kept.screen != REC ? 33 : rec.held && !rec.ending ? 1000 : 50, on_tick, NULL);
     capk_redraw(app);
 }
 
@@ -646,8 +648,8 @@ int app_input(capk_app *a, const AInputEvent *e)
         else if (capk_inside(capk_cell(L.keys, 1, 2, gap(a)), x, y)) rec_finish(a);
     }
     if (sliding && kept.screen == MEMO && (action == AMOTION_EVENT_ACTION_DOWN || action == AMOTION_EVENT_ACTION_MOVE)) {
-        float t = (x - (float)(L.wave.x + gap(a))) / (float)(L.wave.w - 2 * gap(a));
-        play_seek((int64_t)((t < 0 ? 0 : t > 1 ? 1 : t) * (float)length));
+        capk_box w = { L.wave.x + gap(a), L.wave.y, L.wave.w - 2 * gap(a), L.wave.h };
+        play_seek((int64_t)(seek_at(w, x) * (float)length));
     }
     if (action == AMOTION_EVENT_ACTION_UP) sliding = 0;
     capk_redraw(a);

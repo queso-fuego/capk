@@ -37,7 +37,7 @@ static int origin(const capk_canvas *c, int *x, int *y)
 
 static const char *keep(const char *s, size_t n)
 {
-    if (n > LABEL) for (n = LABEL; n && ((unsigned char)s[n] & 0xc0) == 0x80; n--) {}
+    if (n > LABEL) n = capk_utf8_start(s, LABEL);
     while (n && (s[n - 1] == ' ' || s[n - 1] == '\n')) n--;
     if (used + n + 1 > TEXTS) return NULL;
     char *d = texts[which] + used;

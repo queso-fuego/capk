@@ -280,7 +280,7 @@ track: $(B)/track_test
 
 # the recorder: its main.c, its threads and the M4A files, with the encoder faked, and its screens in build/recorder/*.png
 RECORDER := $(TOP)/apps/recorder
-RECORDER_C := $(RECORDER)/sound.c $(addprefix $(TOP)/runtime/,mp4.c gfx.c ui.c scroll.c) $(FONT_C) $(TOP)/tools/png.c
+RECORDER_C := $(RECORDER)/sound.c $(MUSIC)/controls.c $(addprefix $(TOP)/runtime/,mp4.c gfx.c ui.c scroll.c) $(FONT_C) $(TOP)/tools/png.c
 $(B)/recorder_test: recorder_test.c check.h phone.h $(wildcard $(RECORDER)/*.[ch]) $(RECORDER_C) $(TOP)/runtime/capk.h $(TOP)/tools/png.h | $(B)
 	$(HOSTTEST) $(ASAN) -D_GNU_SOURCE -D_LARGEFILE64_SOURCE -I$(TOP)/runtime -o $@ $< $(RECORDER_C) -lz -lm -lpthread
 $(B)/recorder_tsan: $(B)/recorder_test

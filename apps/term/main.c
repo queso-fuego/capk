@@ -26,6 +26,7 @@ typedef struct {
     int follow;                                 /* it is at the end, and stays there */
     int64_t y_from;                             /* the number of the list's first row */
     unsigned rung;                              /* the bells heard */
+    char name[128];                             /* what its tab says */
     int news;                                   /* it wrote something since it was last on the screen */
 } tab;
 #define MOST_TABS 8
@@ -193,8 +194,8 @@ static void answered(void *user, const char *s, size_t n)
 
 /* what the tabs say changes with what runs, a little after something is written */
 static capk_timer naming;
-static int names_due;
-static void on_names(void *data) { (void)data; names_due = 0; capk_redraw(app); }
+static void name_tabs(void);
+static void on_names(void *data) { (void)data; name_tabs(); capk_redraw(app); }
 
 static void on_out(void *user, const char *s, size_t n)
 {
@@ -205,7 +206,7 @@ static void on_out(void *user, const char *s, size_t n)
     if (!t->follow) t->y_at -= (float)(from - t->y_from) * (float)ch;
     t->y_from = from;
     if (t->term.bells != t->rung) { t->rung = t->term.bells; capk_vibrate(app, 25); }
-    if (ntabs > 1 && !names_due) { names_due = 1; capk_timer_start(&naming, 300, on_names, NULL); }
+    if (ntabs > 1 && !naming.on) capk_timer_start(&naming, 300, on_names, NULL);
     if (t == front) capk_redraw(app);
     else t->news = 1;
 }
@@ -259,7 +260,7 @@ static void type(const char *s, size_t n)
         start_shell(front, NULL);
         return;
     }
-    scroll = (capk_scroll){ 0 };
+    capk_scroll_stop(app, &scroll);
     front->follow = 1;
     to_shell(s, n);
     capk_redraw(app);
@@ -300,20 +301,20 @@ static void add_tab(capk_app *a)                /* one more, in the folder of th
     char dir[1024];
     if (ntabs == MOST_TABS) { capk_toast(a, "There is no room for more shells"); return; }
     int has = front && front->sh && !shell_dir(front->sh, dir, sizeof dir), cols, rows;
-    tab *t = calloc(1, sizeof *t), *was = front;
+    tab *t = calloc(1, sizeof *t);
     if (!t) return;
-    tabs[ntabs++] = front = t;
+    tabs[ntabs++] = t;
     room_for(a, &cols, &rows);
     t->follow = 1;
     t->term.send = answered;
     t->term.user = t;
-    front = was;
     if (vt_open(&t->term, cols, rows)) { ntabs--; free(t); capk_toast(a, "There is no memory for another shell"); return; }
     want_cols = cols;
     want_rows = rows;
     if (ntabs > 1) capk_timer_start(&resting, 80, on_rest, NULL);       /* the tabs took some rows from the others */
     show_tab(t);
     start_shell(t, has ? dir : NULL);
+    name_tabs();
 }
 
 static void fit(capk_app *a)
@@ -402,8 +403,7 @@ static void show_tab(tab *t)
 {
     if (t != front) {
         unpick();
-        scroll = (capk_scroll){ 0 };
-        capk_animate(app, 0);
+        capk_scroll_stop(app, &scroll);
         held = 0;
         repeating = -1;
     }
@@ -447,6 +447,7 @@ static void tab_name(const tab *t, char *s, size_t n)
     if (!t->sh) snprintf(s, n, "ended");
     else if (shell_name(t->sh, s, n) && *t->term.title) snprintf(s, n, "%s", t->term.title);
 }
+static void name_tabs(void) { for (int i = 0; ntabs > 1 && i < ntabs; i++) tab_name(tabs[i], tabs[i]->name, sizeof tabs[i]->name); }
 
 /* ------------------------------------------------------------------ in the background */
 
@@ -799,8 +800,8 @@ static void draw_strip(capk_app *a, capk_canvas *c, const palette *p)
         capk_box b = tab_box(a, i), x = close_box(a);
         int on = tabs[i] == front, y = b.y + (h - capk_font_line(others[0], size)) / 2;
         uint32_t bg = px(on ? front->term.reverse ? p->ink : p->bg : p->bar), ink = px(on && front->term.reverse ? p->bg : p->key_ink);
-        char name[128], text[160], label[16];
-        tab_name(tabs[i], name, sizeof name);
+        char text[160], label[16];
+        const char *name = tabs[i]->name;
         snprintf(label, sizeof label, "SHELL %d", i + 1);
         snprintf(text, sizeof text, "Shell %d, %s%s", i + 1, name, tabs[i]->news ? ", with news" : "");
         if (on) b.w -= x.w;

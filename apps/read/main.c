@@ -714,9 +714,11 @@ static void draw_book(capk_app *a, capk_canvas *c, const palette *p)
     inks k = { p->ink, p->dim, p->link, p->mark };
     epubview_look(look_of.sans ? &sans : &serif, capk_dp(a, (float)look_of.size), a->dpi, b.w, b.h);
     epubview_draw(a, c, b.x, b.y, &k, slide);
-    static char words[4000];
-    epubview_text(words, sizeof words);
-    if (!busy) capk_access(c, b, CAPK_TEXT, words);     /* not the lines one by one */
+    if (!busy && capk_access_on()) {
+        static char words[4000];
+        epubview_text(words, sizeof words);
+        capk_access(c, b, CAPK_TEXT, words);            /* not the lines one by one */
+    }
     turners(a, c);
     char right[48];
     int pages, i = epubview_page(&pages), in = epubview_contents(), y = safe.y + safe.h - footer_h(a) + (footer_h(a) - line_h(px)) / 2;

@@ -14,6 +14,7 @@
 #include "check.h"
 #include <arpa/inet.h>
 #include <errno.h>
+#include <glob.h>
 #include <math.h>
 #include <netinet/in.h>
 #include <pthread.h>
@@ -788,19 +789,24 @@ static void check_buttons(const screen *s, const char *how)
    portrait only (its manifest): it must stay so, and still be drawn. */
 static void test_rotation(void)
 {
-    static const char *const apps[] = { "hello", "bounce", "paint", "tilt", "keys", "pad",
-                                         "fetch", "devinfo", "timer", "calc", "snake", "tuner",
-                                         "view", "camera", "fonts", "gltests", "notes",
-                                         "read", "share", "scan", "music", "video", "compass", "track", "noise", "maze", "recorder", "term", "blue",
-                                         "weather" };
+    char where[512];
+    glob_t found;                                                  /* every app: .../apps/NAME/Makefile */
+    snprintf(where, sizeof where, "%s/apps/*/Makefile", top);
+    NEED(!glob(where, 0, NULL, &found), "no apps in %s", where);
+    char **apps = found.gl_pathv;
+    size_t napps = found.gl_pathc;
+    for (size_t i = 0; i < napps; i++) {
+        *strrchr(apps[i], '/') = 0;
+        memmove(apps[i], strrchr(apps[i], '/') + 1, strlen(strrchr(apps[i], '/')));
+    }
     char *was = out(NULL, "shell wm user-rotation");               /* "lock 0" or "free" */
     was[strcspn(was, "\r\n")] = 0;
     sh("shell wm user-rotation lock 0");
     /* only the apps asked for with it (ONLY="fonts rotation"), or all if none was */
     int some = 0;
-    for (size_t i = 0; i < sizeof apps / sizeof *apps; i++)
+    for (size_t i = 0; i < napps; i++)
         for (int k = 0; k < nasked; k++) some |= !strcmp(asked[k], apps[i]);
-    for (size_t i = 0; i < sizeof apps / sizeof *apps; i++) {
+    for (size_t i = 0; i < napps; i++) {
         int want = !some;
         for (int k = 0; k < nasked; k++) want |= !strcmp(asked[k], apps[i]);
         if (!want) continue;
@@ -855,6 +861,7 @@ static void test_rotation(void)
     }
     sh("shell wm user-rotation %s", *was ? was : "lock 0");
     free(was);
+    globfree(&found);
 }
 
 /* ------------------------------------------------------------------ Waydroid's sound */

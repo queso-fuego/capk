@@ -206,7 +206,7 @@ int      capk_access_touch(const capk_app *a);
 
 /* A list that scrolls (runtime/scroll.c): a finger moves it, and a quick one leaves it moving for a
    while. y is how far down it is, in pixels, which the app keeps; the rest is in a capk_scroll,
-   all 0 at first, and all 0 again to stop it, with capk_animate(a, 0).
+   all 0 at first; capk_scroll_stop stops it.
    capk_scroll_input takes the motion events; view is where the list is (w 0: nothing to touch
    now), and a notch of a mouse's wheel moves it by so many pixels. It returns 1 for a tap: on
    what the app has at the event's place.
@@ -216,6 +216,7 @@ typedef struct { float fling, speed, y0, last; int64_t t; int on, moved; } capk_
 int      capk_scroll_input(capk_app *a, capk_scroll *s, float *y, const AInputEvent *e, capk_box view,
                            int notch);
 void     capk_scroll_move(capk_app *a, capk_scroll *s, float *y, int most);
+void     capk_scroll_stop(capk_app *a, capk_scroll *s);
 void     capk_scroll_bar(capk_canvas *c, const capk_app *a, float y, int all, capk_box view,
                          uint32_t color);
 
@@ -993,6 +994,8 @@ typedef struct {
 } capk__film_head;
 typedef struct { uint32_t size, kind; int64_t us; } capk__film_line;
 enum { CAPK__FILM = 0x6d6c6631, CAPK__PICTURE = 0, CAPK__KEY, CAPK__SOUND };
+extern const int capk__aac_rates[16];                    /* the 12 that ADTS has, by their number in it, and 0 */
+int    capk__write_all(int fd, const void *p, size_t n); /* 0 or -1 */
 int    capk__mp4_begin(int fd, int sound);
 int    capk__mp4_film(int fd, int index);
 int    capk__mp4_parameters(const uint8_t *d, size_t n, capk__film_head *f);     /* sps and pps, from the encoder's */

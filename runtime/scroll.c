@@ -57,6 +57,12 @@ void capk_scroll_move(capk_app *a, capk_scroll *s, float *y, int most)
     *y = to;
 }
 
+void capk_scroll_stop(capk_app *a, capk_scroll *s)
+{
+    if (s->fling != 0) capk_animate(a, 0);
+    *s = (capk_scroll){ 0 };
+}
+
 void capk_scroll_bar(capk_canvas *c, const capk_app *a, float y, int all, capk_box view, uint32_t color)
 {
     if (all <= view.h) return;

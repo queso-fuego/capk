@@ -18,9 +18,6 @@ struct capk_encoder {
     int64_t frames;                     /* given to the codec */
 };
 
-/* ADTS has these rates only, by their place here */
-static const int rates[] = { 96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000 };
-
 /* one frame of n bytes into the stream, after its header */
 static int write_frame(void *user, const uint8_t *d, size_t n)
 {
@@ -36,13 +33,7 @@ static int write_frame(void *user, const uint8_t *d, size_t n)
     f[5] = (uint8_t)((all & 7) << 5 | 0x1f);            /* a buffer fullness of all ones: not told */
     f[6] = 0xfc;
     memcpy(f + 7, d, n);
-    for (size_t k = 0; k < all; ) {
-        ssize_t w = write(e->fd, f + k, all - k);
-        if (w < 0 && errno == EINTR) continue;
-        if (w <= 0) { LOGE("encode: write: %s", w < 0 ? strerror(errno) : "disk full"); return -1; }
-        k += (size_t)w;
-    }
-    return 0;
+    return capk__write_all(e->fd, f, all);
 }
 
 /* writes what the codec has ready, waiting at most wait_us for the first: 1 after the last of all, -1 */
@@ -67,8 +58,8 @@ static int drain(capk_encoder *e, int64_t wait_us)
 
 static int find_rate(int rate)
 {
-    int k = 0, known = sizeof rates / sizeof *rates;
-    while (k < known && rates[k] != rate) k++;
+    int k = 0, known = 12;
+    while (k < known && capk__aac_rates[k] != rate) k++;
     return k < known ? k : -1;
 }
 

@@ -111,9 +111,8 @@ static void on_job(capk_app *a)
 static void show(capk_app *a, int list)
 {
     places = list;
-    scroll = (capk_scroll){ 0 };
+    capk_scroll_stop(a, &scroll);
     now_y = list_y = 0;
-    capk_animate(a, 0);
     if (!list && a->keyboard_up) capk_keyboard(a, 0, NULL);
     capk_redraw(a);
 }

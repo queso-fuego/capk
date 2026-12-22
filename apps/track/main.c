@@ -121,9 +121,8 @@ static void list_files(void)
 static void show(capk_app *a, int screen)
 {
     kept.screen = screen;
-    scroll = (capk_scroll){ 0 };
+    capk_scroll_stop(a, &scroll);
     sure = 0;
-    capk_animate(a, 0);
     if (screen == LIST) list_files();
     if (screen != PAST) track_clear(&past);
     capk_redraw(a);

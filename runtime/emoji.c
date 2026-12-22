@@ -122,6 +122,7 @@ int capk_char_breaks(const char *s, size_t at)
     p = s + capk_utf8_start(s, at - 1);
     was = capk_utf8_next(&p);
     if ((!wide(was) && !wide(next)) || was <= ' ' || mark(next)) return 0;
+    if (next >= 0x3400 && next <= 0x9fff && was >= 0x3400 && was <= 0x9fff) return 1;      /* most of Chinese: in neither list */
     return !one_of("、。，．・：；！？）］｝〕〉》」』】〙〗〟’”…‥ー々〻ゝゞヽヾ〜～％"
                    "ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶ,.:;!?)]}%", next) &&
            !one_of("（［｛〔〈《「『【〘〖〝‘“([{￥＄$", was);

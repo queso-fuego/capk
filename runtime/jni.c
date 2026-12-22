@@ -440,6 +440,27 @@ char *capk_clipboard_get(capk_app *a)
 }
 
 /* the activity for action and uri; none for it is ActivityNotFoundException */
+/* what an intent asks for, malloc'd, or NULL */
+static char *action_of(jrun *r, jobject intent)
+{
+    jstring s = intent ? jcall(r, intent, "getAction", "()Ljava/lang/String;").l : NULL;
+    return s ? cstr(r->env, s) : NULL;
+}
+
+/* the system is to tell a BroadcastReceiver of action */
+static void listen_for(jrun *r, jobject ctx, jobject receiver, const char *action)
+{
+    jobject f = jnew(r, "android/content/IntentFilter", "(Ljava/lang/String;)V", jtext(r, action));
+    jcall(r, ctx, "registerReceiver",
+          "(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;)Landroid/content/Intent;", receiver, f);
+}
+
+/* the name of a class of the app's, for the system */
+static jobject component(jrun *r, jobject ctx, const char *name)
+{
+    return jnew(r, "android/content/ComponentName", "(Landroid/content/Context;Ljava/lang/String;)V", ctx, jtext(r, name));
+}
+
 static void start_activity(jrun *r, jobject from, const char *action, jobject uri)
 {
     jobject intent = jnew(r, "android/content/Intent", "(Ljava/lang/String;Landroid/net/Uri;)V", jtext(r, action), uri);
@@ -1163,11 +1184,7 @@ static void media_awake(jrun *r, jobject ctx, int on)
     stay_awake(r, ctx, &media.lock, on, "capk:media");
     if (on && !media.noisy) {
         media.noisy = keep(r, own_object(r, ctx, "capk.Noisy"));
-        jobject f = jnew(r, "android/content/IntentFilter", "(Ljava/lang/String;)V",
-                         jtext(r, "android.media.AUDIO_BECOMING_NOISY"));
-        jcall(r, ctx, "registerReceiver",
-              "(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;)Landroid/content/Intent;",
-              media.noisy, f);
+        listen_for(r, ctx, media.noisy, "android.media.AUDIO_BECOMING_NOISY");
     } else if (!on && media.noisy) {
         jcall(r, ctx, "unregisterReceiver", "(Landroid/content/BroadcastReceiver;)V", media.noisy);
         drop(r->env, &media.noisy);
@@ -1313,8 +1330,7 @@ void capk__media_service(void *jnienv, void *service_object, void *intent)
         end_service(&r, &media.service);
         return;
     }
-    jstring js = intent ? jcall(&r, intent, "getAction", "()Ljava/lang/String;").l : NULL;
-    char *action = js ? cstr(env, js) : NULL;
+    char *action = action_of(&r, intent);
     if (!action) return;
     static const struct { const char *name; int what; } actions[] = {
         { "play", CAPK_PLAY }, { "pause", CAPK_PAUSE }, { "next", CAPK_NEXT }, { "previous", CAPK_PREVIOUS } };
@@ -1778,10 +1794,7 @@ static int ble_ready(capk_app *a)
     int has = jcall(&r, pm, "hasSystemFeature", "(Ljava/lang/String;)Z", jtext(&r, "android.hardware.bluetooth_le")).z;
     if (has && ble_adapter(&r, ctx)) {
         jobject radio = own_object(&r, ctx, "capk.Radio");
-        jobject f = jnew(&r, "android/content/IntentFilter", "(Ljava/lang/String;)V",
-                         jtext(&r, "android.bluetooth.adapter.action.STATE_CHANGED"));
-        jcall(&r, ctx, "registerReceiver",
-              "(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;)Landroid/content/Intent;", radio, f);
+        listen_for(&r, ctx, radio, "android.bluetooth.adapter.action.STATE_CHANGED");
         ble.radio = keep(&r, radio);
     }
     end(env);
@@ -1813,8 +1826,7 @@ int capk_ble_turn_on(capk_app *a)
     JNIEnv *env = capk_permission(a, BLE_CONNECT, 0) ? begin(a) : NULL;
     if (!env) return -1;
     jrun r = run(env);
-    jobject in = jnew(&r, "android/content/Intent", "(Ljava/lang/String;)V", jtext(&r, "android.bluetooth.adapter.action.REQUEST_ENABLE"));
-    jcall(&r, a->activity->clazz, "startActivity", "(Landroid/content/Intent;)V", in);
+    start_activity(&r, a->activity->clazz, "android.bluetooth.adapter.action.REQUEST_ENABLE", NULL);
     end(env);
     return r.ok ? 0 : -1;
 }
@@ -2160,7 +2172,7 @@ int capk_job(capk_app *a, int minutes, void (*fn)(capk_app *a))
         jcall(&r, js, "cancel", "(I)V", (jint)JOB_ID);
         LOGI("job: no more");
     } else if (minutes && is != every) {            /* set again, it would start its time anew */
-        jobject name = jnew(&r, "android/content/ComponentName", "(Landroid/content/Context;Ljava/lang/String;)V", ctx, jtext(&r, "capk.Job"));
+        jobject name = component(&r, ctx, "capk.Job");
         jobject b = jnew(&r, "android/app/job/JobInfo$Builder", "(ILandroid/content/ComponentName;)V", (jint)JOB_ID, name);
         jcall(&r, b, "setPeriodic", "(J)Landroid/app/job/JobInfo$Builder;", every);
         jcall(&r, b, "setRequiredNetworkType", "(I)Landroid/app/job/JobInfo$Builder;", (jint)1);     /* NETWORK_TYPE_ANY */
@@ -2224,8 +2236,7 @@ enum { WIDGET_SIZES = 4 };              /* that one widget is drawn in: a screen
 /* the AppWidgetManager, and the name of the app's receiver, which it knows the widget by */
 static jobject widget_manager(jrun *r, jobject ctx, jobject *name)
 {
-    *name = jnew(r, "android/content/ComponentName", "(Landroid/content/Context;Ljava/lang/String;)V", ctx,
-                 jtext(r, WIDGET_RECEIVER));
+    *name = component(r, ctx, WIDGET_RECEIVER);
     return service(r, ctx, "appwidget");
 }
 
@@ -2372,8 +2383,7 @@ int capk__widget_tapped(void *jnienv, void *intent, int *what)
     JNIEnv *env = jnienv;
     if (J(PushLocalFrame, 16) < 0) { (*env)->ExceptionClear(env); return -1; }
     jrun r = run(env);
-    jstring js = jcall(&r, intent, "getAction", "()Ljava/lang/String;").l;
-    char *action = js ? cstr(env, js) : NULL;
+    char *action = action_of(&r, intent);
     int tap = action && !strcmp(action, WIDGET_TAP);
     /* one was taken off the home screen, or the last one: there is nothing to draw */
     int gone = !action || strstr(action, "APPWIDGET_DELETED") || strstr(action, "APPWIDGET_DISABLED");
@@ -2710,6 +2720,21 @@ int capk__pdf_draw(capk__pdf *p, const capk_pdf_view *v, uint32_t *px)
     return ok ? 0 : -1;
 }
 
+/* a List of RectF, after the n boxes there are */
+static void add_boxes(jrun *r, jobject bounds, capk_pdf_box **box, int *n)
+{
+    JNIEnv *env = r->env;
+    jint rects = jcall(r, bounds, "size", "()I").i;
+    capk_pdf_box *more = r->ok && rects > 0 ? realloc(*box, (size_t)(*n + rects) * sizeof *more) : NULL;
+    if (more) *box = more;
+    for (jint k = 0; more && k < rects && r->ok; k++) {
+        jobject rect = jcall(r, bounds, "get", "(I)Ljava/lang/Object;", k).l;
+        more[(*n)++] = (capk_pdf_box){ jget_float(r, rect, "left"), jget_float(r, rect, "top"),
+                                       jget_float(r, rect, "right"), jget_float(r, rect, "bottom") };
+        J(DeleteLocalRef, rect);
+    }
+}
+
 int capk__pdf_find(capk__pdf *p, int page, const char *text, capk_pdf_box **box)
 {
     JNIEnv *env = p->env;
@@ -2723,17 +2748,7 @@ int capk__pdf_find(capk__pdf *p, int page, const char *text, capk_pdf_box **box)
     for (jint i = 0; i < matches && r.ok; i++) {
         jobject match = jcall(&r, found, "get", "(I)Ljava/lang/Object;", i).l;
         jobject bounds = jcall(&r, match, "getBounds", "()Ljava/util/List;").l;
-        jint rects = jcall(&r, bounds, "size", "()I").i;
-        for (jint k = 0; k < rects && r.ok; k++) {
-            jobject rect = jcall(&r, bounds, "get", "(I)Ljava/lang/Object;", k).l;
-            capk_pdf_box *more = r.ok ? realloc(*box, (size_t)(n + 1) * sizeof *more) : NULL;
-            if (more) {
-                *box = more;
-                more[n++] = (capk_pdf_box){ jget_float(&r, rect, "left"), jget_float(&r, rect, "top"),
-                                            jget_float(&r, rect, "right"), jget_float(&r, rect, "bottom") };
-            }
-            J(DeleteLocalRef, rect);
-        }
+        add_boxes(&r, bounds, box, &n);
         J(DeleteLocalRef, bounds);
         J(DeleteLocalRef, match);
     }
@@ -2769,15 +2784,7 @@ char *capk__pdf_text(capk__pdf *p, int page, capk_pdf_box **box, int *n)
             len += (size_t)sprintf(text + len, "%s\n", s);
         }
         free(s);
-        jint rects = jcall(&r, bounds, "size", "()I").i;
-        capk_pdf_box *more = longer && rects > 0 ? realloc(*box, (size_t)(*n + rects) * sizeof *more) : NULL;
-        if (more) *box = more;
-        for (jint k = 0; more && k < rects && r.ok; k++) {
-            jobject rect = jcall(&r, bounds, "get", "(I)Ljava/lang/Object;", k).l;
-            more[(*n)++] = (capk_pdf_box){ jget_float(&r, rect, "left"), jget_float(&r, rect, "top"),
-                                           jget_float(&r, rect, "right"), jget_float(&r, rect, "bottom") };
-            J(DeleteLocalRef, rect);
-        }
+        if (longer) add_boxes(&r, bounds, box, n);
         J(DeleteLocalRef, bounds);
         J(DeleteLocalRef, js);
         J(DeleteLocalRef, part);
@@ -2828,8 +2835,7 @@ int capk_all_files(capk_app *a, int ask)
 static jobject opened(jrun *r, jobject act, char **action)
 {
     jobject intent = jcall(r, act, "getIntent", "()Landroid/content/Intent;").l;
-    jstring s = intent ? jcall(r, intent, "getAction", "()Ljava/lang/String;").l : NULL;
-    *action = s ? cstr(r->env, s) : NULL;
+    *action = action_of(r, intent);
     return intent;
 }
 #define SEND "android.intent.action.SEND"
@@ -2974,44 +2980,37 @@ static jobject address_of(jrun *r, jobject act, const char *name, char *path, si
     return jcall(r, b, "build", "()Landroid/net/Uri;").l;
 }
 
-int capk_share_file(capk_app *a, const char *name)
+/* a file of the app's to another one: on the share sheet, or to be opened */
+static int hand_over(capk_app *a, const char *name, int share)
 {
     char path[1024];
     JNIEnv *env = begin(a);
     if (!env) return -1;
     if (J(EnsureLocalCapacity, 32)) { (*env)->ExceptionClear(env); end(env); return -1; }
     jrun r = run(env);
-    jobject act = a->activity->clazz, uri = address_of(&r, act, name, path, sizeof path);
+    jobject act = a->activity->clazz, uri = address_of(&r, act, name, path, sizeof path), intent;
     if (!uri) { end(env); return -1; }
-    jobject intent = sending(&r, type_of(&r, path));
-    jcall(&r, intent, "putExtra", "(Ljava/lang/String;Landroid/os/Parcelable;)Landroid/content/Intent;",
-          jtext(&r, "android.intent.extra.STREAM"), uri);
-    /* the leave to read it goes with the ClipData, which the sheet needs too, for its preview */
-    jobject clip = jstatic(&r, "android/content/ClipData", "newRawUri",
-        "(Ljava/lang/CharSequence;Landroid/net/Uri;)Landroid/content/ClipData;", (jobject)NULL, uri).l;
-    jcall(&r, intent, "setClipData", "(Landroid/content/ClipData;)V", clip);
+    if (share) {
+        intent = sending(&r, type_of(&r, path));
+        jcall(&r, intent, "putExtra", "(Ljava/lang/String;Landroid/os/Parcelable;)Landroid/content/Intent;",
+              jtext(&r, "android.intent.extra.STREAM"), uri);
+        /* the leave to read it goes with the ClipData, which the sheet needs too, for its preview */
+        jobject clip = jstatic(&r, "android/content/ClipData", "newRawUri",
+            "(Ljava/lang/CharSequence;Landroid/net/Uri;)Landroid/content/ClipData;", (jobject)NULL, uri).l;
+        jcall(&r, intent, "setClipData", "(Landroid/content/ClipData;)V", clip);
+    } else {
+        intent = jnew(&r, "android/content/Intent", "(Ljava/lang/String;)V", jtext(&r, "android.intent.action.VIEW"));
+        jcall(&r, intent, "setDataAndType", "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;", uri, type_of(&r, path));
+    }
     jcall(&r, intent, "addFlags", "(I)Landroid/content/Intent;", (jint)1);      /* FLAG_GRANT_READ_URI_PERMISSION */
-    share_sheet(&r, act, intent);
+    if (share) share_sheet(&r, act, intent);
+    else jcall(&r, act, "startActivity", "(Landroid/content/Intent;)V", intent);     /* throws if no app takes it */
     end(env);
     return r.ok ? 0 : -1;
 }
 
-int capk_open_file(capk_app *a, const char *name)
-{
-    char path[1024];
-    JNIEnv *env = begin(a);
-    if (!env) return -1;
-    if (J(EnsureLocalCapacity, 32)) { (*env)->ExceptionClear(env); end(env); return -1; }
-    jrun r = run(env);
-    jobject act = a->activity->clazz, uri = address_of(&r, act, name, path, sizeof path);
-    if (!uri) { end(env); return -1; }
-    jobject intent = jnew(&r, "android/content/Intent", "(Ljava/lang/String;)V", jtext(&r, "android.intent.action.VIEW"));
-    jcall(&r, intent, "setDataAndType", "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;", uri, type_of(&r, path));
-    jcall(&r, intent, "addFlags", "(I)Landroid/content/Intent;", (jint)1);
-    jcall(&r, act, "startActivity", "(Landroid/content/Intent;)V", intent);     /* throws if no app takes it */
-    end(env);
-    return r.ok ? 0 : -1;
-}
+int capk_share_file(capk_app *a, const char *name) { return hand_over(a, name, 1); }
+int capk_open_file(capk_app *a, const char *name) { return hand_over(a, name, 0); }
 
 /* The provider's side (runtime/share.c), on any thread and maybe without an activity: the file whose
    address uri is. What they return is a local reference of the caller's. */
@@ -3291,6 +3290,15 @@ jobject capk__access_provider(JNIEnv *env, jobject view)
 static void add_action(jrun *r, jobject info, int action) { jcall(r, info, "addAction", "(I)V", (jint)action); }
 static void set_flag(jrun *r, jobject info, const char *name, int on) { jcall(r, info, name, "(Z)V", (jint)!!on); }
 
+/* what is in parent, or (0) on the screen by itself */
+static void add_children(jrun *r, jobject info, int parent)
+{
+    int n;
+    const capk__node *all = capk__access_nodes(&n);
+    for (int i = 0; i < n; i++)
+        if (all[i].parent == parent) jcall(r, info, "addChild", "(Landroid/view/View;I)V", reader.view, (jint)all[i].id);
+}
+
 static jobject host_info(jrun *r)
 {
     JNIEnv *env = r->env;
@@ -3302,10 +3310,7 @@ static jobject host_info(jrun *r)
     if (r->ok) J(GetIntArrayRegion, at, 0, 2, xy);
     reader.left = xy[0];
     reader.top = xy[1];
-    int n;
-    const capk__node *all = capk__access_nodes(&n);
-    for (int i = 0; i < n; i++)
-        if (!all[i].parent) jcall(r, info, "addChild", "(Landroid/view/View;I)V", reader.view, (jint)all[i].id);
+    add_children(r, info, 0);
     return info;
 }
 
@@ -3361,17 +3366,14 @@ jobject capk__access_info(JNIEnv *env, int id)
         jobject range = jnew(&r, INFO "$RangeInfo", "(IFFF)V", (jint)2, 0.0, 100.0, n->at / 10.0);     /* percent */
         jcall(&r, info, "setRangeInfo", "(L" INFO "$RangeInfo;)V", range);
         if (n->value) jcall(&r, info, "setStateDescription", "(Ljava/lang/CharSequence;)V", jtext(&r, n->value));
-        if (n->at < n->most) add_action(&r, info, DO_FORWARD);
-        if (n->at > 0) add_action(&r, info, DO_BACK);
     }
     if (kind == CAPK_LIST) {
         set_flag(&r, info, "setScrollable", 1);
+        add_children(&r, info, id);
+    }
+    if (kind == CAPK_SLIDER || kind == CAPK_LIST) {
         if (n->at < n->most) add_action(&r, info, DO_FORWARD);
         if (n->at > 0) add_action(&r, info, DO_BACK);
-        int count;
-        const capk__node *all = capk__access_nodes(&count);
-        for (int i = 0; i < count; i++)
-            if (all[i].parent == id) jcall(&r, info, "addChild", "(Landroid/view/View;I)V", reader.view, (jint)all[i].id);
     }
     return J(PopLocalFrame, r.ok ? info : NULL);
 }

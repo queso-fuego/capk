@@ -29,7 +29,6 @@ static uint8_t loud(float peak)
 
 static struct {
     ring r;
-    capk_app *app;
     void (*over)(int bad);
     int fd, rate, held, stop, bad, lost;
     float before;                       /* the last sample, and how far past it the next one is, if the */
@@ -104,7 +103,6 @@ static void rec_done(void *data)
 
 int rec_start(capk_app *a, const char *path, void (*over)(int bad))
 {
-    rec.app = a;
     rec.over = over;
     rec.r.in = rec.r.out = 0;
     rec.held = rec.stop = rec.bad = rec.lost = rec.nlevels = 0;
@@ -152,7 +150,7 @@ static struct {
     ring r;
     char path[512];
     pthread_t thread;
-    int lock, running, on, rate, quit, ended, finished;
+    int lock, on, rate, quit, ended, finished;
     int64_t seek;                       /* ms to go to, or -1 */
     int64_t from;                       /* ms: where the ring's first frame since the last jump is */
     uint32_t first;                     /* and its number */
@@ -207,12 +205,12 @@ static void *play_work(void *data)
 /* the sound out, and its thread, end; where it is stays in from */
 static void silence(capk_app *a)
 {
-    if (!play.running) return;
+    if (!play.on) return;
     play.from = play_ms();
     capk_audio_stop(a);
     PUT(&play.quit, 1);
     pthread_join(play.thread, NULL);
-    play.running = play.on = 0;
+    play.on = 0;
     play.first = play.r.out;
     play.seek = -1;
     capk_audio_focus(a, 0);
@@ -239,7 +237,7 @@ void play_go(capk_app *a, int on)
     capk_audio_relaxed(1);
     play.rate = capk_audio_start(a, 1, fill, NULL);
     capk_audio_relaxed(0);
-    if (play.rate > 0 && !pthread_create(&play.thread, NULL, play_work, NULL)) { play.running = play.on = 1; return; }
+    if (play.rate > 0 && !pthread_create(&play.thread, NULL, play_work, NULL)) { play.on = 1; return; }
     capk_audio_stop(a);
     play.seek = -1;
 }
@@ -251,13 +249,13 @@ int play_on(capk_app *a)
 }
 void play_seek(int64_t ms)
 {
-    if (play.running) PUT(&play.seek, ms < 0 ? 0 : ms);
+    if (play.on) PUT(&play.seek, ms < 0 ? 0 : ms);
     else play.from = ms < 0 ? 0 : ms;
 }
 int64_t play_ms(void)
 {
     int64_t to = GET(&play.seek);
-    if (to >= 0 || !play.running) return to >= 0 ? to : play.from;
+    if (to >= 0 || !play.on) return to >= 0 ? to : play.from;
     lock(&play.lock);
     int64_t ms = play.from + (int64_t)(play.r.out - play.first) * 1000 / play.rate;
     unlock(&play.lock);

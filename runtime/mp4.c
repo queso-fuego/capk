@@ -21,6 +21,8 @@
 #define CLOCK 90000                     /* pictures' times: a second */
 #define DATA_AT 40                      /* where the frames begin */
 
+const int capk__aac_rates[16] = { 96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000 };
+
 typedef struct { uint8_t *d; size_t n, room; int bad; } bytes;
 
 static void put(bytes *b, const void *d, size_t n)
@@ -35,20 +37,17 @@ static void put(bytes *b, const void *d, size_t n)
     memcpy(b->d + b->n, d, n);
     b->n += n;
 }
-static void p32(bytes *b, uint32_t v)                   /* big-endian, as all of it */
+static void be32(uint8_t *d, uint32_t v)                /* big-endian, as all of it */
 {
-    uint8_t d[4] = { (uint8_t)(v >> 24), (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v };
-    put(b, d, 4);
+    for (int i = 0; i < 4; i++) d[i] = (uint8_t)(v >> (24 - 8 * i));
 }
+static void p32(bytes *b, uint32_t v) { uint8_t d[4]; be32(d, v); put(b, d, 4); }
 static void p16s(bytes *b, unsigned v, unsigned w) { p32(b, v << 16 | w); }
 
 /* a box: its size, set when it ends, its name, and what is in it */
 static size_t begin(bytes *b, const char *name) { size_t at = b->n; p32(b, 0); put(b, name, 4); return at; }
-static void end(bytes *b, size_t at)
-{
-    uint32_t n = (uint32_t)(b->n - at);
-    for (int i = 0; i < 4 && !b->bad; i++) b->d[at + (size_t)i] = (uint8_t)(n >> (24 - 8 * i));
-}
+static void set32(bytes *b, size_t at, uint32_t v) { if (!b->bad) be32(b->d + at, v); }
+static void end(bytes *b, size_t at) { set32(b, at, (uint32_t)(b->n - at)); }
 
 /* what comes one after the other from the file's place `at` */
 typedef struct {
@@ -101,7 +100,7 @@ static void put_chunks(bytes *b, const track *t)
         if (k - i != before) { p32(b, chunks); p32(b, before = k - i); p32(b, 1); lines++; }
         i = k;
     }
-    for (int i = 0; i < 4 && !b->bad; i++) b->d[count + (size_t)i] = (uint8_t)(lines >> (24 - 8 * i));
+    set32(b, count, lines);
     end(b, at);
     at = begin(b, "co64"); p32(b, 0); p32(b, chunks);
     if (places.bad) b->bad = 1; else put(b, places.d, places.n);
@@ -172,7 +171,7 @@ static void put_times(bytes *b, const track *t)
         p32(b, k - i); p32(b, t->len ? t->len[i] : FRAME);
         lines++;
     }
-    for (int i = 0; i < 4 && !b->bad; i++) b->d[count + (size_t)i] = (uint8_t)(lines >> (24 - 8 * i));
+    set32(b, count, lines);
     end(b, at);
 }
 
@@ -260,12 +259,13 @@ static void put_moov(bytes *b, const track *tracks, int n, uint32_t rate)
     end(b, moov);
 }
 
-static int write_all(int fd, const uint8_t *d, size_t n)
+int capk__write_all(int fd, const void *p, size_t n)
 {
+    const uint8_t *d = p;
     while (n) {
         ssize_t w = write(fd, d, n);
         if (w < 0 && errno == EINTR) continue;
-        if (w <= 0) { LOGE("mp4: write: %s", w < 0 ? strerror(errno) : "disk full"); return -1; }
+        if (w <= 0) { LOGE("sound or film: write: %s", w < 0 ? strerror(errno) : "disk full"); return -1; }
         d += w;
         n -= (size_t)w;
     }
@@ -280,7 +280,7 @@ int capk__mp4_begin(int fd, int sound)
     uint8_t d[DATA_AT];
     memcpy(d, m4a, DATA_AT);
     if (!sound) { memcpy(d + 8, "mp42", 4); memcpy(d + 16, "isom", 4); }
-    return write_all(fd, d, DATA_AT);                   /* mdat's size follows in the last 8 bytes, at the end */
+    return capk__write_all(fd, d, DATA_AT);                   /* mdat's size follows in the last 8 bytes, at the end */
 }
 
 /* the frames end at data_end, where the tables go */
@@ -290,8 +290,8 @@ static int finish(int fd, const track *tracks, int n, uint32_t rate, uint64_t da
     uint8_t size[8];
     put_moov(&b, tracks, n, rate);
     for (int i = 0; i < 8; i++) size[i] = (uint8_t)((data_end - 24) >> (56 - 8 * i));
-    int bad = b.bad || ftruncate(fd, (off_t)data_end) || lseek(fd, (off_t)data_end, SEEK_SET) < 0 || write_all(fd, b.d, b.n)
-              || lseek(fd, DATA_AT - 8, SEEK_SET) < 0 || write_all(fd, size, 8);
+    int bad = b.bad || ftruncate(fd, (off_t)data_end) || lseek(fd, (off_t)data_end, SEEK_SET) < 0 || capk__write_all(fd, b.d, b.n)
+              || lseek(fd, DATA_AT - 8, SEEK_SET) < 0 || capk__write_all(fd, size, 8);
     free(b.d);
     return bad ? -1 : 0;
 }
@@ -303,7 +303,6 @@ static int finish(int fd, const track *tracks, int n, uint32_t rate, uint64_t da
 static int copy_frames(int from, int to, track *s)
 {
     enum { ROOM = 1 << 17 };
-    static const uint32_t rates[16] = { 96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000 };
     uint8_t *in = malloc(ROOM), *out = malloc(ROOM);
     size_t have = 0;
     int r = in && out ? 0 : -1;
@@ -321,7 +320,7 @@ static int copy_frames(int from, int to, track *s)
             if (have - at < all) break;
             if (!s->n) {
                 s->rate_index = h[2] >> 2 & 15;
-                s->rate = rates[s->rate_index];
+                s->rate = (uint32_t)capk__aac_rates[s->rate_index];
                 s->channels = (h[2] & 1) << 2 | h[3] >> 6;
             }
             if (add_frame(s, DATA_AT + s->all, (uint32_t)(all - head))) { r = -1; break; }
@@ -329,7 +328,7 @@ static int copy_frames(int from, int to, track *s)
             n += all - head;
             at += all;
         }
-        if (write_all(to, out, n)) r = -1;
+        if (capk__write_all(to, out, n)) r = -1;
         if (over) break;
         memmove(in, in + at, have -= at);
     }
@@ -374,9 +373,9 @@ size_t capk__mp4_units(const uint8_t *d, size_t n, uint8_t *out)
     for (size_t at = 0, k; (k = next_unit(d, n, &at)); at += k) {
         int kind = d[at] & 31;
         if (kind >= 7 && kind <= 9) continue;
-        out[all++] = (uint8_t)(k >> 24); out[all++] = (uint8_t)(k >> 16); out[all++] = (uint8_t)(k >> 8); out[all++] = (uint8_t)k;
-        memcpy(out + all, d + at, k);
-        all += k;
+        be32(out + all, (uint32_t)k);
+        memcpy(out + all + 4, d + at, k);
+        all += 4 + k;
     }
     return all;
 }
@@ -431,7 +430,6 @@ static int read_index(int index, const capk__film_head *f, uint64_t most, track 
 /* the tables of a film whose frames are in fd: of what is whole up to `most` */
 static int make_film(int fd, int index, const capk__film_head *f, uint64_t most)
 {
-    static const int rates[] = { 96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000 };
     track t[2] = { { .rate = CLOCK, .w = f->w, .h = f->h, .turn = f->turn, .sps = f->sps, .pps = f->pps,
                      .nsps = f->nsps, .npps = f->npps }, { .rate = (uint32_t)f->rate, .channels = f->channels } };
     track *p = &t[0], *s = &t[1];
@@ -455,7 +453,7 @@ static int make_film(int fd, int index, const capk__film_head *f, uint64_t most)
         }
         p->length = before;
         if (s->n) {
-            while (s->rate_index < 11 && rates[s->rate_index] != f->rate) s->rate_index++;
+            while (s->rate_index < 11 && capk__aac_rates[s->rate_index] != f->rate) s->rate_index++;
             s->length = (uint64_t)s->n * FRAME;
             s->skip = s->length > (uint64_t)f->delay ? (uint32_t)f->delay : 0;  /* the encoder's silence before the sound */
             int64_t late = (when.sound_first - us[0]) * CLOCK / 1000000;

@@ -593,11 +593,10 @@ static int ntabs(void) { return kept.view == OPEN ? 3 : kept.view == EDIT || kep
 static capk_box tab(const layout *L, capk_app *a, int i) { return capk_cell(L->tabs, i, ntabs(), capk_dp(a, 6)); }
 
 static capk_box query_box(capk_app *a) { return lay(a).query; }
-static void rest(capk_app *a) { scroll = (capk_scroll){ 0 }; capk_animate(a, 0); }       /* the list, if it still moves */
 static void on_query(capk_app *a)
 {
     kept.y = 0;
-    rest(a);
+    capk_scroll_stop(a, &scroll);
     relist();
     LOGI("music: found %d of %d", nshown, nlist);
 }
@@ -611,7 +610,7 @@ static void find(capk_app *a, int on)
     kept.query[0] = 0;
     query.cur = query.sel = query.menu = 0;
     kept.y = 0;
-    rest(a);
+    capk_scroll_stop(a, &scroll);
     relist();
     if (on || a->keyboard_up) capk_keyboard(a, on, on ? &query : NULL);
     capk_redraw(a);
@@ -1122,7 +1121,7 @@ void app_draw(capk_app *a, capk_canvas *c)
 static void show(capk_app *a, int screen)
 {
     kept.screen = screen;
-    rest(a);
+    capk_scroll_stop(a, &scroll);
     moving = -1;
     if (a->keyboard_up) capk_keyboard(a, 0, NULL);
     capk_timer_start(&tick, 0, on_tick, NULL);
@@ -1212,7 +1211,7 @@ static int touch(capk_app *a, const AInputEvent *e)
     if (kept.screen == LIST && kept.view == EDIT && what == AMOTION_EVENT_ACTION_DOWN && capk_inside(L.rows, x, y)
         && x > (float)(capk_safe(a).x + capk_safe(a).w - side(a) - capk_dp(a, 8))) {
         int i = (int)((y - (float)L.rows.y + kept.y) / (float)row_h(a));
-        if (i < nshown) { rest(a); dragged = shown[i]; drag_y = y; capk_animate(a, 1); return 1; }
+        if (i < nshown) { capk_scroll_stop(a, &scroll); dragged = shown[i]; drag_y = y; capk_animate(a, 1); return 1; }
     }
     if (dragged) {
         drag_y = y;

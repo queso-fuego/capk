@@ -1,4 +1,5 @@
 #include "json.h"
+#include "capk.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -106,15 +107,6 @@ static int hex4(const char *p, const char *end, unsigned *u)
     return 1;
 }
 
-static size_t utf8(unsigned u, char *d)
-{
-    if (u < 0x80) { d[0] = (char)u; return 1; }
-    if (u < 0x800) { d[0] = (char)(0xc0 | u >> 6); d[1] = (char)(0x80 | (u & 63)); return 2; }
-    if (u < 0x10000) { d[0] = (char)(0xe0 | u >> 12); d[1] = (char)(0x80 | (u >> 6 & 63)); d[2] = (char)(0x80 | (u & 63)); return 3; }
-    d[0] = (char)(0xf0 | u >> 18); d[1] = (char)(0x80 | (u >> 12 & 63)); d[2] = (char)(0x80 | (u >> 6 & 63)); d[3] = (char)(0x80 | (u & 63));
-    return 4;
-}
-
 int json_str(json v, char *s, size_t n)
 {
     size_t k = 0;
@@ -138,7 +130,7 @@ int json_str(json v, char *s, size_t n)
                     p += 6;
                 }
                 if (!u || (u >= 0xd800 && u < 0xe000)) u = 0xfffd;
-                m = utf8(u, d);
+                m = (size_t)capk_utf8_put(d, u);
             } else {
                 d[0] = at ? to[at - from] : p[1];
                 p += 2;

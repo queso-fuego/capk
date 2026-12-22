@@ -31,6 +31,7 @@
 
 #define CONTEXT "Landroid/content/Context;"
 #define INTENT "Landroid/content/Intent;"
+#define SERVICE { "onBind", "(" INTENT ")Landroid/os/IBinder;" }, { "onStartCommand", "(" INTENT "II)I" }       /* a service's methods */
 #define URI "Landroid/net/Uri;"
 #define STRING "Ljava/lang/String;"
 #define VALUES "Landroid/content/ContentValues;"
@@ -55,7 +56,7 @@ static const class classes[] = {
       { { "onReceive", "(" CONTEXT INTENT ")V" } } },
     /* the service that keeps the process going */
     { "play", "Lcapk/Play;", "Landroid/app/Service;", NULL,
-      { { "onBind", "(" INTENT ")Landroid/os/IBinder;" }, { "onStartCommand", "(" INTENT "II)I" },
+      { SERVICE,
         { "onTaskRemoved", "(" INTENT ")V" } } },
     /* the buttons of the notification, the lock screen and a headset; and other players */
     { "play", "Lcapk/Keys;", "Landroid/media/session/MediaSession$Callback;",
@@ -78,16 +79,16 @@ static const class classes[] = {
       { { "onSatelliteStatusChanged", "(Landroid/location/GnssStatus;)V" } } },
     /* the service that keeps that going */
     { "location", "Lcapk/Follow;", "Landroid/app/Service;", NULL,
-      { { "onBind", "(" INTENT ")Landroid/os/IBinder;" }, { "onStartCommand", "(" INTENT "II)I" } } },
+      { SERVICE } },
     /* what Android runs every so often */
     { "job", "Lcapk/Job;", "Landroid/app/job/JobService;", NULL,
       { { "onStartJob", "(Landroid/app/job/JobParameters;)Z" }, { "onStopJob", "(Landroid/app/job/JobParameters;)Z" } } },
     /* the service that keeps a recording going */
     { "record", "Lcapk/Record;", "Landroid/app/Service;", NULL,
-      { { "onBind", "(" INTENT ")Landroid/os/IBinder;" }, { "onStartCommand", "(" INTENT "II)I" } } },
+      { SERVICE } },
     /* the service that keeps the app going */
     { "stay", "Lcapk/Stay;", "Landroid/app/Service;", NULL,
-      { { "onBind", "(" INTENT ")Landroid/os/IBinder;" }, { "onStartCommand", "(" INTENT "II)I" } } },
+      { SERVICE } },
     /* other apps read a shared file through this one; insert, delete and update have to be there */
     { "share", "Lcapk/Share;", "Landroid/content/ContentProvider;", NULL,
       { { "delete", "(" URI STRING "[" STRING ")I" }, { "getType", "(" URI ")" STRING },

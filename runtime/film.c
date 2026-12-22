@@ -105,11 +105,7 @@ static void put_frame(film *f, const uint8_t *d, size_t n, uint32_t kind, int64_
 {
     capk__film_line l = { (uint32_t)n, kind, us };
     if (f->bad) return;
-    for (size_t k = 0; k < n; ) {
-        ssize_t w = write(f->file, d + k, n - k);
-        if (w <= 0) { f->bad = 1; LOGE("film: it cannot be written: is the phone full?"); return; }
-        k += (size_t)w;
-    }
+    if (capk__write_all(f->file, d, n)) { f->bad = 1; return; }
     if (write(f->index, &l, sizeof l) != sizeof l) f->bad = 1;
 }
 
