@@ -15,6 +15,6 @@ void shell_stop(shell *t);                      /* as when a terminal's window i
 
 /* 1 if a program runs in it, and name is that program's; else 0, and name is the folder's that the shell is in */
 int  shell_name(const shell *t, char *name, size_t n);
-int  shell_busy(const shell *t);                 /* how many programs run in it, behind too; not those that ctrl z stopped */
+int  shell_busy(const shell *t);                 /* 0: it waits at its prompt; else how many programs run, behind too, but not those that ctrl z stopped */
 int  shell_dir(const shell *t, char *dir, size_t n);    /* the folder that it, or the program in it, is in: 0, or -1 */
 #endif

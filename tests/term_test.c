@@ -469,6 +469,11 @@ static void test_away(void)
     int n = notices; fire(&looking); CHECK(notices == n && noticed, "the same is told again");
     CHECK(busy_within(0), "sleep does not end"); fire(&looking); CHECK(!noticed && !looking.on, "it goes on after the last program");
     life(1); CHECK(!asked_for, "nothing was kept, and it asks");
+    /* what the shell does by itself, with no program: a loop, and between its programs */
+    type_in("i=0; while [ ! -e stop-it ]; do i=$((i+1)); done\n"); for (int i = 0; i < 20; i++) turn(20);
+    CHECK(shell_busy(front->sh), "a loop does not count");
+    life(0); CHECK(noticed, "a loop is not kept going"); life(1);
+    type_in("\003"); CHECK(busy_within(0), "a loop that was ended counts");
     /* one behind the shell, a pipeline, one that was stopped; two shells */
     type_in("sleep 30 & sleep 31 | cat &\n"); for (int i = 0; i < 100 && shell_busy(front->sh) != 3; i++) turn(20);
     CHECK(shell_busy(front->sh) == 3, "%d programs behind, not 3", shell_busy(front->sh));

@@ -265,7 +265,10 @@ int shell_busy(const shell *t)
         if (after && sscanf(after + 1, " %c %*d %*d %d", &state, &session) == 2 && session == t->pid) n += !strchr("ZXTt", state);
     }
     if (d) closedir(d);
-    return n;
+    /* None: the shell may do something itself, as a loop does, also between its programs. At its prompt it has the
+       keys come one by one, and lines else. */
+    struct termios line;
+    return n ? n : !tcgetattr(t->fd, &line) && line.c_lflag & ICANON ? 1 : 0;
 }
 
 int shell_name(const shell *t, char *name, size_t n)
